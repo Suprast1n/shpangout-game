@@ -36,7 +36,7 @@ fn damage_str(d: SectionDamage) -> &'static str {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WarningDto {
     /// green | yellow | orange | red | info — статусная палитра (v7, раздел 9.9).
-    pub level: &'static str,
+    pub level: String,
     pub code: String,
     pub message: String,
 }
@@ -44,7 +44,7 @@ pub struct WarningDto {
 impl From<&Warning> for WarningDto {
     fn from(w: &Warning) -> Self {
         Self {
-            level: level_str(w.level),
+            level: level_str(w.level).to_string(),
             code: w.code.to_string(),
             message: w.message.clone(),
         }
@@ -85,7 +85,7 @@ pub struct BeamSnapshot {
     pub sigma_keel_mpa: Vec<f64>,
     /// 0..1 — доля от предела текучести; >1 = превышение.
     pub utilization: Vec<f64>,
-    pub damage: Vec<&'static str>,
+    pub damage: Vec<String>,
     pub critical_x_m: f64,
     pub max_utilization: f64,
     /// Человекочитаемая причина (кнопка «Почему это произошло?»).
@@ -130,7 +130,7 @@ pub struct CompartmentDto {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BulkheadDto {
     pub name: String,
-    pub state: &'static str,
+    pub state: String,
     pub head_ratio: f64,
 }
 
@@ -204,7 +204,7 @@ pub fn beam_snapshot(report: &AnalysisReport) -> BeamSnapshot {
         sigma_deck_mpa: report.sigma_deck.iter().map(|v| v / 1e6).collect(),
         sigma_keel_mpa: report.sigma_keel.iter().map(|v| v / 1e6).collect(),
         utilization: report.utilization.clone(),
-        damage: report.damage.iter().map(|d| damage_str(*d)).collect(),
+        damage: report.damage.iter().map(|d| damage_str(*d).to_string()).collect(),
         critical_x_m: report.x[i],
         max_utilization: report.max_utilization,
         explain: report.explain(),
@@ -247,7 +247,8 @@ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> Floodi
                     crate::flooding::BulkheadState::Intact => "intact",
                     crate::flooding::BulkheadState::Deformed => "deformed",
                     crate::flooding::BulkheadState::Ruptured => "ruptured",
-                },
+                }
+                .to_string(),
                 head_ratio: net.max_bulkhead_head_ratio(b.a),
             })
             .collect(),
