@@ -5,7 +5,7 @@
 
 ## Текущий статус (одной строкой)
 
-**Фаза 0 закрыта**: Rust-ядро `shipyard-core` стоит (geometry / hydrostatics / structure / flooding / simulation), 92 юнит-теста зелёные, differential harness 31/31 сходится с аналитикой. Следующий шаг — Фаза 1/2: gdext-мост в Godot 4 и серая баржа на воде.
+**Фаза 0 закрыта**: Rust-ядро `shipyard-core` стоит (geometry / hydrostatics / structure / flooding / simulation), 102 юнит-теста зелёные, differential harness 31/31 сходится с аналитикой. **Фаза 2 — код готов**: gdext-мост `shipyard-gdext` + проект `shipyard-godot` написаны и проверены (`cargo check`, Godot 4.5 headless); сборка `.so` и финальная приёмка — на dev-машине >1 ГБ RAM (`tools/build_gdext.sh`).
 
 ## Структура репозитория
 

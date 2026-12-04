@@ -65,11 +65,16 @@ impl INode3D for ShipSim {
     fn init(base: Base<Node3D>) -> Self { Self { base, world: None } }
 
     fn physics_process(&mut self, delta: f64) {
+        // ВАЖНО: кадры нарезаются ОТДЕЛЬНЫМ FixedClock (frame_clock в ShipSim).
+        // FixedClock::advance() инкрементирует свой tick, и ShipWorld::step() тоже
+        // инкрементирует world.clock.tick — вызов advance() на world.clock удвоил
+        // бы тики. Тики мира считает только step().
+        let n = self.frame_clock.advance(delta);
+        if n == 0 { return; }
         let Some(w) = self.world.as_mut() else { return };
-        // Ядро само решает, сколько тиков сделать (FixedClock внутри ShipWorld).
-        let n = w.clock.advance(delta as f64);
         for _ in 0..n { w.step(); }
-        if n > 0 { Self::apply_transform(self.base_mut(), w); }
+        let tr = Self::world_transform(w);   // узел в origin_world (киль/мидель), не в ЦТ
+        self.base_mut().set_transform(tr);
     }
 }
 
@@ -177,7 +182,50 @@ func _process(_d: float) -> void:
 
 | Риск | Митигация |
 |---|---|
-| Кодоген gdext не влезает в 1 ГБ RAM CI | мост вне workspace, сборка только на dev-машине; в CI — только `shipyard-core` |
+| Кодоген gdext не влезает в 1 ГБ RAM CI | подтверждено: фронтенд godot-core ~750 МБ + любой кодоген (LLVM/Cranelift) → OOM. В CI — только `cargo check` моста (фронтенд, rmeta) и `shipyard-core`; полная сборка `.so` — на dev-машине 8 ГБ+ (`tools/build_gdext.sh`) |
 | f32 в Godot vs f64 в ядре | ядро авторитетно; в движок передаём позицию/кватернион, округление только для рендера |
 | Разъезд визуала и физики воды | единый источник: массив компонентов Герстнера из ядра (v5) |
 | Соблазн считать физику в GDScript | запрещено `AGENTS.md`; мост не имеет права менять состояние, только читать DTO и передавать `Controls` |
+
+## 8. Статус реализации (Фаза 2, код готов)
+
+Мост `shipyard-gdext` и Godot-проект `shipyard-godot` написаны и проверены:
+- `cargo check` моста — зелёный (точный API gdext 0.5.6);
+- математика конверсии осей проверена независимо (крен + → правый борт вниз,
+  дифферент + → нос вниз, `R_godot = M·R·Mᵀ`, det = +1);
+- GDScript-скрипты прошли `godot --check-only`; сцена и шейдер грузятся в Godot 4.5
+  headless (единственная ошибка без `.so` — `Cannot get class ShipSim`, ожидаемо).
+
+**Финальная приёмка** (запуск сцены с собранным `.so`, осадка/детерминизм/нормали)
+выполняется на dev-машине: `bash tools/build_gdext.sh`, затем
+`godot --headless --path shipyard-godot --script res://tests/acceptance_phase2.gd`.
+
+### Реализованный API ShipSim (gdext)
+
+| Метод | Назначение |
+|---|---|
+| `load_blueprint(json, mass_kg, kg) -> bool` | чертёж + равновесие; ошибка в `last_error()` |
+| `build_mesh(samples) -> ArrayMesh` | лофт ядра, конверсия осей, наружные нормали |
+| `hydro_report() -> String` | JSON `hydro_snapshot` (динамическое состояние) |
+| `state_report() -> String` | JSON `ship_state` (tick/time/hash) |
+| `set_controls(thrust_n, rudder_rad)` | тяга/руль → `Controls` |
+| `set_wave(a, λ, φ)` / `set_calm()` | `SeaSurface::Sine`/`Calm` |
+| `wave_params() -> [a, λ, φ]` | единый источник волны для шейдера |
+| `shift_cargo(w, dy)` | сдвиг груза → крен (физика в ядре) |
+| `advance_ticks(n)` / `advance_seconds(s)` | детерминированный прогон для headless-приёмки |
+| `draft()` / `tick()` / `state_hash()` / `last_error()` | доступ к состоянию |
+
+### Ключевые решения, найденные при реализации
+
+1. **Двойной тик**: `FixedClock::advance()` и `ShipWorld::step()` оба инкрементируют
+   tick. Мост нарезает кадры отдельным `frame_clock`, тики мира считает только `step()`.
+2. **Узел в origin_world, не в ЦТ**: меш построен в корабельных осях (киль/мидель),
+   поэтому трансформ узла = `origin_world = body.position − R·cg`, а не `body.position`.
+3. **Winding**: лофт даёт CCW-обход при взгляде снаружи; Godot front-face — clockwise,
+   поэтому индексы переворачиваются `(a, c, b)`. Нормали считаются из исходного обхода
+   (наружу) и нормализуются; материал greybox — `cull_disabled` для надёжности.
+4. **SurfaceTool недоступен** в минимальном codegen gdext (`default-features=false`):
+   меш строится через `ArrayMesh::add_surface_from_arrays` с вручную посчитанными
+   нормалями. Это также экономит память при сборке.
+5. **Сборка в 1 ГБ**: полная сборка godot-core невозможна (OOM на кодогенерации);
+   `cargo check` проходит. `.so` собирается на dev-машине (`tools/build_gdext.sh`).

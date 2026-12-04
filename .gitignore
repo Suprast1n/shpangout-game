@@ -1,0 +1,33 @@
+# Сборка
+target/
+**/*.rs.bk
+*.pdb
+
+# Криpty/секреты (в проекте их быть не должно)
+.netrc
+.git-credentials
+
+# Godot
+shipyard-godot/.godot/
+shipyard-godot/*.import
+shipyard-godot/android/
+*.tmp
+
+# Артефакты движка и Rust-моста
+shipyard-godot/addons/gdext/
+shipyard-godot/bin/
+*.so
+*.dll
+*.dylib
+
+# ОС/редакторы
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Отчёты и логи прогонов (в репо не храним)
+*.log
+harness-report.txt
+replays/*.bin

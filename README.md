@@ -12,8 +12,10 @@
 ## Статус
 
 **Фаза 0 закрыта.** Движконезависимое ядро на Rust стоит и верифицировано:
-92 юнит-теста, differential harness 31/31 против аналитических эталонов.
-Следующий шаг — Фаза 2: gdext-мост в Godot 4 и серая баржа на воде.
+102 юнит-теста, differential harness 31/31 против аналитических эталонов.
+**Фаза 2 — код готов**: gdext-мост в Godot 4 и серая баржа на воде написаны и проверены
+(`cargo check`, Godot 4.5 headless). Сборка `.so` и финальная приёмка — на dev-машине
+>1 ГБ RAM: `bash tools/build_gdext.sh`.
 
 ```bash
 bash tools/bootstrap_rust.sh && eval "$(bash tools/bootstrap_rust.sh --env)"   # тулчейн
@@ -42,7 +44,7 @@ bash tools/check.sh                                                            #
 bash tools/bootstrap_rust.sh && eval "$(bash tools/bootstrap_rust.sh --env)"
 cd shipyard-core
 
-cargo test -j1                                   # 92 теста
+cargo test -j1                                   # 102 теста
 cargo run -j1 -p shipyard-harness                # таблица «численно vs эталон»
 cargo run -j1 -p shipyard-cli -- barge           # гидростатика, GM, крен от груза, кривая GZ
 cargo run -j1 -p shipyard-cli -- beam            # эпюры V/M, σ, hogging на волне
