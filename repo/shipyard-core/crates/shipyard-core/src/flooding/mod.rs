@@ -1,0 +1,550 @@
+//! Затопление как граф, а не HP-полоска.
+//!
+//! Узлы — отсеки (объём, вода, воздушный карман `p·V^γ = const`, свободная
+//! поверхность). Рёбра — пробоины, двери, люки, клапаны, вентиляция, сорванные
+//! переборки. Поток: `Q = Cd·A·√(2g·Δh)` (Торричелли), Δh — пьезометрический
+//! напор с учётом подпора воздуха: `Δh = (z_a + p_a/ρg) − (z_b + p_b/ρg)`.
+//!
+//! MVP-упрощения (осознанные, зафиксированы в docs/physics_notes.md):
+//! * отсек — прямоугольный «ящик» (площадь плана постоянна по высоте);
+//! * отверстие — точечное на отметке z, частично погружённое отверстие
+//!   интегрируется по высоте в Фазе 4;
+//! * уровень моря один на судно (волновой профиль по длине — Фаза 4).
+
+mod impact;
+mod solver;
+
+pub use impact::{
+    apply_impacts, compute_impacts, Fragment, HullStatus, ImpactEvent, ImpactField, ImpactMaterials,
+    ImpactOutcome, ImpactRecord, ImpactShape, ScheduledBreach, CRITICAL_RESERVE_FRACTION,
+};
+pub use solver::{
+    analytic_drain_level, analytic_drain_time, fill_compartment, steady_head_for_pump,
+    CompartmentStatus, FloodEvent, FloodEventKind,
+};
+
+use crate::{AIR_GAMMA, P_ATM, RHO_SEAWATER};
+use serde::{Deserialize, Serialize};
+
+/// Прямоугольный отсек MVP.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Compartment {
+    pub name: String,
+    /// Длина, м.
+    pub length: f64,
+    /// Ширина, м.
+    pub breadth: f64,
+    /// Отметка днища (корабельная Z), м.
+    pub base_z: f64,
+    /// Высота до палубы/подволока, м.
+    pub height: f64,
+    /// Объём воды, м³.
+    pub water: f64,
+    /// Сообщается с атмосферой (открытые люки/вентиляция).
+    pub vented: bool,
+    /// Показатель политропы воздуха (1.0 = изотерма, 1.4 = адиабата).
+    pub gamma: f64,
+    /// Начальный объём воздуха при атмосферном давлении, м³.
+    pub air_volume0: f64,
+    /// Продольная координата кормовой границы отсека в корабельной СК, м.
+    /// Нужна `ImpactField`, чтобы сопоставить точку попадания с отсеком.
+    /// По умолчанию 0.0 (обратная совместимость); задаётся билдером [`Compartment::at_x`].
+    #[serde(default)]
+    pub x_start: f64,
+    /// Служебное: событие «отсек заполнен» уже выдано.
+    #[serde(default)]
+    pub full_reported: bool,
+}
+
+impl Compartment {
+    pub fn new(name: impl Into<String>, length: f64, breadth: f64, base_z: f64, height: f64) -> Self {
+        let volume = length * breadth * height;
+        Self {
+            name: name.into(),
+            length,
+            breadth,
+            base_z,
+            height,
+            water: 0.0,
+            vented: true,
+            gamma: AIR_GAMMA,
+            air_volume0: volume,
+            x_start: 0.0,
+            full_reported: false,
+        }
+    }
+
+    pub fn sealed(mut self) -> Self {
+        self.vented = false;
+        self
+    }
+
+    /// Задать продольную позицию отсека (кормовая граница в корабельной СК, м).
+    /// Используется `ImpactField` для сопоставления точки попадания с отсеком.
+    pub fn at_x(mut self, x_start: f64) -> Self {
+        self.x_start = x_start;
+        self
+    }
+
+    /// Продольная координата носовой границы отсека, м.
+    #[inline]
+    pub fn x_end(&self) -> f64 {
+        self.x_start + self.length
+    }
+
+    /// Содержит ли отсек продольную координату `x` (кормовая граница включительно,
+    /// носовая — исключительно, чтобы соседние отсеки не пересекались).
+    #[inline]
+    pub fn contains_x(&self, x: f64) -> bool {
+        x >= self.x_start && x < self.x_end()
+    }
+
+    /// Радиус пробоины от энергии удара, м (ПАКЕТ 003, эмпирика «энергия → дыра»).
+    ///
+    /// Модель: кинетическая энергия `E = m·v²/2` расходуется на образование
+    /// рваного отверстия площадью `A = π·r²` в обшивке толщиной `t` с пределом
+    /// прочности `σ_u`. Удельная энергия разрушения `≈ σ_u·t` на единицу площади
+    /// (срез по периметру), поэтому `E = k·σ_u·t·π·r²` → `r = √(E/(k·π·σ_u·t))`.
+    /// `k` — безразмерный коэффициент формы/рваности (калибруется harness'ом).
+    /// Это НЕ бронепробиваемость де Марра (v2.5), а энергетическая оценка для
+    /// рифа/камня/осколка в MVP. Возвращает 0 при нулевой энергии/толщине.
+    pub fn puncture_radius(energy_j: f64, material: &crate::materials::Material, thickness_m: f64, form_factor: f64) -> f64 {
+        if energy_j <= 0.0 || thickness_m <= 0.0 || form_factor <= 0.0 {
+            return 0.0;
+        }
+        let sigma_u = material.ultimate_strength.max(1.0);
+        (energy_j / (form_factor * std::f64::consts::PI * sigma_u * thickness_m)).sqrt()
+    }
+
+    pub fn with_water(mut self, water: f64) -> Self {
+        self.water = water.clamp(0.0, self.volume());
+        self.air_volume0 = (self.volume() - self.water).max(1e-9);
+        self
+    }
+
+    #[inline]
+    pub fn plan_area(&self) -> f64 {
+        self.length * self.breadth
+    }
+
+    #[inline]
+    pub fn volume(&self) -> f64 {
+        self.plan_area() * self.height
+    }
+
+    /// Уровень воды в отсеке (корабельная Z), м.
+    #[inline]
+    pub fn level(&self) -> f64 {
+        self.base_z + self.water / self.plan_area().max(1e-12)
+    }
+
+    #[inline]
+    pub fn fill_fraction(&self) -> f64 {
+        (self.water / self.volume().max(1e-12)).clamp(0.0, 1.0)
+    }
+
+    #[inline]
+    pub fn air_volume(&self) -> f64 {
+        (self.volume() - self.water).max(1e-9)
+    }
+
+    /// Давление воздуха в отсеке, Па.
+    #[inline]
+    pub fn air_pressure(&self, vented: bool) -> f64 {
+        if vented {
+            return P_ATM;
+        }
+        P_ATM * (self.air_volume0 / self.air_volume()).powf(self.gamma)
+    }
+
+    /// Подпор воздуха в метрах водяного столба.
+    #[inline]
+    pub fn air_head(&self, vented: bool, rho: f64) -> f64 {
+        (self.air_pressure(vented) - P_ATM) / (rho * crate::GRAVITY)
+    }
+
+    /// Момент инерции свободной поверхности, м⁴.
+    /// Полный (напорный) отсек свободной поверхности не имеет — поэтому
+    /// контрзатопление «до полного» полезно для остойчивости.
+    pub fn free_surface_inertia(&self) -> f64 {
+        let f = self.fill_fraction();
+        if f <= 1e-6 || f >= 1.0 - 1e-6 {
+            0.0
+        } else {
+            crate::hydrostatics::rect_free_surface_inertia(self.length, self.breadth)
+        }
+    }
+
+    /// Свободный объём до полного заполнения, м³.
+    #[inline]
+    pub fn free_volume(&self) -> f64 {
+        (self.volume() - self.water).max(0.0)
+    }
+
+    /// Вода выше отметки отверстия, м³ (доступна для перетекания).
+    #[inline]
+    pub fn water_above(&self, z: f64) -> f64 {
+        ((self.level() - z).max(0.0) * self.plan_area()).min(self.water)
+    }
+}
+
+/// Порт графа: море или отсек.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Port {
+    Sea,
+    Compartment(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OpeningKind {
+    /// Пробоина от рифа/камня/торпеды.
+    Breach,
+    Door,
+    Hatch,
+    Valve,
+    Vent,
+    /// Пролом сорванной переборки.
+    BulkheadRupture,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Opening {
+    pub name: String,
+    pub a: Port,
+    pub b: Port,
+    /// Площадь отверстия, м².
+    pub area: f64,
+    /// Коэффициент расхода Cd (0.6…0.9 для рваных пробоин).
+    pub cd: f64,
+    /// Отметка центра отверстия, м.
+    pub z: f64,
+    pub kind: OpeningKind,
+    pub open: bool,
+}
+
+impl Opening {
+    pub fn new(
+        name: impl Into<String>,
+        a: Port,
+        b: Port,
+        area: f64,
+        z: f64,
+        kind: OpeningKind,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            a,
+            b,
+            area,
+            cd: 0.7,
+            z,
+            kind,
+            open: true,
+        }
+    }
+
+    pub fn with_cd(mut self, cd: f64) -> Self {
+        self.cd = cd;
+        self
+    }
+
+    pub fn closed(mut self) -> Self {
+        self.open = false;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, PartialOrd, Ord)]
+pub enum BulkheadState {
+    #[default]
+    Intact,
+    /// Напор > 70% предела: деформация, появилась течь.
+    Deformed,
+    /// Напор > предела: срыв, каскад затопления.
+    Ruptured,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Bulkhead {
+    pub name: String,
+    pub a: usize,
+    pub b: usize,
+    /// Предельный напор, м водяного столба.
+    pub limit_head: f64,
+    /// Площадь течи при деформации, м².
+    pub leak_area: f64,
+    /// Площадь пролома при срыве, м².
+    pub rupture_area: f64,
+    /// Отметка пролома, м.
+    pub z: f64,
+    pub cd: f64,
+    #[serde(default)]
+    pub state: BulkheadState,
+}
+
+impl Bulkhead {
+    pub fn new(name: impl Into<String>, a: usize, b: usize, limit_head: f64, z: f64) -> Self {
+        Self {
+            name: name.into(),
+            a,
+            b,
+            limit_head,
+            leak_area: 0.002,
+            rupture_area: 0.5,
+            z,
+            cd: 0.7,
+            state: BulkheadState::Intact,
+        }
+    }
+
+    /// Эффективная площадь прохода при текущем состоянии, м².
+    #[inline]
+    pub fn effective_area(&self) -> f64 {
+        match self.state {
+            BulkheadState::Intact => 0.0,
+            BulkheadState::Deformed => self.leak_area,
+            BulkheadState::Ruptured => self.rupture_area,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pump {
+    pub name: String,
+    pub from: usize,
+    pub to: Port,
+    /// Производительность, м³/с.
+    pub capacity_m3s: f64,
+    /// Потребляемая мощность, Вт.
+    pub power_w: f64,
+    pub on: bool,
+}
+
+impl Pump {
+    pub fn new(name: impl Into<String>, from: usize, to: Port, capacity_m3s: f64, power_w: f64) -> Self {
+        Self {
+            name: name.into(),
+            from,
+            to,
+            capacity_m3s,
+            power_w,
+            on: false,
+        }
+    }
+}
+
+/// Граф затопления судна.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FloodingNetwork {
+    pub compartments: Vec<Compartment>,
+    /// Уровень моря в корабельной СК (Z), м.
+    pub sea_level: f64,
+    pub openings: Vec<Opening>,
+    pub bulkheads: Vec<Bulkhead>,
+    pub pumps: Vec<Pump>,
+    /// Доступная электрическая мощность на насосы, Вт.
+    pub power_budget_w: f64,
+    pub rho: f64,
+    /// Модельное время, с (детерминированное, накапливается шагами).
+    pub time: f64,
+    /// Израсходованная насосами энергия, Дж.
+    pub energy_j: f64,
+    /// Чистый приток по отсекам на последнем шаге, м³/с (для консоли).
+    #[serde(default)]
+    pub last_net_flow: Vec<f64>,
+    /// Лента попаданий для HUD и «чёрного ящика» (ПАКЕТ 003).
+    #[serde(default)]
+    pub impact_log: Vec<ImpactRecord>,
+}
+
+impl FloodingNetwork {
+    pub fn new(sea_level: f64) -> Self {
+        Self {
+            compartments: Vec::new(),
+            sea_level,
+            openings: Vec::new(),
+            bulkheads: Vec::new(),
+            pumps: Vec::new(),
+            power_budget_w: 50_000.0,
+            rho: RHO_SEAWATER,
+            time: 0.0,
+            energy_j: 0.0,
+            last_net_flow: Vec::new(),
+            impact_log: Vec::new(),
+        }
+    }
+
+    pub fn add_compartment(&mut self, c: Compartment) -> usize {
+        self.compartments.push(c);
+        self.last_net_flow.push(0.0);
+        self.compartments.len() - 1
+    }
+
+    pub fn add_opening(&mut self, o: Opening) -> usize {
+        self.openings.push(o);
+        self.openings.len() - 1
+    }
+
+    pub fn add_bulkhead(&mut self, b: Bulkhead) -> usize {
+        self.bulkheads.push(b);
+        self.bulkheads.len() - 1
+    }
+
+    pub fn add_pump(&mut self, p: Pump) -> usize {
+        self.pumps.push(p);
+        self.pumps.len() - 1
+    }
+
+    /// Пробоина в отсеке на отметке z площадью area.
+    pub fn breach(&mut self, comp: usize, area: f64, z: f64) -> usize {
+        self.add_opening(
+            Opening::new(
+                format!("Пробоина #{}", self.openings.len()),
+                Port::Sea,
+                Port::Compartment(comp),
+                area,
+                z,
+                OpeningKind::Breach,
+            )
+            .with_cd(0.7),
+        )
+    }
+
+    /// Приказ «закрыть дверь» (в геймплее приходит с задержкой ~5 с).
+    pub fn set_opening_open(&mut self, name: &str, open: bool) -> bool {
+        if let Some(o) = self.openings.iter_mut().find(|o| o.name == name) {
+            o.open = open;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_pump_on(&mut self, name: &str, on: bool) -> bool {
+        if let Some(p) = self.pumps.iter_mut().find(|p| p.name == name) {
+            p.on = on;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Суммарный объём воды в судне, м³.
+    pub fn total_water(&self) -> f64 {
+        self.compartments.iter().map(|c| c.water).sum()
+    }
+
+    /// Сумма моментов инерции свободных поверхностей, м⁴ (для поправки GM).
+    pub fn free_surface_moment_sum(&self) -> f64 {
+        self.compartments
+            .iter()
+            .map(|c| c.free_surface_inertia())
+            .sum()
+    }
+
+    /// Уровень/приток/напор для Damage Control Console.
+    pub fn status(&self) -> Vec<CompartmentStatus> {
+        self.compartments
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let head = self.max_bulkhead_head_ratio(i);
+                CompartmentStatus {
+                    index: i,
+                    name: c.name.clone(),
+                    level: c.level(),
+                    fill: c.fill_fraction(),
+                    water: c.water,
+                    net_flow: self.last_net_flow.get(i).copied().unwrap_or(0.0),
+                    air_pressure: c.air_pressure(self.is_vented(i)),
+                    bulkhead_head_ratio: head,
+                }
+            })
+            .collect()
+    }
+
+    /// Максимальное отношение напора к пределу для переборок отсека.
+    pub fn max_bulkhead_head_ratio(&self, comp: usize) -> f64 {
+        self.bulkheads
+            .iter()
+            .filter(|b| b.a == comp || b.b == comp)
+            .map(|b| {
+                let dh = (self.compartments[b.a].level() - self.compartments[b.b].level()).abs();
+                dh / b.limit_head.max(1e-9)
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// Отсек вентилируется, если он сам открыт или есть открытый люк/вентиляция в море.
+    pub fn is_vented(&self, comp: usize) -> bool {
+        if self.compartments[comp].vented {
+            return true;
+        }
+        self.openings.iter().any(|o| {
+            o.open
+                && matches!(o.kind, OpeningKind::Vent | OpeningKind::Hatch)
+                && (o.a == Port::Compartment(comp) || o.b == Port::Compartment(comp))
+                && (o.a == Port::Sea || o.b == Port::Sea)
+        })
+    }
+
+    /// Прогноз времени до заполнения отсека при текущем притоке, с (None = не заполняется).
+    pub fn time_to_full(&self, comp: usize) -> Option<f64> {
+        let q = self.last_net_flow.get(comp).copied().unwrap_or(0.0);
+        if q <= 1e-9 {
+            return None;
+        }
+        Some(self.compartments[comp].free_volume() / q)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compartment_geometry_and_levels() {
+        let c = Compartment::new("Нос", 4.0, 6.0, 0.0, 3.0).with_water(24.0);
+        assert!((c.volume() - 72.0).abs() < 1e-12);
+        assert!((c.plan_area() - 24.0).abs() < 1e-12);
+        assert!((c.level() - 1.0).abs() < 1e-12);
+        assert!((c.fill_fraction() - 1.0 / 3.0).abs() < 1e-12);
+        assert!((c.water_above(0.5) - 12.0).abs() < 1e-12);
+        assert!((c.free_volume() - 48.0).abs() < 1e-12);
+    }
+
+    /// Эталон: свободная поверхность есть только у частично заполненного отсека.
+    #[test]
+    fn free_surface_inertia_only_when_slack() {
+        let empty = Compartment::new("a", 6.0, 4.0, 0.0, 3.0);
+        assert_eq!(empty.free_surface_inertia(), 0.0);
+        let slack = empty.clone().with_water(10.0);
+        assert!((slack.free_surface_inertia() - 6.0 * 4.0_f64.powi(3) / 12.0).abs() < 1e-12);
+        let full = empty.clone().with_water(empty.volume());
+        assert_eq!(full.free_surface_inertia(), 0.0);
+    }
+
+    /// Эталон: закон Бойля–Мариотта/адиабата p·V^γ = const.
+    #[test]
+    fn air_compression_follows_polytropic_law() {
+        let mut c = Compartment::new("a", 4.0, 5.0, 0.0, 3.0).sealed();
+        let v0 = c.volume();
+        c.water = v0 * 0.5;
+        let p = c.air_pressure(false);
+        let expected = P_ATM * (v0 / (v0 * 0.5)).powf(AIR_GAMMA);
+        assert!((p - expected).abs() < 1e-6);
+        assert!(p > P_ATM);
+        // Вентилируемый отсек — всегда атмосфера.
+        assert!((c.air_pressure(true) - P_ATM).abs() < 1e-9);
+    }
+
+    #[test]
+    fn bulkhead_effective_area_by_state() {
+        let mut b = Bulkhead::new("ПБ-1", 0, 1, 2.0, 0.0);
+        assert_eq!(b.effective_area(), 0.0);
+        b.state = BulkheadState::Deformed;
+        assert_eq!(b.effective_area(), b.leak_area);
+        b.state = BulkheadState::Ruptured;
+        assert_eq!(b.effective_area(), b.rupture_area);
+    }
+}

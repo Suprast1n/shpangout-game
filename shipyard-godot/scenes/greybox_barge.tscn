@@ -1,0 +1,100 @@
+[gd_scene load_steps=10 format=3]
+
+[ext_resource type="Script" path="res://scripts/main.gd" id="1"]
+[ext_resource type="Script" path="res://scripts/orbit_camera.gd" id="2"]
+[ext_resource type="Shader" path="res://shaders/ocean.gdshader" id="3"]
+
+[sub_resource type="ProceduralSkyMaterial" id="sky_mat"]
+sky_top_color = Color(0.25, 0.45, 0.7, 1)
+sky_horizon_color = Color(0.65, 0.75, 0.85, 1)
+ground_bottom_color = Color(0.1, 0.15, 0.2, 1)
+ground_horizon_color = Color(0.65, 0.75, 0.85, 1)
+
+[sub_resource type="Sky" id="sky"]
+sky_material = SubResource("sky_mat")
+
+[sub_resource type="Environment" id="env"]
+background_mode = 2
+sky = SubResource("sky")
+ambient_light_source = 3
+ambient_light_color = Color(0.5, 0.55, 0.6, 1)
+ambient_light_energy = 0.5
+tonemap_mode = 2
+ssao_enabled = true
+fog_enabled = true
+fog_light_color = Color(0.6, 0.7, 0.8, 1)
+fog_density = 0.002
+
+[sub_resource type="ShaderMaterial" id="ocean_mat"]
+render_priority = 0
+shader = ExtResource("3")
+shader_parameter/amplitude = 0.0
+shader_parameter/wavelength = 40.0
+shader_parameter/phase = 0.0
+shader_parameter/deep_color = Color(0.02, 0.1, 0.18, 1)
+shader_parameter/shallow_color = Color(0.1, 0.3, 0.42, 1)
+
+[sub_resource type="PlaneMesh" id="ocean_mesh"]
+material = SubResource("ocean_mat")
+size = Vector2(512, 512)
+subdivide_width = 200
+subdivide_depth = 200
+
+[sub_resource type="StandardMaterial3D" id="hull_mat"]
+albedo_color = Color(0.55, 0.57, 0.6, 1)
+metallic = 0.1
+roughness = 0.7
+cull_mode = 2
+
+[node name="Main" type="Node3D"]
+script = ExtResource("1")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 20, 0)
+shadow_enabled = true
+directional_shadow_max_distance = 100.0
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("env")
+
+[node name="Camera" type="Camera3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 30, 15, 30)
+current = true
+fov = 55.0
+script = ExtResource("2")
+
+[node name="Ocean" type="MeshInstance3D" parent="."]
+mesh = SubResource("ocean_mesh")
+
+[node name="Ship" type="ShipSim" parent="."]
+
+[node name="Hull" type="MeshInstance3D" parent="Ship"]
+material_override = SubResource("hull_mat")
+
+[node name="HUD" type="CanvasLayer" parent="."]
+
+[node name="Panel" type="PanelContainer" parent="HUD"]
+offset_left = 16.0
+offset_top = 16.0
+offset_right = 380.0
+offset_bottom = 360.0
+
+[node name="VBox" type="VBoxContainer" parent="HUD/Panel"]
+layout_mode = 2
+
+[node name="Report" type="RichTextLabel" parent="HUD/Panel/VBox"]
+layout_mode = 2
+custom_minimum_size = Vector2(340, 230)
+bbcode_enabled = true
+fit_content = true
+
+[node name="State" type="Label" parent="HUD/Panel/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.7, 0.8, 0.9, 1)
+
+[node name="Help" type="Label" parent="HUD/Panel/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.6, 0.65, 0.7, 1)
+text = "W/S — тяга · A/D — руль
+F1 — штиль · F2 — волна · F3 — сдвинуть груз
+ЛКМ — орбита · колесо — зум"

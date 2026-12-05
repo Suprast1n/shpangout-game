@@ -1,0 +1,9 @@
+[package]
+name = "shipyard-harness"
+description = "Differential harness: автосверка ядра с аналитическими эталонами (баржа, wall-sided, Торричелли, балка)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+shipyard-core = { workspace = true }
