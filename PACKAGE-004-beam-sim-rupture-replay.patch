@@ -1,0 +1,1437 @@
+From 9e7e584b6d004d7fc0d430a900b54077c374ce09 Mon Sep 17 00:00:00 2001
+From: Shpangout Agent <agent@shpangout.dev>
+Date: Sat, 5 Dec 2026 14:43:12 +0000
+Subject: [PATCH] =?UTF-8?q?feat:=20=D0=9F=D0=90=D0=9A=D0=95=D0=A2=20004=20?=
+ =?UTF-8?q?=E2=80=94=20=D1=81=D0=B2=D1=8F=D0=B7=D0=BA=D0=B0=20=D0=B1=D0=B0?=
+ =?UTF-8?q?=D0=BB=D0=BA=D0=B8=20=D1=81=20=D1=81=D0=B8=D0=BC=D1=83=D0=BB?=
+ =?UTF-8?q?=D1=8F=D1=86=D0=B8=D0=B5=D0=B9,=20=D1=80=D0=B0=D0=B7=D0=BB?=
+ =?UTF-8?q?=D0=BE=D0=BC,=20replay,=20=C2=AB=D1=87=D1=91=D1=80=D0=BD=D1=8B?=
+ =?UTF-8?q?=D0=B9=20=D1=8F=D1=89=D0=B8=D0=BA=C2=BB?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Фаза 5 (ядро). BeamModel связан с шагом симуляции; разрушение корпуса
+вытекает из физики каждого тика, а не из скрипта.
+
+- ShipWorld.structure (Option) + with_structure/tick_structure: пересборка
+  нагрузки балки каждый тик (конструкция + груз + затопленная вода) по текущей
+  ватерлинии/волне; повреждения накапливаются.
+- Разлом только при σ > ultimate (Crack/Rupture из analyze) → пробоина по линии
+  разрыва в графе затопления (A = B·(sea_level − base_z), Cd 0.7) → затопление.
+- breakup_segments(): кинематика — масса сегментов = вес балки/g, наследование
+  скорости v_seg = v + ω×(r_seg − r_ЦТ). Двухтельная динамика обломков — v9.
+- simulation/replay.rs: record/replay, входы по тикам + покадровый state_hash.
+- simulation/blackbox.rs: BlackBox (кадры + лента событий), causal_chain().
+- export: ShipStateDto.structural/breakup_segments (skip, когда пусты).
+- state_hash учитывает прочность только когда подключена (регрессия Фазы 2).
+
+Верификация: 143 юнит-теста (+10), single+parallel; harness 53/53 (+11);
+gdext cargo check OK. Разлом только в слабой зоне; replay 240 тиков 0 расхождений;
+наследование скорости до 1e-9. Регрессия хеша Фазы 2 b17deaa8baf4ec81 защищена.
+Новый код clippy/fmt-чист; предсуществующий fmt-долг крейта не тронут.
+
+ADR-0008, physics_notes §11, BOARD/AGENTS/README/roadmap, спека ПАКЕТА 004.
+---
+ repo/AGENTS.md                                |   7 +-
+ repo/README.md                                |   3 +
+ ...R-0008-beam-sim-coupling-rupture-replay.md |  63 +++
+ repo/docs/physics_notes.md                    |  55 ++-
+ repo/docs/roadmap.md                          |   2 +-
+ .../crates/shipyard-core/src/export.rs        |  13 +
+ .../crates/shipyard-core/src/lib.rs           |   7 +-
+ .../shipyard-core/src/simulation/blackbox.rs  | 247 +++++++++++
+ .../shipyard-core/src/simulation/mod.rs       |   8 +-
+ .../shipyard-core/src/simulation/replay.rs    | 189 +++++++++
+ .../shipyard-core/src/simulation/world.rs     | 401 ++++++++++++++++++
+ .../crates/shipyard-harness/src/main.rs       | 112 +++++
+ repo/tasks/BOARD.md                           |  17 +
+ .../PACKAGE-004-beam-sim-rupture-replay.md    |  44 ++
+ 14 files changed, 1161 insertions(+), 7 deletions(-)
+ create mode 100644 repo/docs/decisions/ADR-0008-beam-sim-coupling-rupture-replay.md
+ create mode 100644 repo/shipyard-core/crates/shipyard-core/src/simulation/blackbox.rs
+ create mode 100644 repo/shipyard-core/crates/shipyard-core/src/simulation/replay.rs
+ create mode 100644 repo/tasks/PACKAGE-004-beam-sim-rupture-replay.md
+
+diff --git a/repo/AGENTS.md b/repo/AGENTS.md
+index 2945d20..661dc0d 100644
+--- a/repo/AGENTS.md
++++ b/repo/AGENTS.md
+@@ -55,7 +55,7 @@ bash tools/bootstrap_rust.sh && eval "$(bash tools/bootstrap_rust.sh --env)"
+ cargo test -p shipyard-core                       # из shipyard-core/
+ cargo test -p shipyard-core --features parallel   # проверка детерминизма rayon
+ 
+-# 2. Differential harness (42 проверки против аналитики; код возврата 1 при провале)
++# 2. Differential harness (53 проверки против аналитики; код возврата 1 при провале)
+ cargo run -p shipyard-harness
+ 
+ # 3. Консольный прототип
+@@ -117,3 +117,8 @@ python3 tools/diff_acceptance.py run1.log run2.log
+ - Изменения физики → обновить `docs/physics_notes.md` и, при смене решения, добавить ADR.
+ - Коммит после зелёных `cargo test` + `cargo run -p shipyard-harness`.
+ - В ответе агенту-«Мозгу»: diff, а не целые файлы; список изменённых формул и допусков.
++лы; список изменённых формул и допусков.
++одули + тесты в том же файле (`#[cfg(test)] mod tests`).
++- Изменения физики → обновить `docs/physics_notes.md` и, при смене решения, добавить ADR.
++- Коммит после зелёных `cargo test` + `cargo run -p shipyard-harness`.
++- В ответе агенту-«Мозгу»: diff, а не целые файлы; список изменённых формул и допусков.
+diff --git a/repo/README.md b/repo/README.md
+index 6e996d9..ef0933a 100644
+--- a/repo/README.md
++++ b/repo/README.md
+@@ -41,6 +41,7 @@ bash tools/check.sh --quick                                                    #
+ | Разрушение | `σ > yield·weld` → трещина, `σ > ultimate·weld` → разрыв | разлом только в ослабленной зоне |
+ | Затопление | `Q = Cd·A·√(2gΔH)`, `p·V^γ = const`, переборки, насосы | время слива Торричелли ±1%; равновесие воздушного кармана |
+ | Удар/пробой | `r = √(E/(k·π·σ_u·t))`, конус осколков, `t(L)=(λ/v₀)(e^(L/λ)−1)` | радиус до 1e-12; приток по Торричелли; детерминизм последовательности |
++| Прочность/разлом | балка в шаге: `u = плавучесть − вес`, `σ = M/Z`; разлом при `σ > ultimate` → пробоина; `v_seg = v + ω×r` | разлом только в слабой зоне; масса сегментов; наследование скорости; replay покадрово |
+ | 6DOF | полунеявный Эйлер, кватернион, плавучесть по сечениям | период качки `2π√(m/ρgA)`; свободное падение; опрокидывание при GM<0 |
+ | Детерминизм | `FixedClock`, хеш состояния | два прогона → идентичный `state_hash` |
+ 
+@@ -84,3 +85,5 @@ shipyard-godot/               проект Godot 4: сцена, скрипты,
+ Сначала вертикальный срез MVP: баржа → гидростатика → плавание → затопление → разлом →
+ «чёрный ящик». Ничего из v1.5+ (лайнеры, война, FFT-океан, автоматизация строительства)
+ не начинается до готовности Фазы 6.
++�зация строительства)
++не начинается до готовности Фазы 6.
+diff --git a/repo/docs/decisions/ADR-0008-beam-sim-coupling-rupture-replay.md b/repo/docs/decisions/ADR-0008-beam-sim-coupling-rupture-replay.md
+new file mode 100644
+index 0000000..81827ce
+--- /dev/null
++++ b/repo/docs/decisions/ADR-0008-beam-sim-coupling-rupture-replay.md
+@@ -0,0 +1,63 @@
++# ADR-0008. Связка корпусной балки с симуляцией, разлом и replay
++
++**Статус**: принят. **Дата**: ПАКЕТ 004 (Фаза 5, вертикальный срез MVP).
++
++## Контекст
++
++`structure::BeamModel` (эпюры V/M, `σ = M/Z`, трещины/разрыв) был полностью верифицирован,
++но **не связан с шагом симуляции**: напряжения не считались в динамике, разлом не происходил
++сам по себе, а «чёрный ящик» и replay (Фаза 5) отсутствовали. Нужно, чтобы разрушение корпуса
++вытекало из физики каждого тика (нагрузка → момент → напряжение → предел), а не из скрипта,
++и чтобы прогон можно было воспроизвести побитово. Полноценная двухтельная динамика обломков
++(L2/Rapier) отнесена roadmap к v9 и в MVP не входит.
++
++## Решение
++
++1. **Балка — «пассажир» шага, а не второй источник сил.** `ShipWorld.structure: Option<StructureState>`
++   опциональна. Каждый тик (`tick_structure`, после `tick_damage`) балка **пересобирается** по
++   текущей ватерлинии/волновому профилю (`from_hull_profile`) и весу: конструкция + постоянный
++   план груза + **затопленная вода** (точечные грузы в ЦТ отсеков). Эпюры/напряжения считаются
++   заново, повреждения **накапливаются** (переносятся в пересобранную балку). Балка не возвращает
++   силы в 6DOF — она фиксирует прочность и инициирует разлом; обратная связь идёт через затопление.
++2. **Разлом не заскриптован.** `analyze()` даёт события `Crack` (σ > yield) и `Rupture` (σ > ultimate)
++   там, где напряжение реально превысило предел с учётом качества шва и повреждения. Новое событие
++   `Rupture` записывается в ленту `StructureState.log` с модельным временем.
++3. **Разрыв → пробоина по линии разрыва.** Если есть граф затопления, разрыв сечения на станции `x`
++   открывает пробоину в отсеке, содержащем `x`: площадь = погружённое поперечное сечение отсека
++   `B·(sea_level − base_z)`, `Cd = 0.7`. Так разлом запускает затопление через уже верифицированный
++   граф (Торричелли), а не дублирует физику воды.
++4. **Кинематика разлома (вместо двухтельной динамики).** `breakup_segments()` делит корпус по
++   станциям разрыва и возвращает сегменты с массой (∫ погонного веса / g) и **унаследованной
++   скоростью** ЦТ сегмента `v_seg = v + ω × (r_seg − r_ЦТ)`. Это объяснимый отчёт для UI и «чёрного
++   ящика»; полноценная динамика обломков — v9.
++5. **Replay = входы + покадровый хеш.** Симуляция детерминирована (фиксированный шаг, без `rand`).
++   `replay::record` фиксирует входы (`Impact`, `Controls`) по тикам и `state_hash` после каждого шага;
++   `replay::replay` строит мир тем же конструктором, подаёт те же входы и сверяет хеш покадрово,
++   возвращая первый тик расхождения. `state_hash` учитывает прочность только когда она подключена.
++6. **«Чёрный ящик».** `blackbox::BlackBox` пишет кадры (осадка, GM, GM с поправкой на свободные
++   поверхности, вода, использование прочности, hull_status) и ленту событий (удары/трещины/разрывы),
++   из которой `causal_chain()` собирает человекочитаемую цепочку причин для отчёта.
++7. **Обратная совместимость.** `structure = None` по умолчанию: без неё `state_hash` и JSON
++   `ShipStateDto` не меняются (регрессия Фазы 2, хеш `b17deaa8baf4ec81`, защищена тестом).
++   Поля `structural`/`breakup_segments` в DTO не сериализуются, когда пусты.
++
++## Верификация (ADR-0003)
++
++- Интеграционные тесты `simulation/world.rs`: разлом только в ослабленной зоне (σ > ultimate),
++  разрыв открывает пробоину и затапливает отсек, детерминизм с прочностью, наследование скорости
++  сегментов `v + ω×r` и сохранение массы, DTO несёт прочность/сегменты, регрессия хеша Фазы 2.
++- `simulation/replay.rs`: два прогона с одинаковыми входами → идентичный хеш на каждом тике;
++  изменённый вход ловится на первом расхождении; пустой прогон воспроизводится.
++- `simulation/blackbox.rs`: кадры и события собираются, цепочка причин читаема и упорядочена.
++- Harness (группа «прочность», 11 проверок): разлом в слабой зоне, пробоина по линии разрыва,
++  затопление после разрыва, масса сегментов = вес балки/g, наследование скорости, replay покадрово
++  (240 тиков), чёрный ящик. Аналитика — масса/скорость; остальное — золотые регрессионные.
++
++## Почему так
++
++Столп 1 «объяснимая катастрофа»: разлом имеет причину (момент → напряжение → предел в конкретной
++станции) и следствие (пробоина → затопление), видимые в «чёрном ящике». Балка как «пассажир» шага
++сохраняет единственный источник правды о силах (гидростатика + 6DOF) и о воде (граф затопления),
++не внося второй физики. Replay на хешах даёт дешёвую, но строгую проверку детерминизма всей цепочки
++«удар → пробой → затопление → разлом». Двухтельная динамика обломков — отдельный пакет v9, который
++заменит кинематический отчёт на динамику, не меняя модель разлома.
+diff --git a/repo/docs/physics_notes.md b/repo/docs/physics_notes.md
+index da0fe6a..b437cf2 100644
+--- a/repo/docs/physics_notes.md
++++ b/repo/docs/physics_notes.md
+@@ -355,7 +355,56 @@ E(L) = E_frag·e^(−2L/λ)                    остаточная энерги
+ (баржа 20×6×3, 20 кг·300 м/с в борт среднего): `t70 ≈ 649.07 с`, `ΔGM ≈ 1.4215 м`,
+ `t_critical ≈ 1238.05 с`. Детерминизм: одно событие → побитово одна последовательность и `state_hash`.
+ 
+-## 11. Карта тестов (что чем проверяется)
++## 11. Связка балки с симуляцией, разлом, replay (ПАКЕТ 004)
++
++`BeamModel` (§6) связан с шагом симуляции через `ShipWorld.structure: Option<StructureState>`.
++Балка — **«пассажир» шага**: она не возвращает силы в 6DOF, а фиксирует прочность и инициирует
++разлом. Единственный источник сил — гидростатика + 6DOF (§8), воды — граф затопления (§7).
++
++### Пересборка нагрузки каждый тик
++`tick_structure` (после `tick_damage`) пересобирает балку по текущему состоянию:
++```
++u(x) = плавучесть(x) − вес(x)
++вес(x) = конструкция(x) + план_груза(x) + затопленная_вода(x)
++```
++Плавучесть — по текущей ватерлинии/волновому профилю (`from_hull_profile`), затопленная вода —
++точечные грузы `ρ·V_отсека` в продольном ЦТ отсека. Повреждения **накапливаются**: при пересборке
++они переносятся в новую балку (`Intact → Cracked → Ruptured`, не «лечатся`). Далее `analyze()`
++даёт эпюры и события `Crack` (σ > yield) / `Rupture` (σ > ultimate) с модельным временем в `log`.
++
++### Разлом → пробоина → затопление
++Новое событие `Rupture` на станции `x` открывает пробоину в отсеке, содержащем `x` (если есть граф):
++```
++A_пробоины = B_отсека · clamp(sea_level − base_z, 0, height)   погружённое поперечное сечение
++Cd = 0.7
++```
++Разлом тем самым запускает затопление через верифицированный граф (Торричелли, §7), а не дублирует
++физику воды. Знаки моментов и пределы — §6 / ADR-0002.
++
++### Кинематика разлома (двухтельная динамика — v9)
++`breakup_segments()` делит корпус по станциям разрыва. Для каждого сегмента:
++```
++m_seg = ∫ вес(x)/g dx по сегменту          (трапеции на станциях, подрезка по границам)
++v_seg = v + ω × (r_seg − r_ЦТ)             наследование скорости ЦТ сегмента
++ω_seg = ω                                  угловая скорость та же
++```
++Это объяснимый отчёт для UI/«чёрного ящика»; полноценная динамика обломков (L2/Rapier) — v9.
++
++### Replay и «чёрный ящик»
++- **Replay**: симуляция детерминирована, поэтому запись = входы (`Impact`/`Controls`) по тикам +
++  `state_hash` после каждого шага. Воспроизведение строит мир тем же конструктором, подаёт те же
++  входы и сверяет хеш покадрово; расхождение = первый тик, где физика diverged. `state_hash`
++  учитывает прочность только когда она подключена (регрессия Фазы 2 сохранена).
++- **«Чёрный ящик»** (`BlackBox`): кадры (осадка, GM, GM с поправкой на свободные поверхности,
++  вода, использование прочности, hull_status) + лента событий (удары/трещины/разрывы);
++  `causal_chain()` собирает цепочку причин для кнопки «Почему это произошло?».
++
++**Эталоны** (harness, группа «прочность»): разлом только в ослабленной зоне (обшивка 1 мм, шов 0.3,
++груз по концам → перегиб); разрыв открывает пробоину и затапливает отсек; масса сегментов = вес
++балки/g; наследование скорости `v + ω×r` (до 1e-9); replay двух прогонов — 0 покадровых расхождений
++на 240 тиках. Число разрывов/моменты — золотые регрессионные значения связанной симуляции.
++
++## 12. Карта тестов (что чем проверяется)
+ 
+ | Эталон | Где |
+ |---|---|
+@@ -371,5 +420,7 @@ E(L) = E_frag·e^(−2L/λ)                    остаточная энерги
+ | удар: энергия→радиус, конус осколков, время подлёта, знак потока, hull_status, детерминизм | `flooding/impact.rs` |
+ | свободное падение, период качки, остойчивость/опрокидывание, тяга и руль | `simulation/body.rs`, `simulation/world.rs` |
+ | повреждения в 6DOF: очередь пробоев, затопление топит судно, регрессия хеша Фазы 2 | `simulation/world.rs` |
++| связка балки с шагом: разлом в слабой зоне, разрыв→пробоина, детерминизм, наследование скорости сегментов | `simulation/world.rs` |
++| replay: покадровая хеш-сверка, ловля изменённого входа; чёрный ящик: кадры + цепочка причин | `simulation/replay.rs`, `simulation/blackbox.rs` |
+ | Герстнер: детерминизм seed, η-эталон до 1e-12, нормали, H_s=4√m0, hogging/sagging | `wave/mod.rs`, `wave/spectrum.rs`, `wave/tests.rs` |
+-| сводная таблица «численно vs эталон» (42 проверки) | `crates/shipyard-harness` |
++| сводная таблица «численно vs эталон» (53 проверки) | `crates/shipyard-harness` |
+diff --git a/repo/docs/roadmap.md b/repo/docs/roadmap.md
+index 7b612ba..c79b5df 100644
+--- a/repo/docs/roadmap.md
++++ b/repo/docs/roadmap.md
+@@ -15,7 +15,7 @@
+ | 2c. Удар/пробой `ImpactField` (ПАКЕТ 003) | ✅ ядро готово | энергия→радиус пробоя, детерминированный конус осколков, «время смерти» (очередь пробоев в `ShipWorld::tick_damage`); затопление топит судно; лента попаданий в DTO; ADR-0007; harness 42/42, 133 теста; регрессия хеша Фазы 2 защищена |
+ | 3. Редактор v1 + панель жизнеспособности | ⬜ | |
+ | 4. Затопление в игре, пробоины, консоль | 🔨 ядро пробоя готово (ПАКЕТ 003) | граф + `ImpactField` готовы; нужна интеграция в Damage Control Console и приказы с задержкой |
+-| 5. Балка, разлом, обломки, «чёрный ящик», replay | ⬜ | ядро балки готово; нужен `damage` и разделение тел |
++| 5. Балка, разлом, обломки, «чёрный ящик», replay | 🔨 ядро разлома/replay/«чёрного ящика» готово (ПАКЕТ 004) | балка связана с шагом, разлом при `σ > ultimate` → пробоина → затопление, кинематика сегментов, replay покадрово, `BlackBox`; ADR-0008; двухтельная динамика обломков — v9 |
+ | 6. Вертикальный срез, полировка, демо | ⬜ | |
+ | v1.5 «Лайнер и ветер» | ⬜ | надстройки, парусность, крен на циркуляции, интерьеры-массы, звук, страховка |
+ | v2 | ⬜ | обледенение, навалочный груз, Ro-Ro, мелководье, волна-убийца, бассейны, отрыв надстройки, док/ремонт, контрфактический replay, шторм-челленджи, столкновения 4.11, слой причин 4.12, исторический harness 4.13, ИИ-трафик, FFT-океан |
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/export.rs b/repo/shipyard-core/crates/shipyard-core/src/export.rs
+index 7dba772..0765857 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/export.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/export.rs
+@@ -175,6 +175,13 @@ pub struct ShipStateDto {
+     /// поле не сериализуется, поэтому JSON Фазы 2 остаётся прежним.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub flooding: Option<FloodingSnapshot>,
++    /// Прочность корпусной балки (ПАКЕТ 004). `None` — без расчёта прочности;
++    /// поле не сериализуется, поэтому JSON Фазы 2 остаётся прежним.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub structural: Option<BeamSnapshot>,
++    /// Сегменты корпуса после разрыва (ПАКЕТ 004). Пусто — корпус цел.
++    #[serde(default, skip_serializing_if = "Vec::is_empty")]
++    pub breakup_segments: Vec<crate::simulation::HullSegment>,
+ }
+ 
+ pub fn hydro_snapshot(
+@@ -365,6 +372,12 @@ pub fn ship_state(world: &ShipWorld) -> ShipStateDto {
+         ],
+         state_hash: world.state_hash(),
+         flooding,
++        structural: world
++            .structure
++            .as_ref()
++            .and_then(|s| s.last_report.as_ref())
++            .map(beam_snapshot),
++        breakup_segments: world.breakup_segments(),
+     }
+ }
+ 
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/lib.rs b/repo/shipyard-core/crates/shipyard-core/src/lib.rs
+index b307b4b..ded63aa 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/lib.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/lib.rs
+@@ -77,8 +77,11 @@ pub mod prelude {
+         MassProperties, SeaSurface, WaterPlane,
+     };
+     pub use crate::materials::Material;
+-    pub use crate::simulation::{FixedClock, RigidBody6, ShipWorld};
+-    pub use crate::structure::{BeamModel, PointLoad};
++    pub use crate::simulation::{
++        record, replay, BlackBox, FixedClock, ReplayInput, ReplayLog, RigidBody6, ScheduledInput,
++        ShipWorld, StructuralEvent, StructureState,
++    };
++    pub use crate::structure::{BeamModel, DamageKind, PointLoad, SectionDamage};
+     pub use crate::wave::{Spectrum, SpectrumModel, WaveComponent, WaveField, WaveUniforms};
+     pub use crate::{Frame, Hull, GRAVITY, RHO_SEAWATER};
+ }
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/simulation/blackbox.rs b/repo/shipyard-core/crates/shipyard-core/src/simulation/blackbox.rs
+new file mode 100644
+index 0000000..5dd4ce0
+--- /dev/null
++++ b/repo/shipyard-core/crates/shipyard-core/src/simulation/blackbox.rs
+@@ -0,0 +1,247 @@
++//! «Чёрный ящик» (ПАКЕТ 004): покадровая запись состояния + лента событий,
++//! из которой собирается цепочка причин катастрофы («Почему это произошло?»).
++//!
++//! Ядро не рисует графики — оно отдаёт числа (эпюры, уровни, GM) и события с
++//! модельным временем. UI строит графики по этим данным; `causal_chain` даёт
++//! человекочитаемую последовательность для отчёта.
++
++use super::ShipWorld;
++use crate::hydrostatics::free_surface_correction;
++use crate::structure::DamageKind;
++use serde::{Deserialize, Serialize};
++
++/// Кадр состояния (один тик или выборка). Числа — в привычных UI единицах.
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct BlackBoxFrame {
++    pub tick: u64,
++    pub time_s: f64,
++    pub draft_m: f64,
++    pub gm_m: f64,
++    /// GM с поправкой на свободные поверхности, м.
++    pub gm_fluid_m: f64,
++    pub total_water_m3: f64,
++    /// Максимальное использование прочности балки (1.0 = предел текучести).
++    pub max_utilization: f64,
++    pub hull_status: String,
++}
++
++/// Событие в ленте причин.
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct BlackBoxEvent {
++    pub time_s: f64,
++    /// impact | crack | rupture.
++    pub kind: String,
++    pub message: String,
++}
++
++/// Бортовой самописец: кадры + события. `record` вызываетcя каждый тик (или выборкой).
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct BlackBox {
++    pub frames: Vec<BlackBoxFrame>,
++    pub events: Vec<BlackBoxEvent>,
++    #[serde(skip)]
++    seen_impacts: usize,
++    #[serde(skip)]
++    seen_struct: usize,
++}
++
++impl Default for BlackBox {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++impl BlackBox {
++    pub fn new() -> Self {
++        Self {
++            frames: Vec::new(),
++            events: Vec::new(),
++            seen_impacts: 0,
++            seen_struct: 0,
++        }
++    }
++
++    /// Записать кадр и новые события (удары, трещины, разрывы) из мира.
++    pub fn record(&mut self, world: &ShipWorld) {
++        let gm = world.last_hydro.gm(world.mass.kg);
++        let (fs, water) = match &world.flooding {
++            Some(net) => (
++                free_surface_correction(net.free_surface_moment_sum(), world.last_hydro.volume),
++                net.total_water(),
++            ),
++            None => (0.0, 0.0),
++        };
++        let max_u = world
++            .structure
++            .as_ref()
++            .and_then(|s| s.last_report.as_ref())
++            .map(|r| r.max_utilization)
++            .unwrap_or(0.0);
++        self.frames.push(BlackBoxFrame {
++            tick: world.clock.tick,
++            time_s: world.clock.time(),
++            draft_m: world.draft(),
++            gm_m: gm,
++            gm_fluid_m: gm - fs,
++            total_water_m3: water,
++            max_utilization: max_u,
++            hull_status: world.hull_status.as_str().to_string(),
++        });
++        if let Some(net) = &world.flooding {
++            for r in net.impact_log.iter().skip(self.seen_impacts) {
++                self.events.push(BlackBoxEvent {
++                    time_s: r.time_s,
++                    kind: "impact".into(),
++                    message: format!(
++                        "{} пробой отсека «{}» (r = {:.3} м, A = {:.3} м²)",
++                        if r.primary {
++                            "Главный"
++                        } else {
++                            "Осколочный"
++                        },
++                        r.compartment_name,
++                        r.radius_m,
++                        r.area_m2
++                    ),
++                });
++            }
++            self.seen_impacts = net.impact_log.len();
++        }
++        if let Some(st) = &world.structure {
++            for e in st.log.iter().skip(self.seen_struct) {
++                let (kind, what) = match e.kind {
++                    DamageKind::Crack => ("crack", "Трещина"),
++                    DamageKind::Rupture => ("rupture", "Разрыв корпуса"),
++                };
++                self.events.push(BlackBoxEvent {
++                    time_s: e.time_s,
++                    kind: kind.into(),
++                    message: format!(
++                        "{} на станции x = {:.2} м: σ = {:.1} МПа > предела {:.1} МПа",
++                        what,
++                        e.x,
++                        e.sigma / 1e6,
++                        e.limit / 1e6
++                    ),
++                });
++            }
++            self.seen_struct = st.log.len();
++        }
++    }
++
++    /// Человекочитаемая цепочка причин (события в модельном времени + итог).
++    pub fn causal_chain(&self) -> String {
++        let mut events: Vec<&BlackBoxEvent> = self.events.iter().collect();
++        events.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
++        let mut out = String::from("Цепочка причин:\n");
++        if events.is_empty() {
++            out.push_str("  событий не зафиксировано.\n");
++        }
++        for (i, e) in events.iter().enumerate() {
++            out.push_str(&format!(
++                "  {}. t = {:.2} с [{}] {}\n",
++                i + 1,
++                e.time_s,
++                e.kind,
++                e.message
++            ));
++        }
++        if let Some(last) = self.frames.last() {
++            out.push_str(&format!(
++                "Итог (t = {:.2} с): осадка {:.2} м, GM {:.2} м (своб. поверхности {:.2} м), \
++                 вода {:.1} м³, использование прочности {:.0}%, корпус — {}.\n",
++                last.time_s,
++                last.draft_m,
++                last.gm_m,
++                last.gm_fluid_m,
++                last.total_water_m3,
++                last.max_utilization * 100.0,
++                last.hull_status
++            ));
++        }
++        out
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::flooding::{
++        Compartment, FloodingNetwork, ImpactEvent, ImpactMaterials, ImpactShape,
++    };
++    use crate::geometry::Hull;
++    use crate::hydrostatics::{IntegrationRule, MassProperties, Vec3};
++    use crate::RHO_SEAWATER;
++
++    fn damaged_world() -> ShipWorld {
++        let hull = Hull::barge("Баржа", 20.0, 6.0, 3.0, 11);
++        let mp = MassProperties::new(RHO_SEAWATER * 20.0 * 6.0 * 1.0, 1.5);
++        let w = ShipWorld::at_equilibrium(
++            hull,
++            mp,
++            RHO_SEAWATER,
++            1.0 / 120.0,
++            IntegrationRule::Trapezoid,
++        )
++        .unwrap();
++        let mut net = FloodingNetwork::new(1.0);
++        let l = 20.0 / 3.0;
++        net.add_compartment(Compartment::new("Корма", l, 6.0, 0.0, 3.0).at_x(-10.0));
++        net.add_compartment(Compartment::new("Средний", l, 6.0, 0.0, 3.0).at_x(-10.0 + l));
++        net.add_compartment(Compartment::new("Нос", l, 6.0, 0.0, 3.0).at_x(-10.0 + 2.0 * l));
++        w.with_flooding(net, ImpactMaterials::default())
++    }
++
++    /// Самописец собирает кадры и события; цепочка причин читаема и упорядочена.
++    #[test]
++    fn black_box_records_frames_and_causal_chain() {
++        let mut w = damaged_world();
++        w.queue_impact(ImpactEvent {
++            position: Vec3::new(0.0, 3.0, 0.5),
++            normal: Vec3::new(0.0, 1.0, 0.0),
++            velocity_ms: Vec3::new(0.0, -300.0, 0.0),
++            mass_kg: 20.0,
++            shape: ImpactShape::Shell,
++            timestamp_s: 0.0,
++        });
++        let mut bb = BlackBox::new();
++        for _ in 0..600 {
++            w.step();
++            bb.record(&w);
++        }
++        assert_eq!(bb.frames.len(), 600);
++        assert!(!bb.events.is_empty());
++        assert!(bb.events.iter().any(|e| e.kind == "impact"));
++        // Кадры монотонны по времени, вода прибывает.
++        assert!(bb.frames.last().unwrap().total_water_m3 > bb.frames[0].total_water_m3);
++        let chain = bb.causal_chain();
++        assert!(chain.contains("Цепочка причин") && chain.contains("Итог"));
++        assert!(chain.contains("пробой"));
++        // JSON-контракт для отчёта.
++        let json = crate::export::to_json(&bb);
++        assert!(json.contains("frames") && json.contains("events"));
++    }
++
++    /// Без повреждений самописец пуст, но кадры есть.
++    #[test]
++    fn black_box_intact_ship_has_no_events() {
++        let hull = Hull::barge("Баржа", 20.0, 6.0, 3.0, 11);
++        let mp = MassProperties::new(RHO_SEAWATER * 20.0 * 6.0 * 1.0, 1.5);
++        let mut w = ShipWorld::at_equilibrium(
++            hull,
++            mp,
++            RHO_SEAWATER,
++            1.0 / 120.0,
++            IntegrationRule::Trapezoid,
++        )
++        .unwrap();
++        let mut bb = BlackBox::new();
++        for _ in 0..10 {
++            w.step();
++            bb.record(&w);
++        }
++        assert_eq!(bb.frames.len(), 10);
++        assert!(bb.events.is_empty());
++        assert!(bb.causal_chain().contains("событий не зафиксировано"));
++    }
++}
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/simulation/mod.rs b/repo/shipyard-core/crates/shipyard-core/src/simulation/mod.rs
+index 8d2e924..7704bf5 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/simulation/mod.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/simulation/mod.rs
+@@ -2,10 +2,16 @@
+ //! плавучесть по сечениям. Уровень 1 по roadmap (без добавленной массы и
+ //! Фруд–Крылова — они приходят в Фазе 2/уровне 2).
+ 
++mod blackbox;
+ mod body;
+ mod clock;
++mod replay;
+ mod world;
+ 
++pub use blackbox::{BlackBox, BlackBoxEvent, BlackBoxFrame};
+ pub use body::{box_inertia, RigidBody6};
+ pub use clock::FixedClock;
+-pub use world::{Controls, Damping, ShipWorld, StepReport};
++pub use replay::{record, replay, ReplayInput, ReplayLog, ReplayVerification, ScheduledInput};
++pub use world::{
++    Controls, Damping, HullSegment, ShipWorld, StepReport, StructuralEvent, StructureState,
++};
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/simulation/replay.rs b/repo/shipyard-core/crates/shipyard-core/src/simulation/replay.rs
+new file mode 100644
+index 0000000..4f124a3
+--- /dev/null
++++ b/repo/shipyard-core/crates/shipyard-core/src/simulation/replay.rs
+@@ -0,0 +1,189 @@
++//! Replay (ПАКЕТ 004): запись входов + детерминированное воспроизведение.
++//!
++//! Идея: симуляция уже детерминирована (фиксированный шаг, никакого `rand` без seed).
++//! Replay фиксирует **входы** (удары, тяга/руль) по тикам и **хеш состояния** после
++//! каждого тика. Воспроизведение строит мир заново тем же конструктором, подаёт те же
++//! входы в те же тики и сверяет `state_hash` покадрово. Расхождение = первый тик,
++//! где физика diverged (недетерминизм или другой вход).
++
++use super::{Controls, ShipWorld};
++use crate::flooding::ImpactEvent;
++use serde::{Deserialize, Serialize};
++
++/// Вход симуляции, подаваемый в конкретный тик.
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub enum ReplayInput {
++    /// Поставить удар в очередь (`ShipWorld::queue_impact`).
++    Impact(ImpactEvent),
++    /// Задать тягу/руль (`world.controls`).
++    Controls(Controls),
++}
++
++/// Вход, привязанный к тику (подаётся ДО шага с этим номером, 0-based).
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct ScheduledInput {
++    pub tick: u64,
++    pub input: ReplayInput,
++}
++
++/// Запись прогона: входы по тикам + хеш состояния после каждого тика.
++/// `hashes[i]` = `state_hash` после шага с номером `i` (0-based).
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct ReplayLog {
++    pub inputs: Vec<ScheduledInput>,
++    pub hashes: Vec<u64>,
++}
++
++/// Результат сверки воспроизведения.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct ReplayVerification {
++    pub ok: bool,
++    /// Первый тик расхождения хеша (если есть).
++    pub first_mismatch: Option<usize>,
++    pub ticks_compared: usize,
++}
++
++impl ReplayInput {
++    fn apply(&self, world: &mut ShipWorld) {
++        match self {
++            ReplayInput::Impact(e) => {
++                world.queue_impact(*e);
++            }
++            ReplayInput::Controls(c) => world.controls = *c,
++        }
++    }
++}
++
++/// Записать прогон: прогнать `ticks` шагов, подавая входы в их тики,
++/// фиксируя `state_hash` после каждого шага.
++pub fn record(world: &mut ShipWorld, ticks: usize, inputs: &[ScheduledInput]) -> ReplayLog {
++    let mut hashes = Vec::with_capacity(ticks);
++    for i in 0..ticks {
++        for si in inputs.iter().filter(|s| s.tick == i as u64) {
++            si.input.apply(world);
++        }
++        world.step();
++        hashes.push(world.state_hash());
++    }
++    ReplayLog {
++        inputs: inputs.to_vec(),
++        hashes,
++    }
++}
++
++/// Воспроизвести записанный прогон на свежем мире (тот же конструктор) и сверить
++/// `state_hash` покадрово. Останавливается на первом расхождении.
++pub fn replay<F>(build: F, log: &ReplayLog) -> ReplayVerification
++where
++    F: FnOnce() -> ShipWorld,
++{
++    let mut world = build();
++    for (i, expected) in log.hashes.iter().enumerate() {
++        for si in log.inputs.iter().filter(|s| s.tick == i as u64) {
++            si.input.apply(&mut world);
++        }
++        world.step();
++        if world.state_hash() != *expected {
++            return ReplayVerification {
++                ok: false,
++                first_mismatch: Some(i),
++                ticks_compared: i,
++            };
++        }
++    }
++    ReplayVerification {
++        ok: true,
++        first_mismatch: None,
++        ticks_compared: log.hashes.len(),
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::flooding::{Compartment, FloodingNetwork, ImpactMaterials, ImpactShape};
++    use crate::geometry::Hull;
++    use crate::hydrostatics::{IntegrationRule, MassProperties, Vec3};
++    use crate::RHO_SEAWATER;
++
++    fn build() -> ShipWorld {
++        let hull = Hull::barge("Баржа", 20.0, 6.0, 3.0, 11);
++        let mp = MassProperties::new(RHO_SEAWATER * 20.0 * 6.0 * 1.0, 1.5);
++        let w = ShipWorld::at_equilibrium(
++            hull,
++            mp,
++            RHO_SEAWATER,
++            1.0 / 120.0,
++            IntegrationRule::Trapezoid,
++        )
++        .unwrap();
++        let mut net = FloodingNetwork::new(1.0);
++        let l = 20.0 / 3.0;
++        net.add_compartment(Compartment::new("Корма", l, 6.0, 0.0, 3.0).at_x(-10.0));
++        net.add_compartment(Compartment::new("Средний", l, 6.0, 0.0, 3.0).at_x(-10.0 + l));
++        net.add_compartment(Compartment::new("Нос", l, 6.0, 0.0, 3.0).at_x(-10.0 + 2.0 * l));
++        w.with_flooding(net, ImpactMaterials::default())
++    }
++
++    fn hit(t: f64) -> ImpactEvent {
++        ImpactEvent {
++            position: Vec3::new(0.0, 3.0, 0.5),
++            normal: Vec3::new(0.0, 1.0, 0.0),
++            velocity_ms: Vec3::new(0.0, -300.0, 0.0),
++            mass_kg: 20.0,
++            shape: ImpactShape::Shell,
++            timestamp_s: t,
++        }
++    }
++
++    /// Два прогона с одинаковыми входами → идентичный хеш на каждом тике.
++    #[test]
++    fn replay_matches_every_tick() {
++        let inputs = vec![
++            ScheduledInput {
++                tick: 0,
++                input: ReplayInput::Impact(hit(0.0)),
++            },
++            ScheduledInput {
++                tick: 120,
++                input: ReplayInput::Controls(Controls {
++                    thrust_n: 1e4,
++                    rudder_rad: 0.1,
++                }),
++            },
++        ];
++        let mut w = build();
++        let log = record(&mut w, 360, &inputs);
++        let v = replay(build, &log);
++        assert!(v.ok, "расхождение на тике {:?}", v.first_mismatch);
++        assert_eq!(v.ticks_compared, 360);
++    }
++
++    /// Изменённый вход ловится на первом же расхождении.
++    #[test]
++    fn replay_detects_changed_input() {
++        let inputs = vec![ScheduledInput {
++            tick: 0,
++            input: ReplayInput::Impact(hit(0.0)),
++        }];
++        let mut w = build();
++        let mut log = record(&mut w, 240, &inputs);
++        // Портим запись: другой удар (тяжелее) на том же тике.
++        let mut heavier = hit(0.0);
++        heavier.mass_kg = 40.0;
++        log.inputs[0].input = ReplayInput::Impact(heavier);
++        let v = replay(build, &log);
++        assert!(!v.ok);
++        assert_eq!(v.first_mismatch, Some(0));
++    }
++
++    /// Пустой прогон (без входов) тоже воспроизводится.
++    #[test]
++    fn replay_empty_inputs() {
++        let mut w = build();
++        let log = record(&mut w, 120, &[]);
++        let v = replay(build, &log);
++        assert!(v.ok);
++        assert_eq!(v.ticks_compared, 120);
++    }
++}
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs b/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs
+index fc7bc86..e5c4d03 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs
+@@ -15,6 +15,7 @@ use crate::hydrostatics::{
+     compute_with_profile, compute_with_sea, solve_float, FloatState, Hydrostatics, IntegrationRule,
+     MassProperties, SeaSurface, Vec3, WaterPlane,
+ };
++use crate::structure::{AnalysisReport, BeamModel, DamageKind, PointLoad};
+ use crate::wave::WaveField;
+ use crate::GRAVITY;
+ use nalgebra::UnitQuaternion;
+@@ -71,6 +72,47 @@ pub struct StepReport {
+     pub force_z: f64,
+ }
+ 
++/// Событие прочности с модельным временем (лента «чёрного ящика», ПАКЕТ 004).
++#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
++pub struct StructuralEvent {
++    pub time_s: f64,
++    pub station_index: usize,
++    pub x: f64,
++    pub kind: DamageKind,
++    /// Достигнутое напряжение, Па.
++    pub sigma: f64,
++    /// Предел, который был превышен, Па.
++    pub limit: f64,
++}
++
++/// Состояние корпусной балки, связанной с шагом симуляции (ПАКЕТ 004).
++/// Повреждения только нарастают и переживают пересборку нагрузки каждый тик.
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct StructureState {
++    pub beam: BeamModel,
++    /// Постоянный план груза (точечные грузы), Н.
++    pub cargo: Vec<PointLoad>,
++    /// Лента событий прочности (трещины/разрывы) с модельным временем.
++    pub log: Vec<StructuralEvent>,
++    /// Последний отчёт по прочности (эпюры, напряжения, использование).
++    pub last_report: Option<AnalysisReport>,
++}
++
++/// Сегмент корпуса после разрыва (ПАКЕТ 004). Кинематическое наследование
++/// скорости; полная динамика двух тел — v9 (L2/Rapier).
++#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
++pub struct HullSegment {
++    pub x_min: f64,
++    pub x_max: f64,
++    pub mass_kg: f64,
++    /// ЦТ сегмента в корабельной СК, м.
++    pub cg_ship: [f64; 3],
++    /// Унаследованная скорость ЦТ сегмента в мире, м/с.
++    pub velocity: [f64; 3],
++    /// Унаследованная угловая скорость (та же, что у тела), рад/с.
++    pub angular_velocity: [f64; 3],
++}
++
+ #[derive(Debug, Clone, PartialEq)]
+ pub struct ShipWorld {
+     pub hull: Hull,
+@@ -100,6 +142,9 @@ pub struct ShipWorld {
+     pub pending_impacts: Vec<ScheduledBreach>,
+     /// Текущее состояние корпуса после повреждений.
+     pub hull_status: HullStatus,
++    /// Корпусная балка, связанная с шагом (ПАКЕТ 004). `None` — без расчёта
++    /// прочности (обратная совместимость: Фаза 2 не считает прочность).
++    pub structure: Option<StructureState>,
+ }
+ 
+ impl ShipWorld {
+@@ -150,6 +195,7 @@ impl ShipWorld {
+             impact_materials: ImpactMaterials::default(),
+             pending_impacts: Vec::new(),
+             hull_status: HullStatus::Intact,
++            structure: None,
+         };
+         w.last_hydro = w.hydrostatics_now();
+         w
+@@ -164,6 +210,196 @@ impl ShipWorld {
+         self
+     }
+ 
++    /// Подключить корпусную балку (ПАКЕТ 004). `cargo` — план точечных грузов, Н.
++    /// Балка пересобирается каждый тик по текущей ватерлинии/волне и весу
++    /// (конструкция + груз + затопленная вода); повреждения накапливаются.
++    pub fn with_structure(mut self, cargo: Vec<PointLoad>) -> Result<Self> {
++        let plane = self.plane_now();
++        let xs = self.hull.stations();
++        let elevations = self
++            .sea_profile_now()
++            .unwrap_or_else(|| xs.iter().map(|&x| self.sea.elevation(x)).collect());
++        let beam = BeamModel::from_hull_profile(
++            &self.hull,
++            &plane,
++            &elevations,
++            &cargo,
++            self.rho,
++            self.rule,
++        )?;
++        self.structure = Some(StructureState {
++            beam,
++            cargo,
++            log: Vec::new(),
++            last_report: None,
++        });
++        Ok(self)
++    }
++
++    /// Шаг прочности (ПАКЕТ 004): пересобрать нагрузку балки по текущему состоянию,
++    /// посчитать эпюры/напряжения, накопить повреждения, записать события.
++    /// Разрыв сечения открывает пробоину по линии разрыва (если есть граф затопления).
++    /// Вызывается из `step()` после `tick_damage`.
++    pub fn tick_structure(&mut self) {
++        if self.structure.is_none() {
++            return;
++        }
++        let plane = self.plane_now();
++        let xs = self.hull.stations();
++        let elevations = self
++            .sea_profile_now()
++            .unwrap_or_else(|| xs.iter().map(|&x| self.sea.elevation(x)).collect());
++        // Груз = постоянный план + вес затопленной воды в отсеках.
++        let mut loads = self.structure.as_ref().unwrap().cargo.clone();
++        if let Some(net) = &self.flooding {
++            for c in &net.compartments {
++                if c.water > 0.0 {
++                    loads.push(PointLoad::from_mass(
++                        c.x_start + 0.5 * c.length,
++                        c.water * net.rho,
++                    ));
++                }
++            }
++        }
++        let mut beam = match BeamModel::from_hull_profile(
++            &self.hull,
++            &plane,
++            &elevations,
++            &loads,
++            self.rho,
++            self.rule,
++        ) {
++            Ok(b) => b,
++            Err(_) => return,
++        };
++        let t = self.clock.time();
++        let mut new_ruptures: Vec<f64> = Vec::new();
++        {
++            let st = self.structure.as_mut().unwrap();
++            // Повреждения переживают пересборку нагрузки.
++            for (new, old) in beam.stations.iter_mut().zip(&st.beam.stations) {
++                new.damage = old.damage;
++            }
++            let report = match beam.analyze(self.rule) {
++                Ok(r) => r,
++                Err(_) => return,
++            };
++            beam.apply_damage(&report);
++            for e in &report.events {
++                st.log.push(StructuralEvent {
++                    time_s: t,
++                    station_index: e.station_index,
++                    x: e.x,
++                    kind: e.kind,
++                    sigma: e.sigma,
++                    limit: e.limit,
++                });
++                if e.kind == DamageKind::Rupture {
++                    new_ruptures.push(e.x);
++                }
++            }
++            st.beam = beam;
++            st.last_report = Some(report);
++        }
++        // Разрыв → пробоина по линии разрыва: затопление отсека, где порвалось.
++        if !new_ruptures.is_empty() {
++            if let Some(net) = self.flooding.as_mut() {
++                for x in &new_ruptures {
++                    if let Some(ci) = net.compartments.iter().position(|c| c.contains_x(*x)) {
++                        let c = &net.compartments[ci];
++                        let submerged_h = (net.sea_level - c.base_z).clamp(0.0, c.height);
++                        let area = c.breadth * submerged_h;
++                        if area > 1e-9 {
++                            net.add_opening(
++                                Opening::new(
++                                    format!("Разрыв корпуса x={:.1}", x),
++                                    Port::Sea,
++                                    Port::Compartment(ci),
++                                    area,
++                                    c.base_z,
++                                    OpeningKind::Breach,
++                                )
++                                .with_cd(0.7),
++                            );
++                        }
++                    }
++                }
++            }
++            self.update_hull_status();
++        }
++    }
++
++    /// Кинематический отчёт о разделении корпуса (ПАКЕТ 004). При разрыве сечения
++    /// корпус делится на сегменты; каждый наследует скорость тела в своём ЦТ:
++    /// `v_seg = v + ω × (r_seg − r_ЦТ)`. Полная двухтельная динамика — v9 (L2/Rapier).
++    pub fn breakup_segments(&self) -> Vec<HullSegment> {
++        let st = match &self.structure {
++            Some(s) => s,
++            None => return Vec::new(),
++        };
++        let mut cuts = st.beam.rupture_stations();
++        if cuts.is_empty() {
++            return Vec::new();
++        }
++        cuts.sort_by(|a, b| a.total_cmp(b));
++        cuts.dedup();
++        let xs: Vec<f64> = st.beam.stations.iter().map(|s| s.x).collect();
++        let w: Vec<f64> = st.beam.stations.iter().map(|s| s.weight_per_m).collect();
++        let x_min = xs[0];
++        let x_max = xs[xs.len() - 1];
++        let mut bounds = vec![x_min];
++        bounds.extend(cuts.iter().copied());
++        bounds.push(x_max);
++        let mut segments = Vec::new();
++        for win in bounds.windows(2) {
++            let (a, b) = (win[0], win[1]);
++            if b - a < 1e-9 {
++                continue;
++            }
++            // Масса и продольный ЦТ сегмента по погонному весу (трапеции на станциях).
++            let mut mass = 0.0;
++            let mut mx = 0.0;
++            for i in 0..xs.len() - 1 {
++                let (x0, x1) = (xs[i], xs[i + 1]);
++                let lo = x0.max(a);
++                let hi = x1.min(b);
++                if hi <= lo {
++                    continue;
++                }
++                // Линейная интерполяция погонного веса на подрезанном интервале.
++                let f0 = (lo - x0) / (x1 - x0);
++                let f1 = (hi - x0) / (x1 - x0);
++                let w0 = w[i] + (w[i + 1] - w[i]) * f0;
++                let w1 = w[i] + (w[i + 1] - w[i]) * f1;
++                let dm = 0.5 * (w0 + w1) * (hi - lo) / GRAVITY;
++                let cx = 0.5 * (lo + hi);
++                mass += dm;
++                mx += dm * cx;
++            }
++            if mass <= 1e-9 {
++                continue;
++            }
++            let cx = mx / mass;
++            let cg_ship = Vec3::new(cx, 0.0, self.mass.kg);
++            let cg_world = self.origin_world() + self.body.orientation.transform_vector(&cg_ship);
++            let r = cg_world - self.body.position;
++            let velocity = self.body.velocity + self.body.angular_velocity.cross(&r);
++            segments.push(HullSegment {
++                x_min: a,
++                x_max: b,
++                mass_kg: mass,
++                cg_ship: [cx, 0.0, self.mass.kg],
++                velocity: [velocity.x, velocity.y, velocity.z],
++                angular_velocity: [
++                    self.body.angular_velocity.x,
++                    self.body.angular_velocity.y,
++                    self.body.angular_velocity.z,
++                ],
++            });
++        }
++        segments
++    }
++
+     /// Поставить событие удара в очередь: пробоины появятся в своём модельном времени.
+     /// Возвращает рассчитанные последствия (последовательность пробоев, статус, предупреждения).
+     pub fn queue_impact(&mut self, event: ImpactEvent) -> Option<crate::flooding::ImpactOutcome> {
+@@ -381,6 +617,8 @@ impl ShipWorld {
+         let dt = self.clock.dt;
+         // Повреждения и затопление (ПАКЕТ 003): очередь пробоев + шаг графа.
+         self.tick_damage(dt);
++        // Прочность корпусной балки (ПАКЕТ 004): эпюры, трещины/разрывы, разлом→пробоина.
++        self.tick_structure();
+         let (mut force, mut torque, h) = self.buoyancy_force_torque();
+ 
+         // Вес.
+@@ -476,6 +714,17 @@ impl ShipWorld {
+             mix(self.pending_impacts.len() as u64);
+             mix(self.hull_status as u64);
+         }
++        // Прочность учитываем только когда она подключена (регрессия Фазы 2).
++        if let Some(st) = &self.structure {
++            let mut mix = |v: u64| {
++                h ^= v;
++                h = h.wrapping_mul(0x100000001b3);
++            };
++            for s in &st.beam.stations {
++                mix(s.damage as u64);
++            }
++            mix(st.log.len() as u64);
++        }
+         h
+     }
+ }
+@@ -792,4 +1041,156 @@ mod tests {
+         assert!(dto2.flooding.is_none());
+         assert!(!crate::export::to_json(&dto2).contains("flooding"));
+     }
++
++    // ---------- ПАКЕТ 004: связка балки с симуляцией, разлом, replay ----------
++
++    /// Ослабленный корпус: середина (станции 9..=11) — обшивка 1 мм, шов 0.3.
++    fn weak_hull() -> Hull {
++        let mut hull = Hull::barge("Слабая баржа", L, B, D, 21);
++        for f in &mut hull.frames[9..=11] {
++            f.plate_thickness = 0.001;
++            f.weld_quality = 0.3;
++        }
++        hull
++    }
++
++    fn end_cargo() -> Vec<PointLoad> {
++        let mass = RHO_SEAWATER * L * B * T;
++        vec![
++            PointLoad::from_mass(-L / 2.0, mass * 0.5),
++            PointLoad::from_mass(L / 2.0, mass * 0.5),
++        ]
++    }
++
++    fn weak_structure_world() -> ShipWorld {
++        let mp = MassProperties::new(RHO_SEAWATER * L * B * T, 1.5);
++        let w = ShipWorld::at_equilibrium(
++            weak_hull(),
++            mp,
++            RHO_SEAWATER,
++            1.0 / 120.0,
++            IntegrationRule::Trapezoid,
++        )
++        .unwrap();
++        w.with_structure(end_cargo()).unwrap()
++    }
++
++    /// Разлом не заскриптован: балка в шаге симуляции рвёт только ослабленную зону.
++    #[test]
++    fn beam_coupling_ruptures_only_in_weak_zone() {
++        let mut w = weak_structure_world();
++        w.step();
++        let st = w.structure.as_ref().unwrap();
++        assert!(!st.log.is_empty(), "балка должна зафиксировать повреждения");
++        assert!(st.log.iter().any(|e| e.kind == DamageKind::Rupture));
++        for e in &st.log {
++            assert!(
++                (9..=11).contains(&e.station_index),
++                "событие вне слабой зоны: {e:?}"
++            );
++        }
++        // Разрыв отражён в состоянии балки.
++        assert!(!st.beam.rupture_stations().is_empty());
++    }
++
++    /// Разрыв сечения открывает пробоину по линии разрыва → отсек затапливается.
++    #[test]
++    fn rupture_opens_breach_and_floods() {
++        use crate::flooding::Compartment;
++        let mp = MassProperties::new(RHO_SEAWATER * L * B * T, 1.5);
++        let w = ShipWorld::at_equilibrium(
++            weak_hull(),
++            mp,
++            RHO_SEAWATER,
++            1.0 / 120.0,
++            IntegrationRule::Trapezoid,
++        )
++        .unwrap();
++        let mut net = FloodingNetwork::new(T);
++        let l = L / 3.0;
++        net.add_compartment(Compartment::new("Корма", l, B, 0.0, D).at_x(-L / 2.0));
++        net.add_compartment(Compartment::new("Средний", l, B, 0.0, D).at_x(-L / 2.0 + l));
++        net.add_compartment(Compartment::new("Нос", l, B, 0.0, D).at_x(-L / 2.0 + 2.0 * l));
++        let mut w = w
++            .with_flooding(net, ImpactMaterials::default())
++            .with_structure(end_cargo())
++            .unwrap();
++        w.step();
++        assert!(
++            w.flooding
++                .as_ref()
++                .unwrap()
++                .openings
++                .iter()
++                .any(|o| o.kind == OpeningKind::Breach),
++            "разрыв должен открыть пробоину"
++        );
++        w.run(5.0);
++        assert!(
++            w.flooding.as_ref().unwrap().total_water() > 0.0,
++            "отсек должен затопиться"
++        );
++    }
++
++    /// Детерминизм с прочностью: одинаковый мир → идентичный хеш после прогона.
++    #[test]
++    fn structure_simulation_is_deterministic() {
++        let mut a = weak_structure_world();
++        let mut b = weak_structure_world();
++        a.run(10.0);
++        b.run(10.0);
++        assert_eq!(a.state_hash(), b.state_hash());
++        let sa = a.structure.as_ref().unwrap();
++        let sb = b.structure.as_ref().unwrap();
++        assert_eq!(sa.log, sb.log);
++    }
++
++    /// Сегменты после разрыва наследуют скорость тела в своём ЦТ: v + ω×r.
++    #[test]
++    fn breakup_segments_inherit_velocity() {
++        let mut w = weak_structure_world();
++        w.step();
++        w.body.velocity = Vec3::new(1.0, 0.0, -0.5);
++        w.body.angular_velocity = Vec3::new(0.0, 0.1, 0.0);
++        let segs = w.breakup_segments();
++        assert!(segs.len() >= 2, "разрыв делит корпус на сегменты");
++        // Масса сегментов ≈ полный вес балки / g.
++        let total: f64 = segs.iter().map(|s| s.mass_kg).sum();
++        let st = w.structure.as_ref().unwrap();
++        let xs: Vec<f64> = st.beam.stations.iter().map(|s| s.x).collect();
++        let wpm: Vec<f64> = st.beam.stations.iter().map(|s| s.weight_per_m).collect();
++        let full = crate::hydrostatics::integrate(&xs, &wpm, IntegrationRule::Trapezoid).unwrap()
++            / GRAVITY;
++        assert!((total - full).abs() < 1e-6 * full, "{total} vs {full}");
++        // Кинематическое наследование скорости для каждого сегмента.
++        for s in &segs {
++            let cg_ship = Vec3::new(s.cg_ship[0], s.cg_ship[1], s.cg_ship[2]);
++            let cg_world = w.origin_world() + w.body.orientation.transform_vector(&cg_ship);
++            let r = cg_world - w.body.position;
++            let v_exp = w.body.velocity + w.body.angular_velocity.cross(&r);
++            assert!((s.velocity[0] - v_exp.x).abs() < 1e-9);
++            assert!((s.velocity[1] - v_exp.y).abs() < 1e-9);
++            assert!((s.velocity[2] - v_exp.z).abs() < 1e-9);
++        }
++    }
++
++    /// DTO несёт прочность и сегменты; без прочности поле structural = None.
++    #[test]
++    fn ship_state_dto_carries_structural() {
++        let mut w = weak_structure_world();
++        w.step();
++        let dto = crate::export::ship_state(&w);
++        assert!(dto.structural.is_some());
++        assert!(!dto.breakup_segments.is_empty());
++        let json = crate::export::to_json(&dto);
++        assert!(json.contains("structural") && json.contains("utilization"));
++        assert!(json.contains("breakup_segments"));
++        // Без прочности structural не сериализуется (Фаза 2).
++        let clean = world(0.1);
++        let dto2 = crate::export::ship_state(&clean);
++        assert!(dto2.structural.is_none());
++        assert!(dto2.breakup_segments.is_empty());
++        let j2 = crate::export::to_json(&dto2);
++        assert!(!j2.contains("structural") && !j2.contains("breakup_segments"));
++    }
+ }
+diff --git a/repo/shipyard-core/crates/shipyard-harness/src/main.rs b/repo/shipyard-core/crates/shipyard-harness/src/main.rs
+index 33926ae..64644b0 100644
+--- a/repo/shipyard-core/crates/shipyard-harness/src/main.rs
++++ b/repo/shipyard-core/crates/shipyard-harness/src/main.rs
+@@ -329,6 +329,118 @@ fn main() {
+         add("удар", "время до Critical (потеря запаса)", "с", tcrit, 1238.0500000000, 0.01);
+     }
+ 
++    // ---------- ПРОЧНОСТЬ / РАЗЛОМ / REPLAY (ПАКЕТ 004) ----------
++    // Эталонный сценарий: баржа 20×6×3 с ослабленной серединой (обшивка 1 мм, шов 0.3),
++    // груз по концам → перегиб. Разрыв только там, где σ > ultimate (не заскриптован).
++    // Часть проверок — аналитика (масса сегментов, наследование скорости), часть —
++    // золотые регрессионные (разлом в слабой зоне, replay покадрово).
++    {
++        use shipyard_core::hydrostatics::Vec3;
++        use shipyard_core::simulation::{record, replay, BlackBox, ReplayInput, ScheduledInput};
++        use shipyard_core::structure::DamageKind;
++
++        let weak_world = |with_flood: bool| -> ShipWorld {
++            let mut hull = Hull::barge("Слабая баржа", L, B, D, 21);
++            for f in &mut hull.frames[9..=11] {
++                f.plate_thickness = 0.001;
++                f.weld_quality = 0.3;
++            }
++            let mp = MassProperties::new(mass(), KG);
++            let w = ShipWorld::at_equilibrium(hull, mp, RHO_SEAWATER, 1.0 / 120.0, RULE).unwrap();
++            let cargo = vec![
++                PointLoad::from_mass(-L / 2.0, mass() * 0.5),
++                PointLoad::from_mass(L / 2.0, mass() * 0.5),
++            ];
++            let w = if with_flood {
++                let mut net = FloodingNetwork::new(T);
++                let l = L / 3.0;
++                net.add_compartment(Compartment::new("Корма", l, B, 0.0, D).at_x(-L / 2.0));
++                net.add_compartment(Compartment::new("Средний", l, B, 0.0, D).at_x(-L / 2.0 + l));
++                net.add_compartment(Compartment::new("Нос", l, B, 0.0, D).at_x(-L / 2.0 + 2.0 * l));
++                w.with_flooding(net, ImpactMaterials::default())
++            } else {
++                w
++            };
++            w.with_structure(cargo).unwrap()
++        };
++
++        // 1. Разрыв только в ослабленной зоне (σ > ultimate), не заскриптован.
++        let mut w = weak_world(false);
++        w.step();
++        let st = w.structure.as_ref().unwrap();
++        let out_of_zone = st.log.iter().filter(|e| !(9..=11).contains(&e.station_index)).count();
++        let rupt_in_zone = st.log.iter()
++            .filter(|e| e.kind == DamageKind::Rupture && (9..=11).contains(&e.station_index)).count();
++        let max_u = st.last_report.as_ref().unwrap().max_utilization;
++        add("прочность", "повреждений вне ослабленной зоны", "шт", out_of_zone as f64, 0.0, 0.0);
++        add("прочность", "разрыв в слабой зоне (σ>ultimate)", "шт", (rupt_in_zone >= 1) as u64 as f64, 1.0, 0.0);
++        add("прочность", "использование прочности > предела", "шт", (max_u > 1.0) as u64 as f64, 1.0, 0.0);
++        println!("[сценарий разлома] max_utilization={max_u:.6}, разрывов в зоне={rupt_in_zone}, станции разрыва={:?}", st.beam.rupture_stations());
++
++        // 2. Разрыв сечения открывает пробоину по линии разрыва → затопление.
++        let mut wf = weak_world(true);
++        wf.step();
++        let has_breach = wf.flooding.as_ref().unwrap().openings.iter().any(|o| o.kind == OpeningKind::Breach);
++        add("прочность", "пробоина по линии разрыва открыта", "шт", has_breach as u64 as f64, 1.0, 0.0);
++        wf.run(5.0);
++        let water = wf.flooding.as_ref().unwrap().total_water();
++        add("прочность", "затопление после разрыва (вода>0)", "шт", (water > 0.0) as u64 as f64, 1.0, 0.0);
++        println!("[сценарий разлома] вода после разрыва={water:.6} м³");
++
++        // 3. Кинематика разлома: масса сегментов = вес балки/g; скорость v + ω×r.
++        let mut wk = weak_world(false);
++        wk.step();
++        wk.body.velocity = Vec3::new(1.0, 0.0, -0.5);
++        wk.body.angular_velocity = Vec3::new(0.0, 0.1, 0.0);
++        let segs = wk.breakup_segments();
++        let seg_mass: f64 = segs.iter().map(|s| s.mass_kg).sum();
++        let stk = wk.structure.as_ref().unwrap();
++        let xs: Vec<f64> = stk.beam.stations.iter().map(|s| s.x).collect();
++        let wpm: Vec<f64> = stk.beam.stations.iter().map(|s| s.weight_per_m).collect();
++        let full_mass = hydrostatics::integrate(&xs, &wpm, RULE).unwrap() / GRAVITY;
++        add("прочность", "масса сегментов = вес балки/g", "кг", seg_mass, full_mass, 1e-6 * full_mass);
++        let mut v_err = 0.0_f64;
++        for s in &segs {
++            let cg = Vec3::new(s.cg_ship[0], s.cg_ship[1], s.cg_ship[2]);
++            let cgw = wk.origin_world() + wk.body.orientation.transform_vector(&cg);
++            let vexp = wk.body.velocity + wk.body.angular_velocity.cross(&(cgw - wk.body.position));
++            v_err = v_err.max((s.velocity[0] - vexp.x).abs())
++                .max((s.velocity[1] - vexp.y).abs())
++                .max((s.velocity[2] - vexp.z).abs());
++        }
++        add("прочность", "наследование скорости сегментов (v+ω×r)", "м/с", v_err, 0.0, 1e-9);
++
++        // 4. Replay: покадровая хеш-сверка двух прогонов (удар + прочность + затопление).
++        let build_replay = || weak_world(true);
++        let inputs = vec![ScheduledInput {
++            tick: 0,
++            input: ReplayInput::Impact(ImpactEvent {
++                position: Vec3::new(0.0, B / 2.0, 0.5),
++                normal: Vec3::new(0.0, 1.0, 0.0),
++                velocity_ms: Vec3::new(0.0, -300.0, 0.0),
++                mass_kg: 20.0,
++                shape: ImpactShape::Shell,
++                timestamp_s: 0.0,
++            }),
++        }];
++        let mut wr = build_replay();
++        let log = record(&mut wr, 240, &inputs);
++        let v = replay(build_replay, &log);
++        add("прочность", "replay: покадровых расхождений", "шт", if v.ok { 0.0 } else { 1.0 }, 0.0, 0.0);
++        add("прочность", "replay: тиков сверено", "шт", v.ticks_compared as f64, 240.0, 0.0);
++
++        // 5. Чёрный ящик: кадры + цепочка причин.
++        let mut wb = weak_world(true);
++        let mut bb = BlackBox::new();
++        for _ in 0..120 {
++            wb.step();
++            bb.record(&wb);
++        }
++        add("прочность", "чёрный ящик: кадров записано", "шт", bb.frames.len() as f64, 120.0, 0.0);
++        add("прочность", "чёрный ящик: цепочка причин не пуста", "шт", (!bb.events.is_empty()) as u64 as f64, 1.0, 0.0);
++        println!("[чёрный ящик] событий={}, кадров={}", bb.events.len(), bb.frames.len());
++    }
++
+     // ---------- ОТЧЁТ ----------
+     println!("DIFFERENTIAL HARNESS «Шпангоут»: ядро против аналитических эталонов");
+     println!("{:<14} {:<42} {:>14} {:>14} {:>11} {:>10}  {}", "группа", "проверка", "численно", "эталон", "ошибка", "допуск", "статус");
+diff --git a/repo/tasks/BOARD.md b/repo/tasks/BOARD.md
+index 2beeae5..9aabbdf 100644
+--- a/repo/tasks/BOARD.md
++++ b/repo/tasks/BOARD.md
+@@ -13,6 +13,7 @@
+ | **ПАКЕТ 001b** (`PACKET-001b`) | CI: acceptance ×2 на ubuntu-latest | ✅ готов | `.github/workflows/ci.yml` + `tools/diff_acceptance.py`; сборка gdext, `extension_list.cfg` (ADR-0006), `--import`, два прогона сцены, diff |
+ | **ПАКЕТ 002** (`PACKET-002`) | волновое поле `WaveField` | ✅ ядро готово | `src/wave/` (PM/JONSWAP-lite, Герстнер, юниформы v6 §9.7); интеграция в `ShipWorld`/балку; 5 золотых строк в harness; `docs/wave_uniforms.md`. Шейдер не менялся |
+ | **ПАКЕТ 003** (`PACKET-003`) | `ImpactField` — пробой, осколки, «время смерти» | ✅ ядро готово | `src/flooding/impact.rs` (энергия→радиус, конус осколков, время подлёта); интеграция в `ShipWorld::tick_damage`/`step`, лента в `flooding_snapshot`; ADR-0007; harness 42/42, 133 юнит-теста. Регрессия хеша Фазы 2 защищена тестом |
++| **ПАКЕТ 004** (`PACKET-004`) | Связка балки с симуляцией, разлом, replay, «чёрный ящик» | ✅ ядро готово | `ShipWorld::tick_structure`/`with_structure`/`breakup_segments`, `simulation/replay.rs`, `simulation/blackbox.rs`; разлом→пробоина→затопление; ADR-0008; harness 53/53, 143 юнит-теста. Двухтельная динамика обломков — v9. Регрессия хеша Фазы 2 защищена |
+ 
+ ## Ключевые значения приёмки Фазы 2 (эталон для регрессии)
+ 
+@@ -43,6 +44,22 @@
+ - **Регрессия Фазы 2**: без затопления золотой хеш `b17deaa8baf4ec81` не изменился (отдельный тест).
+ - Числа: **133 юнит-теста**, harness **42/42**. ADR-0007, `docs/physics_notes.md` §10.
+ 
++## Прочность / разлом / replay (ПАКЕТ 004) — что проверено
++
++- Балка связана с шагом: `tick_structure` пересобирает нагрузку (конструкция + груз + затопленная вода)
++  по текущей ватерлинии/волне каждый тик; повреждения накапливаются и переживают пересборку.
++- Разлом не заскриптован: разрыв только там, где `σ > ultimate` (ослабленная зона: обшивка 1 мм, шов 0.3,
++  груз по концам → перегиб); событий вне слабой зоны = 0.
++- Разрыв сечения открывает пробоину по линии разрыва (`A = B·(sea_level − base_z)`, Cd 0.7) → отсек затапливается.
++- Кинематика разлома: масса сегментов = вес балки/g; наследование скорости `v_seg = v + ω×(r_seg − r_ЦТ)` до 1e-9.
++  Полная двухтельная динамика обломков — v9 (L2/Rapier).
++- Replay: два прогона с одинаковыми входами → идентичный `state_hash` на каждом тике (240 тиков, 0 расхождений);
++  изменённый вход ловится на первом расхождении.
++- «Чёрный ящик»: кадры (осадка/GM/вода/использование прочности/hull_status) + лента событий, `causal_chain()` читаема.
++- DTO несёт `structural`/`breakup_segments`; без прочности поля не сериализуются.
++- **Регрессия Фазы 2**: без прочности золотой хеш `b17deaa8baf4ec81` не изменился (отдельный тест).
++- Числа: **143 юнит-теста**, harness **53/53**. ADR-0008, `docs/physics_notes.md` §11.
++
+ ## Технические долги (вне рамок текущих пакетов)
+ 
+ - Предсуществующий fmt/clippy-долг во всём крейте (код форматировался вручную/старым rustfmt).
+diff --git a/repo/tasks/PACKAGE-004-beam-sim-rupture-replay.md b/repo/tasks/PACKAGE-004-beam-sim-rupture-replay.md
+new file mode 100644
+index 0000000..e8d1cf7
+--- /dev/null
++++ b/repo/tasks/PACKAGE-004-beam-sim-rupture-replay.md
+@@ -0,0 +1,44 @@
++# ПАКЕТ 004 — Связка балки с симуляцией, разлом, replay, «чёрный ящик»
++
++**Фаза 5 (ядро).** Статус: ✅ ядро готово. ADR-0008, `docs/physics_notes.md` §11.
++
++## Цель
++
++Связать верифицированный `structure::BeamModel` с шагом симуляции так, чтобы разрушение корпуса
++вытекало из физики каждого тика (нагрузка → момент → напряжение → предел), а не из скрипта;
++добавить детерминированный replay и «чёрный ящик» с цепочкой причин. Двухтельная динамика
++обломков (L2/Rapier) — v9, в пакет не входит.
++
++## Объём
++
++- `ShipWorld.structure: Option<StructureState>` + `with_structure(cargo)`, `tick_structure()` в `step()`
++  (после `tick_damage`): пересборка нагрузки балки каждый тик (конструкция + груз + затопленная вода)
++  по текущей ватерлинии/волне; повреждения накапливаются.
++- Разлом: события `Crack`/`Rupture` из `analyze()` с модельным временем в `StructureState.log`.
++  Разрыв → пробоина по линии разрыва в графе затопления (`A = B·(sea_level − base_z)`, Cd 0.7).
++- `breakup_segments()`: кинематический отчёт — масса сегментов и наследование скорости `v + ω×r`.
++- `simulation/replay.rs`: `record`/`replay`, входы (`Impact`/`Controls`) по тикам + покадровый `state_hash`.
++- `simulation/blackbox.rs`: `BlackBox` (кадры + лента событий), `causal_chain()`.
++- `export`: `ShipStateDto.structural`/`breakup_segments` (не сериализуются, когда пусты).
++- `state_hash` учитывает прочность только когда она подключена (регрессия Фазы 2 сохранена).
++
++## Приёмка (выполнено)
++
++- [x] Разлом только там, где `σ > ultimate` (ослабленная зона: обшивка 1 мм, шов 0.3, груз по концам);
++      событий вне зоны = 0.
++- [x] Разрыв открывает пробоину и затапливает отсек.
++- [x] Масса сегментов = вес балки/g; наследование скорости `v + ω×r` до 1e-9.
++- [x] Replay двух прогонов: идентичный `state_hash` на каждом тике (240 тиков, 0 расхождений);
++      изменённый вход ловится на первом расхождении.
++- [x] «Чёрный ящик»: кадры + читаемая цепочка причин.
++- [x] Детерминизм с прочностью; регрессия хеша Фазы 2 `b17deaa8baf4ec81` защищена тестом.
++- [x] `cargo test -j1` (143) и `--features parallel` зелёные; harness **53/53**; gdext `cargo check` OK.
++- [x] Новый код clippy/fmt-чист; предсуществующий fmt-долг крейта не тронут (отдельный пакет).
++
++## Ограничения
++
++- Без FEM/CFD; балка — «пассажир» шага (не возвращает силы в 6DOF), вода — только граф затопления.
++- Двухтельная динамика обломков — v9; здесь кинематический отчёт.
++- Существующие публичные конструкторы не менялись (только добавления).
++- Гейт проекта — тесты + harness (`check.sh --quick`); полный fmt/clippy `-D warnings` — отдельный
++  пакет-нормализация (предсуществующий долг).
+-- 
+2.39.5
+

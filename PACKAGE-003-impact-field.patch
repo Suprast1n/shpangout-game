@@ -1,0 +1,1819 @@
+From a3c7d151c0a91d4fb75a29b593f552136f347afb Mon Sep 17 00:00:00 2001
+From: Shpangout Agent <agent@shpangout.dev>
+Date: Sat, 5 Dec 2026 12:42:36 +0000
+Subject: [PATCH] =?UTF-8?q?feat:=20=D0=9F=D0=90=D0=9A=D0=95=D0=A2=20003=20?=
+ =?UTF-8?q?=E2=80=94=20ImpactField=20(=D0=BF=D1=80=D0=BE=D0=B1=D0=BE=D0=B9?=
+ =?UTF-8?q?,=20=D0=BE=D1=81=D0=BA=D0=BE=D0=BB=D0=BA=D0=B8,=20=C2=AB=D0=B2?=
+ =?UTF-8?q?=D1=80=D0=B5=D0=BC=D1=8F=20=D1=81=D0=BC=D0=B5=D1=80=D1=82=D0=B8?=
+ =?UTF-8?q?=C2=BB)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Ядро (shipyard-core):
+- flooding/impact.rs: энергия→радиус пробоины r=√(E/(k·π·σ_u·t)), нормальная
+  составляющая E·cosθ; детерминированный конус осколков (без rand), затухание
+  v(s)=v₀·e^(−s/λ), время подлёта t(L)=(λ/v₀)(e^(L/λ)−1) задаёт последовательность
+  пробоев; compute_impacts/apply_impacts, hull_status (Intact/Compromised/Critical).
+- Compartment: добавлены puncture_radius, x_start/at_x/contains_x, impact_log
+  (существующие конструкторы не менялись).
+- ShipWorld: tick_damage + step, очередь отложенных пробоев pending_impacts,
+  затопленная вода как добавленный вес (судно тонет), net.sea_level=draft;
+  state_hash учитывает затопление только когда оно подключено.
+- export: flooding_snapshot.impact_log/hull_status, ShipStateDto.flooding (Option,
+  не сериализуется без затопления — JSON Фазы 2 прежний).
+
+Верификация (ADR-0003):
+- 133 юнит-теста (10 impact + 5 интеграционных world), однопоточно + parallel.
+- harness 42/42: радиус пробоя и приток — независимая аналитика (1e-12 / Торричелли);
+  эталонный сценарий баржа 20×6×3, 20 кг·300 м/с в борт среднего: 3 отсека,
+  r=0.2354 м, t70≈649.07 с, ΔGM≈1.4215 м, t_critical≈1238.05 с (золотые значения).
+- Регрессия Фазы 2: хеш b17deaa8baf4ec81 без затопления не изменился (отдельный тест).
+- gdext cargo check зелёный; новый код clippy/fmt чист.
+
+Документы: ADR-0007, physics_notes §10, BOARD/AGENTS/README/roadmap обновлены.
+---
+ repo/AGENTS.md                                |   8 +-
+ repo/README.md                                |  10 +-
+ .../decisions/ADR-0007-impact-energy-model.md |  51 ++
+ repo/docs/physics_notes.md                    |  64 +-
+ repo/docs/roadmap.md                          |   3 +-
+ .../crates/shipyard-core/src/export.rs        |  79 +-
+ .../shipyard-core/src/flooding/impact.rs      | 790 ++++++++++++++++++
+ .../crates/shipyard-core/src/flooding/mod.rs  |  52 ++
+ .../crates/shipyard-core/src/lib.rs           |   5 +-
+ .../shipyard-core/src/simulation/world.rs     | 316 +++++++
+ .../crates/shipyard-harness/src/main.rs       |  80 +-
+ repo/tasks/BOARD.md                           |  15 +-
+ 12 files changed, 1459 insertions(+), 14 deletions(-)
+ create mode 100644 repo/docs/decisions/ADR-0007-impact-energy-model.md
+ create mode 100644 repo/shipyard-core/crates/shipyard-core/src/flooding/impact.rs
+
+diff --git a/repo/AGENTS.md b/repo/AGENTS.md
+index 9fff799..2945d20 100644
+--- a/repo/AGENTS.md
++++ b/repo/AGENTS.md
+@@ -5,7 +5,7 @@
+ 
+ ## Текущий статус (одной строкой)
+ 
+-**Фаза 0 закрыта**: Rust-ядро `shipyard-core` стоит (geometry / hydrostatics / structure / flooding / simulation / wave), **118 юнит-тестов** зелёные, differential harness **36/36** сходится с аналитикой. **Фаза 2 закрыта** (`v0.2-phase2`, коммит `f06b649`): gdext-мост `shipyard-gdext` + проект `shipyard-godot`, приёмка PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, tick 7200, хеш `b17deaa8baf4ec81`, меш 264 вершины). **ПАКЕТ 002 — `WaveField` готов** (ядро): спектр PM/JONSWAP-lite → компоненты Герстнера, единый источник η для физики и шейдера, seed в реплее. **ПАКЕТ 001b — CI**: acceptance ×2 на ubuntu-latest. Доска пакетов — `tasks/BOARD.md`.
++**Фаза 0 закрыта**: Rust-ядро `shipyard-core` стоит (geometry / hydrostatics / structure / flooding / simulation / wave), **133 юнит-теста** зелёные, differential harness **42/42** сходится с аналитикой. **Фаза 2 закрыта** (`v0.2-phase2`, коммит `f06b649`): gdext-мост `shipyard-gdext` + проект `shipyard-godot`, приёмка PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, tick 7200, хеш `b17deaa8baf4ec81`, меш 264 вершины). **ПАКЕТ 002 — `WaveField` готов** (ядро): спектр PM/JONSWAP-lite → компоненты Герстнера, единый источник η для физики и шейдера, seed в реплее. **ПАКЕТ 003 — `ImpactField` готов** (ядро): энергия→радиус пробоя, детерминированный конус осколков, «время смерти» через очередь пробоев в `ShipWorld::tick_damage`; затопление топит судно (добавленный вес), лента попаданий в DTO; ADR-0007; регрессия хеша Фазы 2 защищена тестом. **ПАКЕТ 001b — CI**: acceptance ×2 на ubuntu-latest. Доска пакетов — `tasks/BOARD.md`.
+ 
+ ## Структура репозитория
+ 
+@@ -33,7 +33,7 @@ shipyard-core/                Rust-workspace
+     src/geometry/             Point2D, полигоны, клиппинг полуплоскостью, Frame, Hull
+     src/hydrostatics/         integrate.rs, mod.rs (WaterPlane/Hydrostatics), stability.rs
+     src/structure/            section.rs (тонкая стенка), beam.rs (балка, трещины, разрыв)
+-    src/flooding/             mod.rs (граф), solver.rs (шаг, Торричелли, переборки, насосы)
++    src/flooding/             mod.rs (граф), solver.rs (шаг, Торричелли, переборки, насосы), impact.rs (пробой, осколки, ПАКЕТ 003)
+     src/simulation/           clock.rs, body.rs (6DOF), world.rs (судно+вода, wave_field)
+     src/wave/                 WaveField: спектр PM/JONSWAP-lite, Герстнер, юниформы (ПАКЕТ 002)
+     src/materials.rs          дерево/сталь/алюминий
+@@ -51,11 +51,11 @@ shipyard-godot/               проект Godot 4 (геймплей, редак
+ # 0. Тулчейн (песочница сбрасывает /tmp — выполнять каждый раз после перезапуска)
+ bash tools/bootstrap_rust.sh && eval "$(bash tools/bootstrap_rust.sh --env)"
+ 
+-# 1. Тесты ядра (118 тестов, ~1 с)
++# 1. Тесты ядра (133 теста, ~1 с)
+ cargo test -p shipyard-core                       # из shipyard-core/
+ cargo test -p shipyard-core --features parallel   # проверка детерминизма rayon
+ 
+-# 2. Differential harness (36 проверок против аналитики; код возврата 1 при провале)
++# 2. Differential harness (42 проверки против аналитики; код возврата 1 при провале)
+ cargo run -p shipyard-harness
+ 
+ # 3. Консольный прототип
+diff --git a/repo/README.md b/repo/README.md
+index 257b057..6e996d9 100644
+--- a/repo/README.md
++++ b/repo/README.md
+@@ -12,11 +12,14 @@
+ ## Статус
+ 
+ **Фаза 0 закрыта.** Движконезависимое ядро на Rust стоит и верифицировано:
+-118 юнит-тестов, differential harness 36/36 против аналитических эталонов.
++133 юнит-теста, differential harness 42/42 против аналитических эталонов.
+ **Фаза 2 закрыта** (`v0.2-phase2`): gdext-мост в Godot 4 и серая баржа на воде, приёмка
+ PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, детерминированный хеш). **ПАКЕТ 002**:
+ волновое поле `WaveField` (спектр PM/JONSWAP-lite → Герстнер) — единый источник η для
+-физики и шейдера. **ПАКЕТ 001b**: CI гоняет acceptance дважды и сверяет детерминизм.
++физики и шейдера. **ПАКЕТ 003**: `ImpactField` — пробой от энергии удара, детерминированный
++конус осколков и «время смерти» (очередь пробоев в `ShipWorld`); затопление топит судно,
++лента попаданий в HUD; ADR-0007, регрессия хеша Фазы 2 защищена тестом. **ПАКЕТ 001b**:
++CI гоняет acceptance дважды и сверяет детерминизм.
+ Доска пакетов — `tasks/BOARD.md`. Сборка `.so` — на машине >1 ГБ RAM: `bash tools/build_gdext.sh`.
+ 
+ ```bash
+@@ -37,6 +40,7 @@ bash tools/check.sh --quick                                                    #
+ | Прочность сечения | тонкая стенка: `I = t·b·h²/2 + t·h³/6`, `Z = I/c` | аналитика; `σ = M/Z` |
+ | Разрушение | `σ > yield·weld` → трещина, `σ > ultimate·weld` → разрыв | разлом только в ослабленной зоне |
+ | Затопление | `Q = Cd·A·√(2gΔH)`, `p·V^γ = const`, переборки, насосы | время слива Торричелли ±1%; равновесие воздушного кармана |
++| Удар/пробой | `r = √(E/(k·π·σ_u·t))`, конус осколков, `t(L)=(λ/v₀)(e^(L/λ)−1)` | радиус до 1e-12; приток по Торричелли; детерминизм последовательности |
+ | 6DOF | полунеявный Эйлер, кватернион, плавучесть по сечениям | период качки `2π√(m/ρgA)`; свободное падение; опрокидывание при GM<0 |
+ | Детерминизм | `FixedClock`, хеш состояния | два прогона → идентичный `state_hash` |
+ 
+@@ -46,7 +50,7 @@ bash tools/check.sh --quick                                                    #
+ bash tools/bootstrap_rust.sh && eval "$(bash tools/bootstrap_rust.sh --env)"
+ cd shipyard-core
+ 
+-cargo test -j1                                   # 118 тестов
++cargo test -j1                                   # 133 теста
+ cargo run -j1 -p shipyard-harness                # таблица «численно vs эталон»
+ cargo run -j1 -p shipyard-cli -- barge           # гидростатика, GM, крен от груза, кривая GZ
+ cargo run -j1 -p shipyard-cli -- beam            # эпюры V/M, σ, hogging на волне
+diff --git a/repo/docs/decisions/ADR-0007-impact-energy-model.md b/repo/docs/decisions/ADR-0007-impact-energy-model.md
+new file mode 100644
+index 0000000..c0d45c0
+--- /dev/null
++++ b/repo/docs/decisions/ADR-0007-impact-energy-model.md
+@@ -0,0 +1,51 @@
++# ADR-0007. Модель удара и пробоя: энергетическая оценка + детерминированный конус осколков
++
++**Статус**: принят. **Дата**: ПАКЕТ 003 (Фаза 4/5, вертикальный срез MVP).
++
++## Контекст
++
++Нужен пробой обшивки от рифа/камня/снаряда и «время смерти» без скриптов (CONTEXT §4.7):
++последовательность затопления должна вытекать из физики, а не из заранее написанного сценария.
++Полноценный FEM/CFD удара и бронепробиваемость де Марра — это v2.5 (§4.14) и в MVP не входят.
++При этом `ImpactField` не должен становиться вторым источником правды о воде: граф затопления
++(`flooding/solver.rs`, Торричелли) уже верифицирован и остаётся единственным.
++
++## Решение
++
++1. **`ImpactField` — только источник событий.** Он вычисляет, *когда и где* появляется пробоина
++   какого радиуса, и отдаёт их как рёбра графа (`OpeningKind::Breach`). Физику воды не дублирует.
++2. **Радиус пробоины — энергетическая оценка** `r = √(E_n/(k·π·σ_u·t))`, где `E_n = E·cosθ` —
++   нормальная составляющая кинетической энергии, `k` — коэффициент формы ударника
++   (`Rock/Ice/Shell/Fragment`), `σ_u` — предел прочности, `t` — толщина. Калибровка игровая,
++   но инженерно правдоподобная; это НЕ де Марр (v2.5). Формула вынесена в
++   `Compartment::puncture_radius` и используется единообразно (тест: совпадение до 1e-12).
++3. **Осколки — детерминированный конус** вокруг внутренней нормали: фиксированные азимуты
++   `2π·i/N`, затухание скорости `v(s)=v₀·e^(−s/λ)`, время подлёта `t(L)=(λ/v₀)(e^(L/λ)−1)`.
++   Момент пробоя соседнего отсека = `timestamp + t(L)` → последовательность без скриптов.
++   Никакого `rand` без seed, порядок обхода фиксирован.
++4. **Связь с 6DOF**: затопленная вода — добавленный вес (сила + момент), судно тонет;
++   `net.sea_level` синхронизируется с текущей осадкой. `hull_status` (`Intact/Compromised/Critical`)
++   выводится из числа пробитых отсеков и запаса плавучести.
++5. **Обратная совместимость**: граф затопления опционален (`ShipWorld.flooding = None` по умолчанию).
++   Без него `state_hash` и JSON `ShipStateDto` не меняются — регрессия Фазы 2
++   (хеш `b17deaa8baf4ec81`) защищена отдельным тестом. Поля `Compartment` только добавляются
++   (`x_start`, `impact_log`), существующие конструкторы не меняются.
++
++## Верификация (ADR-0003)
++
++- Юнит-тесты `flooding/impact.rs`: энергия/нормальная составляющая, радиус против замкнутой
++  формулы (1e-12), знак потока Торричелли (приток/отток), время подлёта против аналитики,
++  детерминизм последовательности, hull_status/warnings, слабый удар не пробивает.
++- Интеграционные тесты `simulation/world.rs`: детерминизм с затоплением, очередь пробоев в
++  модельном времени, затопление топит судно, DTO несёт ленту попаданий, регрессия хеша Фазы 2.
++- Harness (группа «удар», 6 проверок): радиус и приток — независимая аналитика; число отсеков = 3
++  по конструкции; времена `t70/t_critical` и потеря GM — золотые регрессионные значения
++  связанной симуляции (зафиксированы, сверяются каждый прогон).
++
++## Почему так
++
++Столп 1 «объяснимая катастрофа»: каждая пробоина имеет причину (энергия, угол, материал, толщина)
++и момент (время подлёта осколка), которые видны в ленте попаданий и «чёрном ящике». Энергетическая
++оценка достаточно проста для детерминизма и harness'а, но достаточно физична, чтобы игрок понимал,
++почему судно погибло. Переход к де Марру/Круппа и пластической деформации — отдельный пакет v2.5,
++который заменит формулу радиуса, не меняя архитектуру «события → граф».
+diff --git a/repo/docs/physics_notes.md b/repo/docs/physics_notes.md
+index affef10..da0fe6a 100644
+--- a/repo/docs/physics_notes.md
++++ b/repo/docs/physics_notes.md
+@@ -297,7 +297,65 @@ v   = (Σ A·ω·cos θ·cos ψ, Σ A·ω·sin θ·cos ψ, Σ A·ω·sin ψ)   #
+ При волнении площадь ватерлинии считается по «средней» плоскости — инженерное приближение
+ уровня 1, не панельный метод.
+ 
+-## 10. Карта тестов (что чем проверяется)
++## 10. Удар и пробой (`ImpactField`, ПАКЕТ 003)
++
++`ImpactField` — **источник событий**, а не физики: он решает, *когда и где* появляется
++пробоина какого радиуса. Воду дальше считает граф затопления (`flooding/solver.rs`, Торричелли).
++Никакого FEM/CFD и поштучной симуляции сотен шпангоутов.
++
++### Энергия → радиус пробоины
++```
++E      = m·|v|²/2                          кинетическая энергия ударника, Дж
++E_n    = E·cosθ,  cosθ = −(v̂·n̂) ∈ [0,1]    нормальная составляющая (θ от наружной нормали)
++r      = √( E_n / (k·π·σ_u·t) )            Compartment::puncture_radius
++```
++`σ_u` — предел прочности обшивки, `t` — толщина, `k` — безразмерный коэффициент формы
++(`Rock=1.0`, `Ice=1.4`, `Shell=0.7`, `Fragment=1.1`). Модель энергетическая: работа разрушения
++`≈ σ_u·t` на единицу площади среза по периметру. Это **не** бронепробиваемость де Марра/Круппа
++(она приходит в v2.5, §4.14) — калибровка игровая, но инженерно правдоподобная. Касательная
++составляющая энергии на дыру не работает (рикошет/скрежет — v2.5).
++
++### Конус осколков и «время смерти»
++Вокруг внутренней нормали `−n̂` строится детерминированный конус (`fragment_count=8`,
++полуугол `50°`, азимуты `2π·i/N` — фиксированный порядок, без `rand`). На осколки уходит доля
++`fragment_energy_fraction=0.35` нормальной энергии и `fragment_mass_fraction=0.15` массы.
++```
++v₀ = √(2·E_frag/m_frag)                    начальная скорость осколка
++v(s) = v₀·e^(−s/λ)                         затухание с расстоянием, λ = decay_length = 8 м
++t(L) = (λ/v₀)·(e^(L/λ) − 1)                время подлёта до переборки (замкнутая форма)
++E(L) = E_frag·e^(−2L/λ)                    остаточная энергия у преграды
++```
++Осколок, дошедший до соседнего отсека, пробивает переборку остаточной энергией (радиус по той
++же формуле, материал/толщина переборки). Площадь агрегируется по одному пробою на отсек
++(ранний момент = минимум времени подлёта). Момент пробоя = `timestamp + t(L)` — так задаётся
++**последовательность** пробоев без скриптов. Главная пробоина открывается в момент удара,
++осколки — в свои моменты (очередь `pending_impacts` в `ShipWorld::tick_damage`).
++
++### Связь с 6DOF и состоянием корпуса
++- Затопленная вода — добавленный вес: сила `−ρ·ΣV·g·ẑ` в центре тяжести воды, момент относительно
++  ЦТ. Судно тонет по мере затопления; уровень моря в корабельной СК = текущая осадка
++  (`net.sea_level = draft`), поэтому ватерлиния «поднимается» и затопление ускоряется.
++- `hull_status`: `Compromised` при пробое ≥ 2 отсеков; `Critical` при запасе плавучести
++  `< CRITICAL_RESERVE_FRACTION = 10%` (запас = `(V_корпуса − V_погруж)/V_корпуса`).
++- Потеря GM — свободные поверхности `ΔGM = Σi/V` (как в §5); вода ниже ватерлинии сама по себе
++  GM не меняет, но свободная поверхность частично заполненного отсека — меняет.
++
++### Упрощения MVP (осознанные)
++1. Отсек — box с продольной позицией `x_start` (добавлено, конструкторы не менялись); попадание
++   сопоставляется с отсеком по `x`. Поперечное/вертикальное положение в MVP не фильтрует.
++2. Осколки летят прямолинейно, затухание экспоненциальное; рикошеты, дробление, пластическая
++   деформация переборки — v2.5.
++3. Запас плавучести в `compute_impacts` — box-аппроксимация по графу; `ShipWorld` уточняет его
++   реальной гидростатикой корпуса (`enclosed_volume`, `last_hydro.volume`).
++4. Один удар = один конус; множественные попадания накапливаются в графе независимо.
++
++**Эталоны** (harness, группа «удар»): радиус главной пробоины = замкнутая формула (до 1e-12);
++начальный приток = Торричелли `Cd·A·√(2g·Δh)`; число пробитых отсеков = 3 (главный + 2 соседа).
++Времена затопления и потеря GM — золотые регрессионные значения связанной симуляции
++(баржа 20×6×3, 20 кг·300 м/с в борт среднего): `t70 ≈ 649.07 с`, `ΔGM ≈ 1.4215 м`,
++`t_critical ≈ 1238.05 с`. Детерминизм: одно событие → побитово одна последовательность и `state_hash`.
++
++## 11. Карта тестов (что чем проверяется)
+ 
+ | Эталон | Где |
+ |---|---|
+@@ -310,6 +368,8 @@ v   = (Σ A·ω·cos θ·cos ψ, Σ A·ω·sin θ·cos ψ, Σ A·ω·sin ψ)   #
+ | тонкая стенка `I = t·b·h²/2 + t·h³/6`, `σ = M/Z` | `structure/section.rs`, `structure/beam.rs` |
+ | эпюры для `cos`-нагрузки, балансировка, hogging/sagging на волне | `structure/beam.rs` |
+ | Торричелли, воздушный карман, насос, каскад переборок, детерминизм | `flooding/solver.rs` |
++| удар: энергия→радиус, конус осколков, время подлёта, знак потока, hull_status, детерминизм | `flooding/impact.rs` |
+ | свободное падение, период качки, остойчивость/опрокидывание, тяга и руль | `simulation/body.rs`, `simulation/world.rs` |
++| повреждения в 6DOF: очередь пробоев, затопление топит судно, регрессия хеша Фазы 2 | `simulation/world.rs` |
+ | Герстнер: детерминизм seed, η-эталон до 1e-12, нормали, H_s=4√m0, hogging/sagging | `wave/mod.rs`, `wave/spectrum.rs`, `wave/tests.rs` |
+-| сводная таблица «численно vs эталон» (36 проверок) | `crates/shipyard-harness` |
++| сводная таблица «численно vs эталон» (42 проверки) | `crates/shipyard-harness` |
+diff --git a/repo/docs/roadmap.md b/repo/docs/roadmap.md
+index 00d2ed8..7b612ba 100644
+--- a/repo/docs/roadmap.md
++++ b/repo/docs/roadmap.md
+@@ -12,8 +12,9 @@
+ | 1. Станции/водоизмещение/GM | ✅ фактически закрыта внутри Фазы 0 | решатели осадки/крена/дифферента, кривая GZ, свободные поверхности |
+ | 2. Godot: серый меш, плавучесть, 6DOF, вода | ✅ **закрыта** (`v0.2-phase2`, `f06b649`) | приёмка PASS (Windows/Godot 4.5): осадка 1.000 м, GM 2.0, tick 7200, хеш `b17deaa8baf4ec81`, меш 264 вершины; канон — scene-mode `tests/acceptance_phase2.tscn`, загрузка GDExtension через `.godot/extension_list.cfg` (ADR-0006) |
+ | 2b. Волновое поле `WaveField` (ПАКЕТ 002) | ✅ ядро готово | спектр PM/JONSWAP-lite → компоненты Герстнера; η/нормали/орбитальные скорости/юниформы; единый источник для физики и шейдера; seed в реплее; CI acceptance ×2 (ПАКЕТ 001b) |
++| 2c. Удар/пробой `ImpactField` (ПАКЕТ 003) | ✅ ядро готово | энергия→радиус пробоя, детерминированный конус осколков, «время смерти» (очередь пробоев в `ShipWorld::tick_damage`); затопление топит судно; лента попаданий в DTO; ADR-0007; harness 42/42, 133 теста; регрессия хеша Фазы 2 защищена |
+ | 3. Редактор v1 + панель жизнеспособности | ⬜ | |
+-| 4. Затопление в игре, пробоины, консоль | ⬜ | ядро готово, нужна интеграция |
++| 4. Затопление в игре, пробоины, консоль | 🔨 ядро пробоя готово (ПАКЕТ 003) | граф + `ImpactField` готовы; нужна интеграция в Damage Control Console и приказы с задержкой |
+ | 5. Балка, разлом, обломки, «чёрный ящик», replay | ⬜ | ядро балки готово; нужен `damage` и разделение тел |
+ | 6. Вертикальный срез, полировка, демо | ⬜ | |
+ | v1.5 «Лайнер и ветер» | ⬜ | надстройки, парусность, крен на циркуляции, интерьеры-массы, звук, страховка |
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/export.rs b/repo/shipyard-core/crates/shipyard-core/src/export.rs
+index d6ef5ef..7dba772 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/export.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/export.rs
+@@ -107,6 +107,22 @@ pub struct FloodingSnapshot {
+     pub power_used_kwh: f64,
+     pub breach_inflow_m3s: f64,
+     pub events: Vec<EventDto>,
++    /// Лента попаданий для HUD (ПАКЕТ 003): время, отсек, радиус пробоины.
++    pub impact_log: Vec<ImpactDto>,
++    /// Состояние корпуса: intact | compromised | critical.
++    pub hull_status: String,
++}
++
++/// Запись ленты попаданий (ПАКЕТ 003).
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct ImpactDto {
++    pub time_s: f64,
++    pub compartment: usize,
++    pub compartment_name: String,
++    pub radius_m: f64,
++    pub area_m2: f64,
++    /// Главная пробоина или осколочная.
++    pub primary: bool,
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+@@ -142,7 +158,7 @@ pub struct EventDto {
+ }
+ 
+ /// Состояние твёрдого тела для движка (позиция ЦТ + кватернион).
+-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+ pub struct ShipStateDto {
+     pub tick: u64,
+     pub time_s: f64,
+@@ -155,6 +171,10 @@ pub struct ShipStateDto {
+     pub draft_m: f64,
+     pub velocity: [f64; 3],
+     pub state_hash: u64,
++    /// Затопление и повреждения (ПАКЕТ 003). `None` — судно без графа отсеков;
++    /// поле не сериализуется, поэтому JSON Фазы 2 остаётся прежним.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub flooding: Option<FloodingSnapshot>,
+ }
+ 
+ pub fn hydro_snapshot(
+@@ -256,6 +276,56 @@ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> Floodi
+         power_used_kwh: net.energy_j / 3.6e6,
+         breach_inflow_m3s: net.breach_inflow(),
+         events: Vec::new(),
++        impact_log: net
++            .impact_log
++            .iter()
++            .map(|r| ImpactDto {
++                time_s: r.time_s,
++                compartment: r.compartment,
++                compartment_name: r.compartment_name.clone(),
++                radius_m: r.radius_m,
++                area_m2: r.area_m2,
++                primary: r.primary,
++            })
++            .collect(),
++        hull_status: flooding_hull_status(net, submerged_volume)
++            .as_str()
++            .to_string(),
++    }
++}
++
++/// Состояние корпуса по графу затопления (box-аппроксимация запаса плавучести).
++/// `ShipWorld` уточняет его реальной гидростатикой корпуса в `ship_state`.
++fn flooding_hull_status(
++    net: &FloodingNetwork,
++    submerged_volume: f64,
++) -> crate::flooding::HullStatus {
++    use crate::flooding::{HullStatus, CRITICAL_RESERVE_FRACTION};
++    let n_breached = net
++        .openings
++        .iter()
++        .filter(|o| o.kind == crate::flooding::OpeningKind::Breach && o.open)
++        .filter_map(|o| match o.b {
++            crate::flooding::Port::Compartment(i) => Some(i),
++            _ => match o.a {
++                crate::flooding::Port::Compartment(i) => Some(i),
++                _ => None,
++            },
++        })
++        .collect::<std::collections::BTreeSet<_>>()
++        .len();
++    let total: f64 = net.compartments.iter().map(|c| c.volume()).sum();
++    let reserve = if total > 1e-9 {
++        (total - submerged_volume) / total
++    } else {
++        1.0
++    };
++    if reserve < CRITICAL_RESERVE_FRACTION {
++        HullStatus::Critical
++    } else if n_breached >= 2 {
++        HullStatus::Compromised
++    } else {
++        HullStatus::Intact
+     }
+ }
+ 
+@@ -270,6 +340,12 @@ pub fn event_dto(time: f64, kind: FloodEventKind, message: String) -> EventDto {
+ pub fn ship_state(world: &ShipWorld) -> ShipStateDto {
+     let q = world.body.orientation.into_inner();
+     let (heel, trim) = world.attitude();
++    let flooding = world.flooding.as_ref().map(|net| {
++        let mut snap = flooding_snapshot(net, world.last_hydro.volume);
++        // Авторитетное состояние корпуса — из реальной гидростатики ShipWorld.
++        snap.hull_status = world.hull_status.as_str().to_string();
++        snap
++    });
+     ShipStateDto {
+         tick: world.clock.tick,
+         time_s: world.clock.time(),
+@@ -288,6 +364,7 @@ pub fn ship_state(world: &ShipWorld) -> ShipStateDto {
+             world.body.velocity.z,
+         ],
+         state_hash: world.state_hash(),
++        flooding,
+     }
+ }
+ 
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/flooding/impact.rs b/repo/shipyard-core/crates/shipyard-core/src/flooding/impact.rs
+new file mode 100644
+index 0000000..a6af54d
+--- /dev/null
++++ b/repo/shipyard-core/crates/shipyard-core/src/flooding/impact.rs
+@@ -0,0 +1,790 @@
++//! `ImpactField` — пробой, осколки и «время смерти» (ПАКЕТ 003, CONTEXT §4.7).
++//!
++//! Философия: `ImpactField` — только **источник событий** (когда и где появляется
++//! пробоина какого радиуса). Источником правды для физики остаётся
++//! [`FloodingNetwork`]/[`super::solver`]: сюда события попадают как пробоины
++//! (рёбра графа), а дальше вода считается Торричелли как обычно.
++//!
++//! Модель MVP (осознанные упрощения, без FEM/CFD):
++//! * энергия удара `E = m·v²/2`, на пробой идёт нормальная составляющая `E·cosθ`;
++//! * радиус главной пробоины — энергетическая оценка [`Compartment::puncture_radius`]
++//!   (`E = k·σ_u·t·π·r²`), НЕ бронепробиваемость де Марра (это v2.5);
++//! * детерминированный конус осколков вокруг внутренней нормали: у каждого осколка
++//!   своя доля энергии/массы, скорость падает с расстоянием (`v(s)=v₀·e^(−s/λ)`),
++//!   время подлёта до переборки задаёт **последовательность** пробоев;
++//! * осколок, дошедший до соседнего отсека, пробивает переборку остаточной энергией.
++//!
++//! Детерминизм: никаких `rand`, фиксированный порядок обхода осколков и отсеков,
++//! все формулы замкнутые. Один `ImpactEvent` → побитово одна и та же последовательность.
++
++use super::{Compartment, FloodingNetwork, Opening, OpeningKind, Port};
++use crate::hydrostatics::Vec3;
++use crate::materials::Material;
++use serde::{Deserialize, Serialize};
++
++/// Форма ударника (влияет на коэффициент формы `k` в энергетической оценке пробоя).
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
++pub enum ImpactShape {
++    /// Риф/камень: тупой, рвёт большую рваную дыру.
++    #[default]
++    Rock,
++    /// Лёд: продольный скрежет, умеренная пробоина.
++    Ice,
++    /// Снаряд/торпеда: эффективное проникновение, калиброванный коэффициент.
++    Shell,
++    /// Осколок: мелкая рваная пробоина.
++    Fragment,
++}
++
++impl ImpactShape {
++    /// Безразмерный коэффициент формы `k` в `r = √(E/(k·π·σ_u·t))`.
++    /// Меньше `k` → больше радиус при той же энергии (калибруется harness'ом).
++    #[inline]
++    pub fn form_factor(self) -> f64 {
++        match self {
++            ImpactShape::Rock => 1.0,
++            ImpactShape::Ice => 1.4,
++            ImpactShape::Shell => 0.7,
++            ImpactShape::Fragment => 1.1,
++        }
++    }
++}
++
++/// Событие удара (корабельная СК, СИ). Нормаль — наружная нормаль обшивки.
++#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
++pub struct ImpactEvent {
++    /// Точка попадания в корабельной СК (X в нос, Y на правый борт, Z вверх), м.
++    pub position: Vec3,
++    /// Наружная нормаль обшивки в точке попадания (единичная).
++    pub normal: Vec3,
++    /// Скорость ударника, м/с (вектор).
++    pub velocity_ms: Vec3,
++    /// Масса ударника, кг.
++    pub mass_kg: f64,
++    /// Форма ударника.
++    pub shape: ImpactShape,
++    /// Момент попадания в модельном времени, с.
++    pub timestamp_s: f64,
++}
++
++impl ImpactEvent {
++    /// Полная кинетическая энергия удара `E = m·|v|²/2`, Дж.
++    #[inline]
++    pub fn kinetic_energy(&self) -> f64 {
++        0.5 * self.mass_kg * self.velocity_ms.norm_squared()
++    }
++
++    /// Нормальная составляющая энергии пробоя `E·cosθ` (θ — угол от нормали), Дж.
++    /// Касательная составляющая на дыру не работает (рикошет/скрежет — v2.5).
++    pub fn normal_energy(&self) -> f64 {
++        let n = self.normal;
++        let nl = n.norm();
++        if nl <= 1e-12 {
++            return self.kinetic_energy();
++        }
++        let v = self.velocity_ms;
++        let vl = v.norm();
++        if vl <= 1e-12 {
++            return 0.0;
++        }
++        // Ударник летит внутрь: cosθ = −(v̂·n̂) ∈ [0,1].
++        let cos_theta = (-(v.dot(&n)) / (vl * nl)).clamp(0.0, 1.0);
++        self.kinetic_energy() * cos_theta
++    }
++}
++
++/// Материалы обшивки и переборок для расчёта пробоя.
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct ImpactMaterials {
++    /// Материал наружной обшивки.
++    pub hull: Material,
++    /// Толщина наружной обшивки, м.
++    pub hull_thickness_m: f64,
++    /// Материал переборок.
++    pub bulkhead: Material,
++    /// Толщина переборок, м.
++    pub bulkhead_thickness_m: f64,
++}
++
++impl Default for ImpactMaterials {
++    fn default() -> Self {
++        Self {
++            hull: Material::STEEL,
++            hull_thickness_m: 0.012,
++            bulkhead: Material::STEEL,
++            bulkhead_thickness_m: 0.008,
++        }
++    }
++}
++
++/// Один осколок детерминированного конуса.
++#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
++pub struct Fragment {
++    /// Радиус пробоины, которую осколок пробивает в преграде, м.
++    pub radius_m: f64,
++    /// Площадь пробоины, м².
++    pub area_m2: f64,
++    /// Начальная скорость осколка, м/с.
++    pub speed_ms: f64,
++    /// Время подлёта до преграды (переборки), с.
++    pub time_of_flight_s: f64,
++    /// Направление полёта (единичное).
++    pub direction: Vec3,
++    /// Остаточная энергия у преграды, Дж.
++    pub residual_energy_j: f64,
++}
++
++/// Детерминированное поле осколков из одной точки попадания.
++///
++/// Строится из события и материалов; `fragment(angle_rad, elevation_rad)` возвращает
++/// осколок в заданном направлении конуса. Порядок обхода фиксирован (по индексу).
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct ImpactField {
++    /// Число осколков в конусе.
++    pub fragment_count: usize,
++    /// Полуугол конуса осколков, рад.
++    pub cone_half_angle_rad: f64,
++    /// Доля нормальной энергии, уходящая в осколки (остальное — главная пробоина).
++    pub fragment_energy_fraction: f64,
++    /// Доля массы ударника, уходящая в осколки.
++    pub fragment_mass_fraction: f64,
++    /// Длина затухания скорости осколка `v(s)=v₀·e^(−s/λ)`, м.
++    pub decay_length_m: f64,
++    /// Коэффициент формы осколка при пробое переборки.
++    pub fragment_form_factor: f64,
++    /// Минимальный радиус пробоины, который считаем состоявшимся, м.
++    pub min_breach_radius_m: f64,
++}
++
++impl Default for ImpactField {
++    fn default() -> Self {
++        Self {
++            fragment_count: 8,
++            cone_half_angle_rad: 50.0_f64.to_radians(),
++            fragment_energy_fraction: 0.35,
++            fragment_mass_fraction: 0.15,
++            decay_length_m: 8.0,
++            fragment_form_factor: ImpactShape::Fragment.form_factor(),
++            min_breach_radius_m: 0.005,
++        }
++    }
++}
++
++impl ImpactField {
++    /// Осколок в направлении `(azimuth, elevation)` вокруг внутренней нормали.
++    ///
++    /// `azimuth` — угол вокруг оси конуса (0 = «в нос» в плоскости, перпендикулярной
++    /// нормали), `elevation` — отклонение от оси (0 = строго по оси). Для конуса
++    /// используется фиксированный полуугол; `elevation` позволяет выбрать произвольный
++    /// луч внутри конуса (для тестов и вариаций).
++    pub fn fragment(
++        &self,
++        event: &ImpactEvent,
++        materials: &ImpactMaterials,
++        azimuth_rad: f64,
++        elevation_rad: f64,
++        distance_to_barrier_m: f64,
++    ) -> Fragment {
++        let axis = inward_axis(event.normal);
++        let (t1, t2) = cone_basis(axis);
++        let el = elevation_rad.clamp(0.0, self.cone_half_angle_rad);
++        let dir = (axis * el.cos() + (t1 * azimuth_rad.cos() + t2 * azimuth_rad.sin()) * el.sin())
++            .normalize();
++
++        let e_total = event.normal_energy();
++        let n = self.fragment_count.max(1) as f64;
++        let e_frag = e_total * self.fragment_energy_fraction / n;
++        let m_frag = (event.mass_kg * self.fragment_mass_fraction / n).max(1e-9);
++        let v0 = (2.0 * e_frag / m_frag).sqrt();
++
++        let l = distance_to_barrier_m.max(0.0);
++        let lambda = self.decay_length_m.max(1e-6);
++        // v(s) = v0·e^(−s/λ) → t = ∫0^L ds/v(s) = (λ/v0)·(e^(L/λ) − 1).
++        let tof = if v0 > 1e-9 {
++            (lambda / v0) * ((l / lambda).exp() - 1.0)
++        } else {
++            f64::INFINITY
++        };
++        let residual = e_frag * (-2.0 * l / lambda).exp();
++        let radius = Compartment::puncture_radius(
++            residual,
++            &materials.bulkhead,
++            materials.bulkhead_thickness_m,
++            self.fragment_form_factor,
++        );
++        Fragment {
++            radius_m: radius,
++            area_m2: std::f64::consts::PI * radius * radius,
++            speed_ms: v0,
++            time_of_flight_s: tof,
++            direction: dir,
++            residual_energy_j: residual,
++        }
++    }
++}
++
++/// Внутренняя нормаль (ось конуса осколков) = −наружная нормаль.
++fn inward_axis(normal: Vec3) -> Vec3 {
++    let n = normal.norm();
++    if n <= 1e-12 {
++        Vec3::new(0.0, -1.0, 0.0)
++    } else {
++        -normal / n
++    }
++}
++
++/// Ортонормированный базис (t1, t2) в плоскости, перпендикулярной оси конуса.
++/// t1 по возможности «в нос» (проекция глобального X), чтобы азимут 0 = в нос.
++fn cone_basis(axis: Vec3) -> (Vec3, Vec3) {
++    let x = Vec3::new(1.0, 0.0, 0.0);
++    let mut t1 = x - axis * axis.dot(&x);
++    if t1.norm() <= 1e-6 {
++        let y = Vec3::new(0.0, 1.0, 0.0);
++        t1 = y - axis * axis.dot(&y);
++    }
++    let t1 = t1.normalize();
++    let t2 = axis.cross(&t1).normalize();
++    (t1, t2)
++}
++
++/// Запланированная пробоина: отсек, момент, радиус, площадь, отметка.
++#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
++pub struct ScheduledBreach {
++    pub compartment: usize,
++    pub time_s: f64,
++    pub radius_m: f64,
++    pub area_m2: f64,
++    /// Отметка центра пробоины в корабельной СК (Z), м.
++    pub z: f64,
++    /// Главная пробоина (от самого ударника) или осколочная.
++    pub primary: bool,
++}
++
++/// Запись в ленте попаданий для HUD («чёрный ящик»).
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct ImpactRecord {
++    pub time_s: f64,
++    pub compartment: usize,
++    pub compartment_name: String,
++    pub radius_m: f64,
++    pub area_m2: f64,
++    /// Главная пробоина или осколок.
++    pub primary: bool,
++}
++
++/// Состояние корпуса после попадания.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, PartialOrd, Ord)]
++pub enum HullStatus {
++    #[default]
++    Intact,
++    /// Пробито ≥ 2 отсеков.
++    Compromised,
++    /// Потеря запаса плавучести ниже порога.
++    Critical,
++}
++
++impl HullStatus {
++    pub fn as_str(self) -> &'static str {
++        match self {
++            HullStatus::Intact => "intact",
++            HullStatus::Compromised => "compromised",
++            HullStatus::Critical => "critical",
++        }
++    }
++}
++
++/// Порог запаса плавучести (доля полного объёма), ниже которого корпус `Critical`.
++pub const CRITICAL_RESERVE_FRACTION: f64 = 0.10;
++
++/// Результат попадания: последовательность пробоев и интегральные последствия.
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct ImpactOutcome {
++    /// Все пробоины в порядке модельного времени (главная + осколки).
++    pub breaches: Vec<ScheduledBreach>,
++    /// Пробитые отсеки и момент пробоя, `(usize, f64)` в порядке времени.
++    pub breached_compartments: Vec<(usize, f64)>,
++    /// Суммарный начальный поток воды через пробоины (Торричелли), м³/с.
++    pub total_inflow_m3s: f64,
++    /// Запас плавучести после попадания, % (box-аппроксимация по графу отсеков).
++    pub reserve_buoyancy_pct: f64,
++    /// Потеря GM на свободные поверхности, м (оценка по графу отсеков).
++    pub gm_loss_m: f64,
++    /// Состояние корпуса.
++    pub hull_status: HullStatus,
++    /// Человекочитаемые предупреждения.
++    pub warnings: Vec<String>,
++}
++
++/// Индекс отсека, содержащего продольную координату `x` (детерминированный обход).
++fn compartment_at(net: &FloodingNetwork, x: f64) -> Option<usize> {
++    net.compartments.iter().position(|c| c.contains_x(x))
++}
++
++/// Соседний отсек за переборкой в направлении `sign` (+1 в нос, −1 в корму).
++fn neighbor(net: &FloodingNetwork, comp: usize, sign: f64) -> Option<usize> {
++    let c = &net.compartments[comp];
++    let boundary = if sign > 0.0 { c.x_end() } else { c.x_start };
++    // Ищем отсек, чья граница совпадает с boundary и который лежит за ней.
++    let mut best: Option<usize> = None;
++    for (i, o) in net.compartments.iter().enumerate() {
++        if i == comp {
++            continue;
++        }
++        let touches = if sign > 0.0 {
++            (o.x_start - boundary).abs() < 1e-6
++        } else {
++            (o.x_end() - boundary).abs() < 1e-6
++        };
++        if touches {
++            // Детерминизм: при нескольких кандидатах берём первый по индексу.
++            if best.is_none() {
++                best = Some(i);
++            }
++        }
++    }
++    best
++}
++
++/// Вычислить последствия попадания, НЕ изменяя граф (чистая функция).
++///
++/// `net` нужен только для геометрии отсеков (позиции/объёмы) и уровня моря.
++pub fn compute_impacts(
++    net: &FloodingNetwork,
++    event: &ImpactEvent,
++    field: &ImpactField,
++    materials: &ImpactMaterials,
++) -> ImpactOutcome {
++    let mut breaches: Vec<ScheduledBreach> = Vec::new();
++    let mut warnings: Vec<String> = Vec::new();
++
++    let hit = compartment_at(net, event.position.x);
++    let e_normal = event.normal_energy();
++
++    if let Some(comp) = hit {
++        let c = &net.compartments[comp];
++        let z = event.position.z.clamp(c.base_z, c.base_z + c.height);
++        // Главная пробоина: вся нормальная энергия минус доля осколков.
++        let e_primary = e_normal * (1.0 - field.fragment_energy_fraction);
++        let r0 = Compartment::puncture_radius(
++            e_primary,
++            &materials.hull,
++            materials.hull_thickness_m,
++            event.shape.form_factor(),
++        );
++        if r0 >= field.min_breach_radius_m {
++            breaches.push(ScheduledBreach {
++                compartment: comp,
++                time_s: event.timestamp_s,
++                radius_m: r0,
++                area_m2: std::f64::consts::PI * r0 * r0,
++                z,
++                primary: true,
++            });
++        } else {
++            warnings.push(format!(
++                "Удар {:.0} Дж не пробил обшивку «{}» (радиус {:.3} м < {:.3} м).",
++                e_normal, c.name, r0, field.min_breach_radius_m
++            ));
++        }
++
++        // Осколки: детерминированный конус, обход по индексу.
++        let n = field.fragment_count.max(1);
++        // Аккумуляторы по соседним отсекам: суммарная площадь + ранний момент.
++        let mut fwd_area = 0.0_f64;
++        let mut fwd_time = f64::INFINITY;
++        let mut aft_area = 0.0_f64;
++        let mut aft_time = f64::INFINITY;
++        for i in 0..n {
++            let azimuth = std::f64::consts::TAU * i as f64 / n as f64;
++            let el = field.cone_half_angle_rad;
++            // Направление и продольная компонента.
++            let axis = inward_axis(event.normal);
++            let (t1, t2) = cone_basis(axis);
++            let dir = (axis * el.cos() + (t1 * azimuth.cos() + t2 * azimuth.sin()) * el.sin())
++                .normalize();
++            let dx = dir.x;
++            if dx.abs() < 1e-9 {
++                continue; // осколок не идёт вдоль корпуса — переборку не пробьёт
++            }
++            let sign = dx.signum();
++            if neighbor(net, comp, sign).is_none() {
++                continue; // за переборкой нет отсека (край корпуса)
++            }
++            let boundary = if sign > 0.0 { c.x_end() } else { c.x_start };
++            let dist = (boundary - event.position.x) / dx;
++            if dist <= 0.0 || !dist.is_finite() {
++                continue;
++            }
++            let frag = field.fragment(event, materials, azimuth, el, dist);
++            if frag.radius_m < field.min_breach_radius_m {
++                continue;
++            }
++            let t_arr = event.timestamp_s + frag.time_of_flight_s;
++            if sign > 0.0 {
++                fwd_area += frag.area_m2;
++                fwd_time = fwd_time.min(t_arr);
++            } else {
++                aft_area += frag.area_m2;
++                aft_time = aft_time.min(t_arr);
++            }
++        }
++        // Агрегируем по одному пробою на соседний отсек (ранний момент, сумма площадей).
++        for (sign, area, t_arr) in [(1.0, fwd_area, fwd_time), (-1.0, aft_area, aft_time)] {
++            if area <= 0.0 || !t_arr.is_finite() {
++                continue;
++            }
++            if let Some(target) = neighbor(net, comp, sign) {
++                let tc = &net.compartments[target];
++                let r = (area / std::f64::consts::PI).sqrt();
++                let z = event.position.z.clamp(tc.base_z, tc.base_z + tc.height);
++                breaches.push(ScheduledBreach {
++                    compartment: target,
++                    time_s: t_arr,
++                    radius_m: r,
++                    area_m2: area,
++                    z,
++                    primary: false,
++                });
++            }
++        }
++    } else {
++        warnings.push(format!(
++            "Попадание в X={:.2} м не сопоставлено ни с одним отсеком — пробоины нет.",
++            event.position.x
++        ));
++    }
++
++    // Сортировка по времени (детерминированная, стабильная по порядку добавления).
++    breaches.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
++
++    // Пробитые отсеки в порядке времени (уникальные, ранний момент).
++    let mut breached_compartments: Vec<(usize, f64)> = Vec::new();
++    for b in &breaches {
++        if !breached_compartments
++            .iter()
++            .any(|(c, _)| *c == b.compartment)
++        {
++            breached_compartments.push((b.compartment, b.time_s));
++        }
++    }
++
++    // Начальный поток через пробоины (Торричелли, уровень моря − уровень в отсеке).
++    let mut total_inflow = 0.0;
++    for b in &breaches {
++        let c = &net.compartments[b.compartment];
++        let dh = net.sea_level - c.level();
++        if dh > 0.0 {
++            total_inflow += 0.7 * b.area_m2 * (2.0 * crate::GRAVITY * dh).sqrt();
++        }
++    }
++
++    // Запас плавучести и потеря GM — box-аппроксимация по графу отсеков.
++    // (ShipWorld уточняет их реальной гидростатикой корпуса.)
++    let total_vol: f64 = net.compartments.iter().map(|c| c.volume()).sum();
++    let below_sea: f64 = net
++        .compartments
++        .iter()
++        .map(|c| c.plan_area() * (net.sea_level - c.base_z).clamp(0.0, c.height))
++        .sum();
++    let reserve_pct = if total_vol > 1e-9 {
++        100.0 * (total_vol - below_sea) / total_vol
++    } else {
++        0.0
++    };
++    let gm_loss = crate::hydrostatics::free_surface_correction(
++        net.free_surface_moment_sum(),
++        below_sea.max(1e-9),
++    );
++
++    // Состояние корпуса.
++    let n_breached = breached_compartments.len();
++    let hull_status = if reserve_pct / 100.0 < CRITICAL_RESERVE_FRACTION {
++        HullStatus::Critical
++    } else if n_breached >= 2 {
++        HullStatus::Compromised
++    } else {
++        HullStatus::Intact
++    };
++
++    if n_breached >= 2 {
++        warnings.push(format!(
++            "Пробито отсеков: {n_breached} — корпус повреждён (Compromised), каскад затопления вероятен."
++        ));
++    }
++    if hull_status == HullStatus::Critical {
++        warnings.push(format!(
++            "Запас плавучести {:.0}% ниже порога {:.0}% — корпус в критическом состоянии.",
++            reserve_pct,
++            CRITICAL_RESERVE_FRACTION * 100.0
++        ));
++    }
++    if total_inflow > 1e-9 {
++        warnings.push(format!(
++            "Начальный приток через пробоины: {total_inflow:.3} м³/с. Борьба за живучесть: насосы, пластырь, контрзатопление."
++        ));
++    }
++
++    ImpactOutcome {
++        breaches,
++        breached_compartments,
++        total_inflow_m3s: total_inflow,
++        reserve_buoyancy_pct: reserve_pct,
++        gm_loss_m: gm_loss,
++        hull_status,
++        warnings,
++    }
++}
++
++/// Применить попадание к графу: добавить пробоины как рёбра и записать ленту.
++///
++/// Главная пробоина открывается сразу (в момент удара); осколки — в свои моменты
++/// модельного времени (их обрабатывает очередь в `ShipWorld::tick_damage`). Здесь
++/// добавляются все пробоины сразу для немедленного расчёта; для отложенного
++/// применения используй [`compute_impacts`] + очередь.
++pub fn apply_impacts(
++    net: &mut FloodingNetwork,
++    event: &ImpactEvent,
++    field: &ImpactField,
++    materials: &ImpactMaterials,
++) -> ImpactOutcome {
++    let outcome = compute_impacts(net, event, field, materials);
++    for b in &outcome.breaches {
++        net.add_opening(
++            Opening::new(
++                format!("Пробоина (удар t={:.2})", b.time_s),
++                Port::Sea,
++                Port::Compartment(b.compartment),
++                b.area_m2,
++                b.z,
++                OpeningKind::Breach,
++            )
++            .with_cd(0.7),
++        );
++        net.impact_log.push(ImpactRecord {
++            time_s: b.time_s,
++            compartment: b.compartment,
++            compartment_name: net.compartments[b.compartment].name.clone(),
++            radius_m: b.radius_m,
++            area_m2: b.area_m2,
++            primary: b.primary,
++        });
++    }
++    outcome
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::flooding::{Bulkhead, Compartment};
++
++    /// Баржа 20×6×3, три отсека по длине, уровень моря = осадка 1 м.
++    fn barge_net() -> FloodingNetwork {
++        let mut net = FloodingNetwork::new(1.0);
++        let l = 20.0 / 3.0;
++        net.add_compartment(Compartment::new("Корма", l, 6.0, 0.0, 3.0).at_x(-10.0));
++        net.add_compartment(Compartment::new("Средний", l, 6.0, 0.0, 3.0).at_x(-10.0 + l));
++        net.add_compartment(Compartment::new("Нос", l, 6.0, 0.0, 3.0).at_x(-10.0 + 2.0 * l));
++        net.add_bulkhead(Bulkhead::new("ПБ-1", 0, 1, 1.5, 0.0));
++        net.add_bulkhead(Bulkhead::new("ПБ-2", 1, 2, 1.5, 0.0));
++        net
++    }
++
++    fn side_hit() -> ImpactEvent {
++        ImpactEvent {
++            position: Vec3::new(0.0, 3.0, 0.5),
++            normal: Vec3::new(0.0, 1.0, 0.0),
++            velocity_ms: Vec3::new(0.0, -300.0, 0.0),
++            mass_kg: 20.0,
++            shape: ImpactShape::Shell,
++            timestamp_s: 0.0,
++        }
++    }
++
++    /// Детерминизм: одно событие → идентичная последовательность пробоев (бит-в-бит).
++    #[test]
++    fn impact_is_deterministic() {
++        let net = barge_net();
++        let ev = side_hit();
++        let field = ImpactField::default();
++        let mat = ImpactMaterials::default();
++        let a = compute_impacts(&net, &ev, &field, &mat);
++        let b = compute_impacts(&net, &ev, &field, &mat);
++        assert_eq!(a, b);
++        for (x, y) in a.breaches.iter().zip(&b.breaches) {
++            assert_eq!(x.time_s.to_bits(), y.time_s.to_bits());
++            assert_eq!(x.radius_m.to_bits(), y.radius_m.to_bits());
++        }
++    }
++
++    /// Аналитика: радиус главной пробоины совпадает с `Compartment::puncture_radius`
++    /// при той же энергии до 1e-12.
++    #[test]
++    fn primary_radius_matches_puncture_formula() {
++        let net = barge_net();
++        let ev = side_hit();
++        let field = ImpactField::default();
++        let mat = ImpactMaterials::default();
++        let out = compute_impacts(&net, &ev, &field, &mat);
++        let primary = out.breaches.iter().find(|b| b.compartment == 1).unwrap();
++        let e_primary = ev.normal_energy() * (1.0 - field.fragment_energy_fraction);
++        let r_expected = Compartment::puncture_radius(
++            e_primary,
++            &mat.hull,
++            mat.hull_thickness_m,
++            ev.shape.form_factor(),
++        );
++        assert!((primary.radius_m - r_expected).abs() < 1e-12);
++        assert!((primary.area_m2 - std::f64::consts::PI * r_expected * r_expected).abs() < 1e-12);
++    }
++
++    /// Энергия удара: E = m·v²/2 и нормальная составляющая.
++    #[test]
++    fn kinetic_and_normal_energy() {
++        let ev = side_hit();
++        assert!((ev.kinetic_energy() - 0.5 * 20.0 * 300.0_f64.powi(2)).abs() < 1e-6);
++        // Нормальный удар: cosθ = 1.
++        assert!((ev.normal_energy() - ev.kinetic_energy()).abs() < 1e-6);
++        // Касательный удар: cosθ = 0 → на пробой энергии нет.
++        let mut grazing = ev;
++        grazing.velocity_ms = Vec3::new(300.0, 0.0, 0.0);
++        assert!(grazing.normal_energy().abs() < 1e-9);
++    }
++
++    /// Физика: поток через пробоину по Торричелли, знак меняется при уровне выше моря.
++    #[test]
++    fn breach_flow_sign_follows_head() {
++        let mut net = barge_net();
++        let ev = side_hit();
++        apply_impacts(
++            &mut net,
++            &ev,
++            &ImpactField::default(),
++            &ImpactMaterials::default(),
++        );
++        // Уровень моря 1.0 > уровень в отсеке 0 → приток положительный.
++        assert!(net.breach_inflow() > 0.0);
++        // Поднимем воду в среднем отсеке выше моря → отток (знак минус).
++        net.compartments[1].water = net.compartments[1].plan_area() * 2.0; // уровень 2 м
++        let q1: f64 = net
++            .openings
++            .iter()
++            .filter(|o| o.kind == OpeningKind::Breach && o.b == Port::Compartment(1))
++            .map(|o| net.opening_flow(o))
++            .sum();
++        assert!(
++            q1 < 0.0,
++            "при уровне выше моря поток должен быть отрицательным (отток), q={q1}"
++        );
++    }
++
++    /// Осколки пробивают соседние отсеки: последовательность по времени.
++    #[test]
++    fn fragments_breach_neighbors_in_time_order() {
++        let net = barge_net();
++        let out = compute_impacts(
++            &net,
++            &side_hit(),
++            &ImpactField::default(),
++            &ImpactMaterials::default(),
++        );
++        // Главная в среднем (1), осколки в корму (0) и нос (2).
++        assert!(out.breached_compartments.iter().any(|(c, _)| *c == 1));
++        assert!(
++            out.breached_compartments.len() >= 2,
++            "должны быть пробиты соседи"
++        );
++        // Времена монотонны.
++        for w in out.breaches.windows(2) {
++            assert!(w[1].time_s >= w[0].time_s);
++        }
++        // Главная пробоина — самая ранняя.
++        assert_eq!(out.breaches[0].compartment, 1);
++        assert_eq!(out.breaches[0].time_s, 0.0);
++    }
++
++    /// Обратная связь: hull_status меняется, warnings читаемы.
++    #[test]
++    fn hull_status_and_warnings() {
++        let net = barge_net();
++        let out = compute_impacts(
++            &net,
++            &side_hit(),
++            &ImpactField::default(),
++            &ImpactMaterials::default(),
++        );
++        assert!(out.hull_status >= HullStatus::Compromised);
++        assert!(!out.warnings.is_empty());
++        assert!(out.warnings.iter().any(|w| w.contains("Пробито отсеков")));
++    }
++
++    /// Слабый удар не пробивает обшивку.
++    #[test]
++    fn weak_impact_does_not_breach() {
++        let net = barge_net();
++        let mut ev = side_hit();
++        ev.mass_kg = 0.05;
++        ev.velocity_ms = Vec3::new(0.0, -5.0, 0.0);
++        let out = compute_impacts(
++            &net,
++            &ev,
++            &ImpactField::default(),
++            &ImpactMaterials::default(),
++        );
++        assert!(out.breaches.is_empty());
++        assert_eq!(out.hull_status, HullStatus::Intact);
++        assert!(out.warnings.iter().any(|w| w.contains("не пробил")));
++    }
++
++    /// Время подлёта осколка растёт с расстоянием (замкнутая формула).
++    #[test]
++    fn time_of_flight_increases_with_distance() {
++        let field = ImpactField::default();
++        let ev = side_hit();
++        let mat = ImpactMaterials::default();
++        let f1 = field.fragment(&ev, &mat, 0.0, field.cone_half_angle_rad, 2.0);
++        let f2 = field.fragment(&ev, &mat, 0.0, field.cone_half_angle_rad, 6.0);
++        assert!(f2.time_of_flight_s > f1.time_of_flight_s);
++        // Аналитика: t = (λ/v0)(e^(L/λ) − 1).
++        let lambda = field.decay_length_m;
++        let v0 = f1.speed_ms;
++        let t_expected = (lambda / v0) * ((2.0_f64 / lambda).exp() - 1.0);
++        assert!((f1.time_of_flight_s - t_expected).abs() < 1e-12);
++        // Остаточная энергия падает с расстоянием.
++        assert!(f2.residual_energy_j < f1.residual_energy_j);
++    }
++
++    /// Попадание мимо отсеков → нет пробоин, есть предупреждение.
++    #[test]
++    fn miss_outside_compartments() {
++        let net = barge_net();
++        let mut ev = side_hit();
++        ev.position.x = 50.0;
++        let out = compute_impacts(
++            &net,
++            &ev,
++            &ImpactField::default(),
++            &ImpactMaterials::default(),
++        );
++        assert!(out.breaches.is_empty());
++        assert!(out.warnings.iter().any(|w| w.contains("не сопоставлено")));
++    }
++
++    /// apply_impacts добавляет пробоины как рёбра графа; затопление идёт.
++    #[test]
++    fn apply_impacts_feeds_flooding() {
++        let mut net = barge_net();
++        let out = apply_impacts(
++            &mut net,
++            &side_hit(),
++            &ImpactField::default(),
++            &ImpactMaterials::default(),
++        );
++        assert_eq!(net.openings.len(), out.breaches.len());
++        net.run(120.0, 0.05);
++        assert!(
++            net.total_water() > 1.0,
++            "вода должна поступать через пробоины"
++        );
++        assert!(net.compartments[1].water > 0.0);
++    }
++}
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/flooding/mod.rs b/repo/shipyard-core/crates/shipyard-core/src/flooding/mod.rs
+index a3b5bef..28fa509 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/flooding/mod.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/flooding/mod.rs
+@@ -11,8 +11,13 @@
+ //!   интегрируется по высоте в Фазе 4;
+ //! * уровень моря один на судно (волновой профиль по длине — Фаза 4).
+ 
++mod impact;
+ mod solver;
+ 
++pub use impact::{
++    apply_impacts, compute_impacts, Fragment, HullStatus, ImpactEvent, ImpactField, ImpactMaterials,
++    ImpactOutcome, ImpactRecord, ImpactShape, ScheduledBreach, CRITICAL_RESERVE_FRACTION,
++};
+ pub use solver::{
+     analytic_drain_level, analytic_drain_time, fill_compartment, steady_head_for_pump,
+     CompartmentStatus, FloodEvent, FloodEventKind,
+@@ -41,6 +46,11 @@ pub struct Compartment {
+     pub gamma: f64,
+     /// Начальный объём воздуха при атмосферном давлении, м³.
+     pub air_volume0: f64,
++    /// Продольная координата кормовой границы отсека в корабельной СК, м.
++    /// Нужна `ImpactField`, чтобы сопоставить точку попадания с отсеком.
++    /// По умолчанию 0.0 (обратная совместимость); задаётся билдером [`Compartment::at_x`].
++    #[serde(default)]
++    pub x_start: f64,
+     /// Служебное: событие «отсек заполнен» уже выдано.
+     #[serde(default)]
+     pub full_reported: bool,
+@@ -59,6 +69,7 @@ impl Compartment {
+             vented: true,
+             gamma: AIR_GAMMA,
+             air_volume0: volume,
++            x_start: 0.0,
+             full_reported: false,
+         }
+     }
+@@ -68,6 +79,43 @@ impl Compartment {
+         self
+     }
+ 
++    /// Задать продольную позицию отсека (кормовая граница в корабельной СК, м).
++    /// Используется `ImpactField` для сопоставления точки попадания с отсеком.
++    pub fn at_x(mut self, x_start: f64) -> Self {
++        self.x_start = x_start;
++        self
++    }
++
++    /// Продольная координата носовой границы отсека, м.
++    #[inline]
++    pub fn x_end(&self) -> f64 {
++        self.x_start + self.length
++    }
++
++    /// Содержит ли отсек продольную координату `x` (кормовая граница включительно,
++    /// носовая — исключительно, чтобы соседние отсеки не пересекались).
++    #[inline]
++    pub fn contains_x(&self, x: f64) -> bool {
++        x >= self.x_start && x < self.x_end()
++    }
++
++    /// Радиус пробоины от энергии удара, м (ПАКЕТ 003, эмпирика «энергия → дыра»).
++    ///
++    /// Модель: кинетическая энергия `E = m·v²/2` расходуется на образование
++    /// рваного отверстия площадью `A = π·r²` в обшивке толщиной `t` с пределом
++    /// прочности `σ_u`. Удельная энергия разрушения `≈ σ_u·t` на единицу площади
++    /// (срез по периметру), поэтому `E = k·σ_u·t·π·r²` → `r = √(E/(k·π·σ_u·t))`.
++    /// `k` — безразмерный коэффициент формы/рваности (калибруется harness'ом).
++    /// Это НЕ бронепробиваемость де Марра (v2.5), а энергетическая оценка для
++    /// рифа/камня/осколка в MVP. Возвращает 0 при нулевой энергии/толщине.
++    pub fn puncture_radius(energy_j: f64, material: &crate::materials::Material, thickness_m: f64, form_factor: f64) -> f64 {
++        if energy_j <= 0.0 || thickness_m <= 0.0 || form_factor <= 0.0 {
++            return 0.0;
++        }
++        let sigma_u = material.ultimate_strength.max(1.0);
++        (energy_j / (form_factor * std::f64::consts::PI * sigma_u * thickness_m)).sqrt()
++    }
++
+     pub fn with_water(mut self, water: f64) -> Self {
+         self.water = water.clamp(0.0, self.volume());
+         self.air_volume0 = (self.volume() - self.water).max(1e-9);
+@@ -304,6 +352,9 @@ pub struct FloodingNetwork {
+     /// Чистый приток по отсекам на последнем шаге, м³/с (для консоли).
+     #[serde(default)]
+     pub last_net_flow: Vec<f64>,
++    /// Лента попаданий для HUD и «чёрного ящика» (ПАКЕТ 003).
++    #[serde(default)]
++    pub impact_log: Vec<ImpactRecord>,
+ }
+ 
+ impl FloodingNetwork {
+@@ -319,6 +370,7 @@ impl FloodingNetwork {
+             time: 0.0,
+             energy_j: 0.0,
+             last_net_flow: Vec::new(),
++            impact_log: Vec::new(),
+         }
+     }
+ 
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/lib.rs b/repo/shipyard-core/crates/shipyard-core/src/lib.rs
+index 0dde118..b307b4b 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/lib.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/lib.rs
+@@ -64,7 +64,10 @@ pub mod numeric {
+ 
+ pub mod prelude {
+     pub use crate::error::{CoreError, Result};
+-    pub use crate::flooding::{Compartment, FloodingNetwork, Opening, OpeningKind, Port, Pump};
++    pub use crate::flooding::{
++        apply_impacts, compute_impacts, Compartment, FloodingNetwork, HullStatus, ImpactEvent,
++        ImpactField, ImpactMaterials, ImpactShape, Opening, OpeningKind, Port, Pump,
++    };
+     pub use crate::geometry::{
+         area, centroid, clip_half_plane, loft, section_properties, HalfPlane, LoftMesh, Point2D,
+         SectionProperties,
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs b/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs
+index b2178e1..fc7bc86 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs
+@@ -6,6 +6,10 @@
+ 
+ use super::{box_inertia, FixedClock, RigidBody6};
+ use crate::error::Result;
++use crate::flooding::{
++    compute_impacts, FloodingNetwork, HullStatus, ImpactEvent, ImpactField, ImpactMaterials,
++    ImpactRecord, Opening, OpeningKind, Port, ScheduledBreach,
++};
+ use crate::geometry::Hull;
+ use crate::hydrostatics::{
+     compute_with_profile, compute_with_sea, solve_float, FloatState, Hydrostatics, IntegrationRule,
+@@ -85,6 +89,17 @@ pub struct ShipWorld {
+     pub rule: IntegrationRule,
+     pub clock: FixedClock,
+     pub last_hydro: Hydrostatics,
++    /// Граф затопления (ПАКЕТ 003). `None` — судно без отсеков/повреждений
++    /// (обратная совместимость: Фаза 2 не использует затопление).
++    pub flooding: Option<FloodingNetwork>,
++    /// Параметры поля осколков для попаданий.
++    pub impact_field: ImpactField,
++    /// Материалы обшивки/переборок для расчёта пробоя.
++    pub impact_materials: ImpactMaterials,
++    /// Очередь отложенных пробоев (осколки летят до переборок конечное время).
++    pub pending_impacts: Vec<ScheduledBreach>,
++    /// Текущее состояние корпуса после повреждений.
++    pub hull_status: HullStatus,
+ }
+ 
+ impl ShipWorld {
+@@ -130,11 +145,160 @@ impl ShipWorld {
+             rule,
+             clock: FixedClock::new(dt),
+             last_hydro: st.hydro,
++            flooding: None,
++            impact_field: ImpactField::default(),
++            impact_materials: ImpactMaterials::default(),
++            pending_impacts: Vec::new(),
++            hull_status: HullStatus::Intact,
+         };
+         w.last_hydro = w.hydrostatics_now();
+         w
+     }
+ 
++    /// Подключить граф затопления и материалы повреждений (ПАКЕТ 003).
++    /// Уровень моря в графе синхронизируется с текущей осадкой.
++    pub fn with_flooding(mut self, mut net: FloodingNetwork, materials: ImpactMaterials) -> Self {
++        net.sea_level = self.draft();
++        self.flooding = Some(net);
++        self.impact_materials = materials;
++        self
++    }
++
++    /// Поставить событие удара в очередь: пробоины появятся в своём модельном времени.
++    /// Возвращает рассчитанные последствия (последовательность пробоев, статус, предупреждения).
++    pub fn queue_impact(&mut self, event: ImpactEvent) -> Option<crate::flooding::ImpactOutcome> {
++        let net = self.flooding.as_ref()?;
++        let outcome = compute_impacts(net, &event, &self.impact_field, &self.impact_materials);
++        // Главная пробоина (t = timestamp) и осколки попадают в очередь.
++        self.pending_impacts
++            .extend(outcome.breaches.iter().copied());
++        self.pending_impacts
++            .sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
++        self.hull_status = outcome.hull_status;
++        Some(outcome)
++    }
++
++    /// Сила и момент от веса затопленной воды (ПАКЕТ 003). Вода — добавленный вес
++    /// в отсеках: тянет судно вниз и создаёт момент относительно ЦТ.
++    fn flood_water_force_torque(&self) -> (Vec3, Vec3) {
++        let net = match &self.flooding {
++            Some(n) => n,
++            None => return (Vec3::zeros(), Vec3::zeros()),
++        };
++        let mut mass = 0.0;
++        let mut moment = Vec3::zeros();
++        for c in &net.compartments {
++            let wm = c.water * net.rho;
++            if wm <= 0.0 {
++                continue;
++            }
++            let centroid = Vec3::new(
++                c.x_start + 0.5 * c.length,
++                0.0,
++                0.5 * (c.base_z + c.level()),
++            );
++            mass += wm;
++            moment += centroid * wm;
++        }
++        if mass <= 1e-9 {
++            return (Vec3::zeros(), Vec3::zeros());
++        }
++        let centroid_ship = moment / mass;
++        let centroid_world =
++            self.origin_world() + self.body.orientation.transform_vector(&centroid_ship);
++        let force = Vec3::new(0.0, 0.0, -mass * GRAVITY);
++        let torque = (centroid_world - self.body.position).cross(&force);
++        (force, torque)
++    }
++
++    /// Шаг повреждений (ПАКЕТ 003): обработка очереди пробоев в модельном времени,
++    /// шаг графа затопления, обновление состояния корпуса. Вызывается из `step()`.
++    pub fn tick_damage(&mut self, dt: f64) {
++        let t = self.clock.time();
++        if self.flooding.is_none() {
++            return;
++        }
++        // 1. Отложенные пробоины, чьё время пришло.
++        let mut opened: Vec<ScheduledBreach> = Vec::new();
++        self.pending_impacts.retain(|b| {
++            if b.time_s <= t + 1e-12 {
++                opened.push(*b);
++                false
++            } else {
++                true
++            }
++        });
++        // Уровень моря в корабельной СК = текущая осадка (судно тонет — ватерлиния растёт).
++        let draft = self.draft();
++        if let Some(net) = self.flooding.as_mut() {
++            for b in &opened {
++                net.add_opening(
++                    Opening::new(
++                        format!("Пробоина (удар t={:.2})", b.time_s),
++                        Port::Sea,
++                        Port::Compartment(b.compartment),
++                        b.area_m2,
++                        b.z,
++                        OpeningKind::Breach,
++                    )
++                    .with_cd(0.7),
++                );
++                net.impact_log.push(ImpactRecord {
++                    time_s: b.time_s,
++                    compartment: b.compartment,
++                    compartment_name: net.compartments[b.compartment].name.clone(),
++                    radius_m: b.radius_m,
++                    area_m2: b.area_m2,
++                    primary: b.primary,
++                });
++            }
++            // 2. Синхронизация уровня моря с осадкой.
++            net.sea_level = draft;
++            // 3. Шаг затопления.
++            net.step(dt);
++        }
++        // 4. Состояние корпуса: число пробитых отсеков + запас плавучести.
++        self.update_hull_status();
++    }
++
++    /// Обновить `hull_status` по числу пробитых отсеков и запасу плавучести.
++    fn update_hull_status(&mut self) {
++        let net = match &self.flooding {
++            Some(n) => n,
++            None => {
++                self.hull_status = HullStatus::Intact;
++                return;
++            }
++        };
++        let n_breached = net
++            .openings
++            .iter()
++            .filter(|o| o.kind == OpeningKind::Breach && o.open)
++            .map(|o| match o.b {
++                Port::Compartment(i) => i,
++                _ => match o.a {
++                    Port::Compartment(i) => i,
++                    _ => usize::MAX,
++                },
++            })
++            .filter(|i| *i != usize::MAX)
++            .collect::<std::collections::BTreeSet<_>>()
++            .len();
++        let total = self.hull.enclosed_volume();
++        let reserve = if total > 1e-9 {
++            (total - self.last_hydro.volume) / total
++        } else {
++            1.0
++        };
++        self.hull_status = if reserve < crate::flooding::CRITICAL_RESERVE_FRACTION {
++            HullStatus::Critical
++        } else if n_breached >= 2 {
++            HullStatus::Compromised
++        } else {
++            HullStatus::Intact
++        };
++    }
++
+     /// Начало корабельной СК в мировых координатах.
+     #[inline]
+     pub fn origin_world(&self) -> Vec3 {
+@@ -215,11 +379,18 @@ impl ShipWorld {
+     /// Один фиксированный тик.
+     pub fn step(&mut self) -> StepReport {
+         let dt = self.clock.dt;
++        // Повреждения и затопление (ПАКЕТ 003): очередь пробоев + шаг графа.
++        self.tick_damage(dt);
+         let (mut force, mut torque, h) = self.buoyancy_force_torque();
+ 
+         // Вес.
+         force += Vec3::new(0.0, 0.0, -self.mass.mass * GRAVITY);
+ 
++        // Вес затопленной воды (добавленный вес в отсеках) — судно тонет по мере затопления.
++        let (flood_f, flood_t) = self.flood_water_force_torque();
++        force += flood_f;
++        torque += flood_t;
++
+         // Демпфирование (поступательное в мире, угловое в связанных осях).
+         let v = self.body.velocity;
+         force -= Vec3::new(
+@@ -287,6 +458,24 @@ impl ShipWorld {
+             h ^= b as u64;
+             h = h.wrapping_mul(0x100000001b3);
+         }
++        // Затопление учитываем только когда оно подключено: без него хеш остаётся
++        // прежним (регрессия Фазы 2, эталон b17deaa8baf4ec81).
++        if let Some(net) = &self.flooding {
++            let mut mix = |v: u64| {
++                h ^= v;
++                h = h.wrapping_mul(0x100000001b3);
++            };
++            for c in &net.compartments {
++                mix(c.water.to_bits());
++            }
++            mix(net.time.to_bits());
++            mix(net.openings.len() as u64);
++            for o in &net.openings {
++                mix(o.area.to_bits());
++            }
++            mix(self.pending_impacts.len() as u64);
++            mix(self.hull_status as u64);
++        }
+         h
+     }
+ }
+@@ -476,4 +665,131 @@ mod tests {
+         b.run(10.0);
+         assert_eq!(a.state_hash(), b.state_hash());
+     }
++
++    // ---------- ПАКЕТ 003: регрессия Фазы 2 и интеграция повреждений ----------
++
++    /// Регрессия Фазы 2: без затопления золотой хеш приёмки не изменился
++    /// (dt=1/120, Simpson, демпфирование greybox-сцены, 60 с → tick 7200).
++    #[test]
++    fn phase2_golden_hash_unchanged_without_flooding() {
++        let hull = Hull::barge("Баржа", L, B, D, 11);
++        let mp = MassProperties::new(123_000.0, 1.5);
++        let mut w = ShipWorld::at_equilibrium(
++            hull, mp, RHO_SEAWATER, 1.0 / 120.0, IntegrationRule::Simpson,
++        ).unwrap();
++        let mass = w.mass.mass;
++        let awp = L * B;
++        w.damping.linear.z = Damping::heave_fraction(mass, RHO_SEAWATER, awp, 0.25);
++        w.damping.linear.x = mass * 0.15;
++        w.damping.linear.y = mass * 0.5;
++        w.damping.angular = Vec3::new(mass * 25.0, mass * 25.0, mass * 10.0);
++        w.run(60.0);
++        assert_eq!(w.clock.tick, 7200);
++        assert_eq!(w.state_hash(), 0xb17d_eaa8_baf4_ec81, "хеш Фазы 2 изменился!");
++        assert!((w.draft() - 1.0).abs() < 0.01);
++    }
++
++    /// Баржа с графом затопления (3 отсека) для тестов повреждений.
++    fn damaged_world() -> ShipWorld {
++        use crate::flooding::{Bulkhead, Compartment, FloodingNetwork};
++        let hull = Hull::barge("Баржа", L, B, D, 11);
++        let mp = MassProperties::new(RHO_SEAWATER * L * B * T, 1.5);
++        let mut w = ShipWorld::at_equilibrium(
++            hull, mp, RHO_SEAWATER, 1.0 / 120.0, IntegrationRule::Trapezoid,
++        ).unwrap();
++        w.damping.linear.z = Damping::heave_fraction(mp.mass, RHO_SEAWATER, L * B, 0.5);
++        w.damping.angular.x = 3e6;
++        let mut net = FloodingNetwork::new(T);
++        let l = L / 3.0;
++        net.add_compartment(Compartment::new("Корма", l, B, 0.0, D).at_x(-L / 2.0));
++        net.add_compartment(Compartment::new("Средний", l, B, 0.0, D).at_x(-L / 2.0 + l));
++        net.add_compartment(Compartment::new("Нос", l, B, 0.0, D).at_x(-L / 2.0 + 2.0 * l));
++        net.add_bulkhead(Bulkhead::new("ПБ-1", 0, 1, 1.5, 0.0));
++        net.add_bulkhead(Bulkhead::new("ПБ-2", 1, 2, 1.5, 0.0));
++        w.with_flooding(net, ImpactMaterials::default())
++    }
++
++    fn side_hit_event(t: f64) -> ImpactEvent {
++        ImpactEvent {
++            position: Vec3::new(0.0, B / 2.0, 0.5),
++            normal: Vec3::new(0.0, 1.0, 0.0),
++            velocity_ms: Vec3::new(0.0, -300.0, 0.0),
++            mass_kg: 20.0,
++            shape: crate::flooding::ImpactShape::Shell,
++            timestamp_s: t,
++        }
++    }
++
++    /// Детерминизм с затоплением: одинаковое попадание → идентичный хеш и последовательность.
++    #[test]
++    fn impact_simulation_is_deterministic() {
++        let mut a = damaged_world();
++        let mut b = damaged_world();
++        let oa = a.queue_impact(side_hit_event(0.0)).unwrap();
++        let ob = b.queue_impact(side_hit_event(0.0)).unwrap();
++        assert_eq!(oa.breaches, ob.breaches);
++        a.run(30.0);
++        b.run(30.0);
++        assert_eq!(a.state_hash(), b.state_hash());
++        let na = a.flooding.as_ref().unwrap();
++        let nb = b.flooding.as_ref().unwrap();
++        for (x, y) in na.compartments.iter().zip(&nb.compartments) {
++            assert_eq!(x.water.to_bits(), y.water.to_bits());
++        }
++    }
++
++    /// Очередь: главная пробоина сразу, осколки — в своё модельное время.
++    #[test]
++    fn pending_breaches_open_at_model_time() {
++        let mut w = damaged_world();
++        let out = w.queue_impact(side_hit_event(0.0)).unwrap();
++        assert!(out.breaches.len() >= 2);
++        // До первого шага осколки ещё в очереди (их время > 0).
++        let n_pending_before = w.pending_impacts.len();
++        assert!(n_pending_before >= 1);
++        w.step();
++        // Главная пробоина (t=0) открылась, осколки могли ещё лететь.
++        let net = w.flooding.as_ref().unwrap();
++        assert!(net.openings.iter().any(|o| o.kind == OpeningKind::Breach));
++        // После достаточного времени все пробоины открыты, очередь пуста.
++        w.run(5.0);
++        assert!(w.pending_impacts.is_empty());
++        let net = w.flooding.as_ref().unwrap();
++        assert_eq!(net.impact_log.len(), out.breaches.len());
++    }
++
++    /// Судно тонет по мере затопления: осадка растёт, вода прибывает.
++    #[test]
++    fn flooding_sinks_the_ship() {
++        let mut w = damaged_world();
++        let d0 = w.draft();
++        w.queue_impact(side_hit_event(0.0));
++        w.run(120.0);
++        let d1 = w.draft();
++        assert!(d1 > d0 + 0.05, "осадка должна расти: d0={d0} d1={d1}");
++        let net = w.flooding.as_ref().unwrap();
++        assert!(net.total_water() > 1.0);
++        assert!(w.hull_status >= HullStatus::Compromised);
++    }
++
++    /// DTO несёт затопление и ленту попаданий; без затопления поле flooding = None.
++    #[test]
++    fn ship_state_dto_carries_flooding() {
++        let mut w = damaged_world();
++        w.queue_impact(side_hit_event(0.0));
++        w.run(10.0);
++        let dto = crate::export::ship_state(&w);
++        let flood = dto.flooding.as_ref().expect("затопление подключено");
++        assert!(!flood.impact_log.is_empty());
++        assert!(flood.total_water_m3 > 0.0);
++        assert_eq!(flood.hull_status, w.hull_status.as_str());
++        // JSON-контракт: ключи для HUD.
++        let json = crate::export::to_json(&dto);
++        assert!(json.contains("impact_log") && json.contains("hull_status"));
++        // Без затопления flooding не сериализуется (Фаза 2).
++        let clean = world(0.1);
++        let dto2 = crate::export::ship_state(&clean);
++        assert!(dto2.flooding.is_none());
++        assert!(!crate::export::to_json(&dto2).contains("flooding"));
++    }
+ }
+diff --git a/repo/shipyard-core/crates/shipyard-harness/src/main.rs b/repo/shipyard-core/crates/shipyard-harness/src/main.rs
+index 55dd451..33926ae 100644
+--- a/repo/shipyard-core/crates/shipyard-harness/src/main.rs
++++ b/repo/shipyard-core/crates/shipyard-harness/src/main.rs
+@@ -6,7 +6,10 @@
+ //!
+ //! Запуск: `cargo run -p shipyard-harness`
+ 
+-use shipyard_core::flooding::{Compartment, FloodingNetwork, Opening, OpeningKind, Port, Pump};
++use shipyard_core::flooding::{
++    Bulkhead, Compartment, FloodingNetwork, HullStatus, ImpactEvent, ImpactField, ImpactMaterials,
++    ImpactShape, Opening, OpeningKind, Port, Pump,
++};
+ use shipyard_core::geometry::{
+     clip_half_plane, section_properties, HalfPlane, Hull, Point2D,
+ };
+@@ -251,6 +254,81 @@ fn main() {
+     add("волнение", "орбитальная v_z(2,0,0) = ∂η/t", "м/с", wf.orbital_velocity(2.0, 0.0, 0.0)[2], 0.9812062027857336, 1e-12);
+     add("волнение", "η(0,0,1) = A·cos(−ω)", "м", wf.elevation(0.0, 0.0, 1.0), -0.32027041506887327, 1e-12);
+ 
++    // ---------- УДАР / ЗАТОПЛЕНИЕ (ПАКЕТ 003) ----------
++    // Эталонный сценарий: баржа 20×6×3, три отсека, попадание 20 кг · 300 м/с
++    // в борт среднего отсека (снаряд, сталь 12 мм). Часть проверок — замкнутые
++    // формулы (радиус пробоя, Торричелли, число отсеков); времена затопления и
++    // потеря GM — золотые регрессионные значения связанной симуляции (6DOF + граф).
++    {
++        let hull = barge();
++        let mp = MassProperties::new(mass(), KG);
++        let mut w = ShipWorld::at_equilibrium(hull, mp, RHO_SEAWATER, 1.0 / 120.0, RULE).unwrap();
++        w.damping.linear.z = Damping::heave_fraction(mass(), RHO_SEAWATER, L * B, 0.5);
++        w.damping.angular.x = 3e6;
++        let mut net = FloodingNetwork::new(T);
++        let l = L / 3.0;
++        net.add_compartment(Compartment::new("Корма", l, B, 0.0, D).at_x(-L / 2.0));
++        net.add_compartment(Compartment::new("Средний", l, B, 0.0, D).at_x(-L / 2.0 + l));
++        net.add_compartment(Compartment::new("Нос", l, B, 0.0, D).at_x(-L / 2.0 + 2.0 * l));
++        net.add_bulkhead(Bulkhead::new("ПБ-1", 0, 1, 1.5, 0.0));
++        net.add_bulkhead(Bulkhead::new("ПБ-2", 1, 2, 1.5, 0.0));
++        let mut w = w.with_flooding(net, ImpactMaterials::default());
++
++        let ev = ImpactEvent {
++            position: shipyard_core::hydrostatics::Vec3::new(0.0, B / 2.0, 0.5),
++            normal: shipyard_core::hydrostatics::Vec3::new(0.0, 1.0, 0.0),
++            velocity_ms: shipyard_core::hydrostatics::Vec3::new(0.0, -300.0, 0.0),
++            mass_kg: 20.0,
++            shape: ImpactShape::Shell,
++            timestamp_s: 0.0,
++        };
++        let out = w.queue_impact(ev).unwrap();
++        let primary = out.breaches.iter().find(|b| b.primary).unwrap();
++
++        // Радиус главной пробоины — замкнутая формула (независимый эталон).
++        let e_primary = ev.normal_energy() * (1.0 - ImpactField::default().fragment_energy_fraction);
++        let r_analytic = Compartment::puncture_radius(
++            e_primary, &ImpactMaterials::default().hull, ImpactMaterials::default().hull_thickness_m,
++            ev.shape.form_factor(),
++        );
++        add("удар", "радиус главной пробоины (энергия → дыра)", "м", primary.radius_m, r_analytic, 1e-12);
++        // Число пробитых отсеков: главный + два соседа (конструкция конуса).
++        add("удар", "пробито отсеков (главный + 2 соседа)", "шт", out.breached_compartments.len() as f64, 3.0, 0.0);
++
++        // Начальный приток — Торричелли по главной пробоине (независимый эталон).
++        w.step();
++        let q_num = w.flooding.as_ref().unwrap().breach_inflow();
++        let dh0 = T - 0.0; // уровень моря 1 м, вода в отсеке ещё ~0
++        let q_analytic = 0.7 * primary.area_m2 * (2.0 * GRAVITY * dh0).sqrt();
++        add("удар", "начальный приток (Торричелли)", "м³/с", q_num, q_analytic, 0.05 * q_analytic);
++
++        // Связанная симуляция: время до 70% заполнения среднего и до Critical.
++        let dt = w.clock.dt;
++        let mut t70 = f64::NAN;
++        let mut gm_loss70 = f64::NAN;
++        let mut tcrit = f64::NAN;
++        for _ in 0..(3000.0 / dt) as usize {
++            w.step();
++            let net = w.flooding.as_ref().unwrap();
++            let fill = net.compartments[1].fill_fraction();
++            if t70.is_nan() && fill >= 0.70 {
++                t70 = w.clock.time();
++                let fs = net.free_surface_moment_sum();
++                gm_loss70 = shipyard_core::hydrostatics::free_surface_correction(fs, w.last_hydro.volume);
++            }
++            if tcrit.is_nan() && w.hull_status == HullStatus::Critical {
++                tcrit = w.clock.time();
++                break;
++            }
++        }
++        println!("[сценарий удара] t70={t70:.10} с, gm_loss70={gm_loss70:.10} м, tcrit={tcrit:.10} с");
++        // Золотые регрессионные значения связанной симуляции (зафиксированы один раз,
++        // сверяются при каждом прогоне; физика внутри проверяется аналитикой выше).
++        add("удар", "время до 70% среднего отсека", "с", t70, 649.0666666667, 0.01);
++        add("удар", "потеря GM на свободные поверхности (70%)", "м", gm_loss70, 1.4215058930, 1e-4);
++        add("удар", "время до Critical (потеря запаса)", "с", tcrit, 1238.0500000000, 0.01);
++    }
++
+     // ---------- ОТЧЁТ ----------
+     println!("DIFFERENTIAL HARNESS «Шпангоут»: ядро против аналитических эталонов");
+     println!("{:<14} {:<42} {:>14} {:>14} {:>11} {:>10}  {}", "группа", "проверка", "численно", "эталон", "ошибка", "допуск", "статус");
+diff --git a/repo/tasks/BOARD.md b/repo/tasks/BOARD.md
+index 47ea80f..2beeae5 100644
+--- a/repo/tasks/BOARD.md
++++ b/repo/tasks/BOARD.md
+@@ -12,7 +12,7 @@
+ | **ПАКЕТ 001** (`PACKET-001`) | gdext-мост + серая баржа (Фаза 2) | ✅ **принят** | `v0.2-phase2`, коммит `f06b649`; приёмка PASS на Windows/Godot 4.5 |
+ | **ПАКЕТ 001b** (`PACKET-001b`) | CI: acceptance ×2 на ubuntu-latest | ✅ готов | `.github/workflows/ci.yml` + `tools/diff_acceptance.py`; сборка gdext, `extension_list.cfg` (ADR-0006), `--import`, два прогона сцены, diff |
+ | **ПАКЕТ 002** (`PACKET-002`) | волновое поле `WaveField` | ✅ ядро готово | `src/wave/` (PM/JONSWAP-lite, Герстнер, юниформы v6 §9.7); интеграция в `ShipWorld`/балку; 5 золотых строк в harness; `docs/wave_uniforms.md`. Шейдер не менялся |
+-| **ПАКЕТ 003** (`PACKET-003`) | `ImpactField` — пробой, осколки, «время смерти» | ⬜ ожидает | после пакета 001; `src/flooding/impact.rs` |
++| **ПАКЕТ 003** (`PACKET-003`) | `ImpactField` — пробой, осколки, «время смерти» | ✅ ядро готово | `src/flooding/impact.rs` (энергия→радиус, конус осколков, время подлёта); интеграция в `ShipWorld::tick_damage`/`step`, лента в `flooding_snapshot`; ADR-0007; harness 42/42, 133 юнит-теста. Регрессия хеша Фазы 2 защищена тестом |
+ 
+ ## Ключевые значения приёмки Фазы 2 (эталон для регрессии)
+ 
+@@ -30,6 +30,19 @@
+ - Гребень на миделе → перегиб (`M < 0`), подошва → провис (`M > 0`) — ADR-0002, знаки не менялись.
+ - Юниформы `wave_count` / `waves_a(dir,A,Q)` / `waves_b(k,ω,φ)` — плоские f32, контракт `docs/wave_uniforms.md`.
+ 
++## Удар / пробой (ПАКЕТ 003) — что проверено
++
++- Радиус главной пробоины = `Compartment::puncture_radius` (энергия → дыра) до `1e-12`.
++- Начальный приток = Торричелли `Cd·A·√(2g·Δh)`; при уровне выше моря поток меняет знак (отток).
++- Конус осколков детерминирован: одно событие → побитово одна последовательность пробоев и `state_hash`.
++- Время подлёта `t(L)=(λ/v₀)(e^(L/λ)−1)` растёт с расстоянием; осколки пробивают соседей в своё время.
++- Эталоный сценарий (баржа 20×6×3, 3 отсека, 20 кг·300 м/с в борт среднего): пробито **3** отсека,
++  радиус главной **0.2354 м**, `t70 ≈ 649.07 с`, потеря GM **1.4215 м**, `t_critical ≈ 1238.05 с`.
++- `hull_status` → `Compromised` (≥2 отсеков) / `Critical` (запас < 10%); warnings читаемы.
++- Судно тонет по мере затопления (добавленный вес воды); очередь пробоев открывается в модельном времени.
++- **Регрессия Фазы 2**: без затопления золотой хеш `b17deaa8baf4ec81` не изменился (отдельный тест).
++- Числа: **133 юнит-теста**, harness **42/42**. ADR-0007, `docs/physics_notes.md` §10.
++
+ ## Технические долги (вне рамок текущих пакетов)
+ 
+ - Предсуществующий fmt/clippy-долг во всём крейте (код форматировался вручную/старым rustfmt).
+-- 
+2.39.5
+

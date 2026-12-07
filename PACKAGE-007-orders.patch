@@ -1,0 +1,1236 @@
+From 32a62cb39242f8acc06c3db11d9b690403ace406 Mon Sep 17 00:00:00 2001
+From: Shpangout Agent <agent@shpangout.dev>
+Date: Sat, 5 Dec 2026 16:45:47 +0000
+Subject: [PATCH] =?UTF-8?q?feat:=20=D0=9F=D0=90=D0=9A=D0=95=D0=A2=20007=20?=
+ =?UTF-8?q?=E2=80=94=20=D0=B1=D0=BE=D1=80=D1=8C=D0=B1=D0=B0=20=D0=B7=D0=B0?=
+ =?UTF-8?q?=20=D0=B6=D0=B8=D0=B2=D1=83=D1=87=D0=B5=D1=81=D1=82=D1=8C:=20?=
+ =?UTF-8?q?=D0=BF=D1=80=D0=B8=D0=BA=D0=B0=D0=B7=D1=8B=20=D1=81=20=D0=B7?=
+ =?UTF-8?q?=D0=B0=D0=B4=D0=B5=D1=80=D0=B6=D0=BA=D0=BE=D0=B9=20(L1)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Order::{SetOpening,SetPump} + queue_order/tick_orders: приказы исполняются
+в модельном времени через ceil(delay/dt) тиков (дверь 5 с, насос 10 с,
+CONTEXT §4.8). Валидация (индекс/граф/delay>=0/разлом) -> CoreError, не паника.
+Закрытая дверь останавливает переток, насос откачивает (энергобюджет).
+
+Детерминизм: отдельный гейт-блок state_hash (пуст без приказов) -> золотые
+хеши Фазы 2 (b17deaa8baf4ec81) и 003-006 байт-идентичны. ReplayInput::Order,
+покадровая сверка 0 расхождений, изменённый приказ ловится. DTO pending_orders/
+order_log (skip когда пусто), события kind=order в чёрном ящике.
+
+163 юнит-теста (+10), harness 73/73 (+9), полный check.sh зелёный
+(fmt/clippy/build/single/parallel/harness/CLI), gdext check OK.
+ADR-0010, physics_notes §13, BOARD/AGENTS/README/roadmap, спека [x].
+---
+ repo/AGENTS.md                                |   6 +-
+ repo/README.md                                |   6 +-
+ .../ADR-0010-damage-control-orders.md         |  58 +++
+ repo/docs/physics_notes.md                    |  26 +-
+ repo/docs/roadmap.md                          |   2 +-
+ .../crates/shipyard-core/src/export.rs        |   8 +
+ .../crates/shipyard-core/src/lib.rs           |   5 +-
+ .../shipyard-core/src/simulation/blackbox.rs  |  13 +-
+ .../shipyard-core/src/simulation/mod.rs       |   2 +
+ .../shipyard-core/src/simulation/orders.rs    | 388 ++++++++++++++++++
+ .../shipyard-core/src/simulation/replay.rs    |   9 +-
+ .../shipyard-core/src/simulation/world.rs     |  99 ++++-
+ .../crates/shipyard-harness/src/main.rs       | 212 ++++++++++
+ repo/tasks/BOARD.md                           |  15 +
+ .../PACKAGE-007-damage-control-orders.md      |  60 +++
+ 15 files changed, 895 insertions(+), 14 deletions(-)
+ create mode 100644 repo/docs/decisions/ADR-0010-damage-control-orders.md
+ create mode 100644 repo/shipyard-core/crates/shipyard-core/src/simulation/orders.rs
+ create mode 100644 repo/tasks/PACKAGE-007-damage-control-orders.md
+
+diff --git a/repo/AGENTS.md b/repo/AGENTS.md
+index c83c582..c424959 100644
+--- a/repo/AGENTS.md
++++ b/repo/AGENTS.md
+@@ -5,7 +5,7 @@
+ 
+ ## Текущий статус (одной строкой)
+ 
+-**Фаза 0 закрыта**: Rust-ядро `shipyard-core` стоит (geometry / hydrostatics / structure / flooding / simulation / wave), **153 юнит-теста** зелёные, differential harness **64/64** сходится с аналитикой. **Фаза 2 закрыта** (`v0.2-phase2`, коммит `f06b649`): gdext-мост `shipyard-gdext` + проект `shipyard-godot`, приёмка PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, tick 7200, хеш `b17deaa8baf4ec81`, меш 264 вершины). **ПАКЕТ 002 — `WaveField` готов** (ядро): спектр PM/JONSWAP-lite → компоненты Герстнера, единый источник η для физики и шейдера, seed в реплее. **ПАКЕТ 003 — `ImpactField` готов** (ядро): энергия→радиус пробоя, детерминированный конус осколков, «время смерти» через очередь пробоев в `ShipWorld::tick_damage`; затопление топит судно (добавленный вес), лента попаданий в DTO; ADR-0007; регрессия хеша Фазы 2 защищена тестом. **ПАКЕТ 004 — связка балки с симуляцией, разлом, replay, «чёрный ящик» готов** (ядро): разлом при `σ > ultimate` → пробоина → затопление, replay покадрово, `BlackBox`; ADR-0008. **ПАКЕТ 005 — обломки (L1-динамика фрагментов) готов** (ядро): после разлома фрагменты живут как самостоятельные тела (своя плавучесть, затопление, осадка), сохранение массы/воды/импульса, replay через разлом; ADR-0009; контакты обломков (L2/Rapier) — v9. **ПАКЕТ 001b — CI**: acceptance ×2 на ubuntu-latest. Доска пакетов — `tasks/BOARD.md`.
++**Фаза 0 закрыта**: Rust-ядро `shipyard-core` стоит (geometry / hydrostatics / structure / flooding / simulation / wave), **163 юнит-теста** зелёные, differential harness **73/73** сходится с аналитикой. **Фаза 2 закрыта** (`v0.2-phase2`, коммит `f06b649`): gdext-мост `shipyard-gdext` + проект `shipyard-godot`, приёмка PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, tick 7200, хеш `b17deaa8baf4ec81`, меш 264 вершины). **ПАКЕТ 002 — `WaveField` готов** (ядро): спектр PM/JONSWAP-lite → компоненты Герстнера, единый источник η для физики и шейдера, seed в реплее. **ПАКЕТ 003 — `ImpactField` готов** (ядро): энергия→радиус пробоя, детерминированный конус осколков, «время смерти» через очередь пробоев в `ShipWorld::tick_damage`; затопление топит судно (добавленный вес), лента попаданий в DTO; ADR-0007; регрессия хеша Фазы 2 защищена тестом. **ПАКЕТ 004 — связка балки с симуляцией, разлом, replay, «чёрный ящик» готов** (ядро): разлом при `σ > ultimate` → пробоина → затопление, replay покадрово, `BlackBox`; ADR-0008. **ПАКЕТ 005 — обломки (L1-динамика фрагментов) готов** (ядро): после разлома фрагменты живут как самостоятельные тела (своя плавучесть, затопление, осадка), сохранение массы/воды/импульса, replay через разлом; ADR-0009; контакты обломков (L2/Rapier) — v9. **ПАКЕТ 007 — приказы с задержкой готов** (ядро): `Order`/`queue_order`/`tick_orders`, двери/насосы исполняются через задержку (5/10 с), детерминизм и replay, события в «чёрном ящике»; ADR-0010. **ПАКЕТ 001b — CI**: acceptance ×2 на ubuntu-latest. Доска пакетов — `tasks/BOARD.md`.
+ 
+ ## Структура репозитория
+ 
+@@ -51,11 +51,11 @@ shipyard-godot/               проект Godot 4 (геймплей, редак
+ # 0. Тулчейн (песочница сбрасывает /tmp — выполнять каждый раз после перезапуска)
+ bash tools/bootstrap_rust.sh && eval "$(bash tools/bootstrap_rust.sh --env)"
+ 
+-# 1. Тесты ядра (153 теста, ~1 с)
++# 1. Тесты ядра (163 теста, ~1 с)
+ cargo test -p shipyard-core                       # из shipyard-core/
+ cargo test -p shipyard-core --features parallel   # проверка детерминизма rayon
+ 
+-# 2. Differential harness (64 проверки против аналитики; код возврата 1 при провале)
++# 2. Differential harness (73 проверки против аналитики; код возврата 1 при провале)
+ cargo run -p shipyard-harness
+ 
+ # 3. Консольный прототип
+diff --git a/repo/README.md b/repo/README.md
+index 32ea442..cf608aa 100644
+--- a/repo/README.md
++++ b/repo/README.md
+@@ -12,7 +12,7 @@
+ ## Статус
+ 
+ **Фаза 0 закрыта.** Движконезависимое ядро на Rust стоит и верифицировано:
+-153 юнит-теста, differential harness 64/64 против аналитических эталонов.
++163 юнит-теста, differential harness 73/73 против аналитических эталонов.
+ **Фаза 2 закрыта** (`v0.2-phase2`): gdext-мост в Godot 4 и серая баржа на воде, приёмка
+ PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, детерминированный хеш). **ПАКЕТ 002**:
+ волновое поле `WaveField` (спектр PM/JONSWAP-lite → Герстнер) — единый источник η для
+@@ -21,7 +21,7 @@ PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, детерминир
+ лента попаданий в HUD; ADR-0007, регрессия хеша Фазы 2 защищена тестом. **ПАКЕТ 004**: балка связана с шагом симуляции — разлом при `σ > ultimate` → пробоина →
+ затопление, replay покадрово и «чёрный ящик»; ADR-0008. **ПАКЕТ 005**: обломки — после разлома
+ фрагменты живут как самостоятельные тела (своя плавучесть, затопление, осадка), сохранение
+-массы/воды/импульса, replay через разлом; ADR-0009; контакты обломков (L2/Rapier) — v9. **ПАКЕТ 001b**:
++массы/воды/импульса, replay через разлом; ADR-0009; контакты обломков (L2/Rapier) — v9. **ПАКЕТ 007**: приказы с задержкой — борьба за живучесть (двери/насосы исполняются через 5/10 с), детерминированы и воспроизводимы через replay; ADR-0010. **ПАКЕТ 001b**:
+ CI гоняет acceptance дважды и сверяет детерминизм.
+ Доска пакетов — `tasks/BOARD.md`. Сборка `.so` — на машине >1 ГБ RAM: `bash tools/build_gdext.sh`.
+ 
+@@ -55,7 +55,7 @@ bash tools/check.sh --quick                                                    #
+ bash tools/bootstrap_rust.sh && eval "$(bash tools/bootstrap_rust.sh --env)"
+ cd shipyard-core
+ 
+-cargo test -j1                                   # 153 теста
++cargo test -j1                                   # 163 теста
+ cargo run -j1 -p shipyard-harness                # таблица «численно vs эталон»
+ cargo run -j1 -p shipyard-cli -- barge           # гидростатика, GM, крен от груза, кривая GZ
+ cargo run -j1 -p shipyard-cli -- beam            # эпюры V/M, σ, hogging на волне
+diff --git a/repo/docs/decisions/ADR-0010-damage-control-orders.md b/repo/docs/decisions/ADR-0010-damage-control-orders.md
+new file mode 100644
+index 0000000..d7f40f7
+--- /dev/null
++++ b/repo/docs/decisions/ADR-0010-damage-control-orders.md
+@@ -0,0 +1,58 @@
++# ADR-0010: Борьба за живучесть — приказы с задержкой (L1)
++
++## Статус
++
++Принято. Пакет 007 (ветка `package-007-orders`, базовый коммит `d0ab97a`).
++
++## Контекст
++
++Roadmap Фаза 4 требует «борьбу за живучесть: двери, помпы, контрзатопление,
++**приказы с задержкой**». CONTEXT §4.8 задаёт характерные времена: закрытие
++двери ~5 с, включение помпы ~10 с, контрзатопление ~60 с, запуск генератора ~90 с.
++Модель затопления уже имеет двери (`OpeningKind::Door`), помпы (`Pump`) и
++энергетику, но до сих пор ими нельзя было управлять во время симуляции —
++состояние `open`/`on` было статичным. Игроку нужен способ отдавать приказы
++борьбы за живучесть, которые исполняются не мгновенно, а с реалистичной
++задержкой (экипажу нужно время добраться до двери/запустить насос).
++
++## Решение
++
++1. **`Order`** (`simulation/orders.rs`) — сериализуемый enum:
++   `SetOpening { index, open }` (двери, клапаны, контрзатопление) и
++   `SetPump { index, on }`. Методы `default_delay_s()` (5/10 с), `apply()`
++   (меняет состояние графа, возвращает человекочитаемое сообщение),
++   `hash_code()` (компактное детерминированное представление для хеша).
++2. **`ShipWorld::queue_order(order, delay_s) -> Result<f64>`** — валидация:
++   корпус не разломлен, граф затопления есть, индекс в диапазоне,
++   задержка ≥ 0 (NaN отвергается). При нарушении — `CoreError::Invalid`,
++   не паника. Возвращает время исполнения; приказ кладётся в `pending_orders`.
++3. **`tick_orders()`** вызывается в `step()` **до** `tick_damage`: приказы со
++   сроком `time_s ≤ t` исполняются (меняют `open`/`on`), пишутся в `order_log`.
++   Задержка `ceil(delay/dt)` тиков: приказ с задержкой 5 с при dt=1/120
++   исполняется на тике 600. Исполнение до гидравлики шага — эффект виден в
++   том же шаге.
++4. **Детерминизм без изменения прежних сценариев.** Хеш приказов — отдельный
++   блок в `state_hash()`, включаемый только при непустых `pending_orders` /
++   `order_log`. Flooding-блок хеша не изменён. Поэтому сценарии без приказов
++   (Фаза 2, 003–006) дают байт-идентичные хеши, а сценарии с приказами
++   детерминированы (очередь сортируется по `time_s` через `total_cmp`).
++5. **Replay.** `ReplayInput::Order { order, delay_s }` ставит приказ через
++   `queue_order` на заданном тике; покадровая хеш-сверка воспроизводит сценарий.
++6. **Экспорт.** `ShipStateDto.pending_orders` / `order_log` —
++   `skip_serializing_if` пустоты (старый JSON не меняется). Типы
++   `ScheduledOrder`/`OrderRecord` сериализуемы и переиспользуются в DTO.
++7. **Чёрный ящик.** События `kind="order"` («Приказ исполнен: …») попадают в
++   ленту причин рядом с ударами и разломами.
++
++## Последствия
++
++- Приказы детерминированы и воспроизводимы через replay (0 расхождений на
++  1800 тиков в эталонном сценарии).
++- Закрытая дверь останавливает переток; включённый насос откачивает воду
++  (проверено аналитически в harness).
++- Физика прежних сценариев не изменилась: золотой хеш Фазы 2 и хеши 003–006
++  байт-идентичны (гейт-блок приказов пуст).
++- Контрзатопление покрывается `SetOpening` на заранее размещённом клапане
++  (`OpeningKind::Counterflood`); отдельного типа приказа не потребовалось.
++- Пластырь, заделка пробоин и энергетика как отдельные системы — следующие
++  пакеты Фазы 4 (вне объёма 007).
+diff --git a/repo/docs/physics_notes.md b/repo/docs/physics_notes.md
+index 50bfedf..693cdf4 100644
+--- a/repo/docs/physics_notes.md
++++ b/repo/docs/physics_notes.md
+@@ -447,7 +447,28 @@ v_i = v + ω × (r_i − r_ЦТ)     наследование скорости
+ не ломаются (прочность у них не считается); KG = KG родителя, поперечный ЦТ = 0; связи через
+ разрез рвутся.
+ 
+-## 13. Карта тестов (что чем проверяется)
++## 13. Приказы с задержкой: модель времени (ПАКЕТ 007)
++
++Борьба за живучесть исполняется не мгновенно: приказ ставится с задержкой и
++срабатывает в модельном времени. CONTEXT §4.8 задаёт характерные времена
++(дверь ~5 с, помпа ~10 с); в L1 они параметризуются вызывающей стороной.
++
++- **Постановка.** `queue_order(order, delay_s)` проверяет индекс, наличие
++  графа, целостность корпуса и неотрицательность задержки; время исполнения
++  `t_exec = t_now + delay_s`. Приказ кладётся в очередь `pending_orders`.
++- **Исполнение.** `tick_orders()` в начале шага (до гидравлики) исполняет
++  приказы со сроком `≤ t`. Число тиков до исполнения `ceil(delay_s/dt)`:
++  при dt=1/120 задержка 5 с даёт ровно тик 600. Приказ меняет `open`/`on`
++  графа и пишется в журнал `order_log` с сообщением.
++- **Эффект.** Закрытая дверь (`open=false`) обнуляет расход через проём
++  (§7, формула Торричелли даёт Q=0) — переток между отсеками прекращается.
++  Включённый насос (`on=true`) откачивает по §8 с учётом энергетического
++  бюджета (`power_factor`).
++- **Детерминизм.** Очередь сортируется по времени (`total_cmp`); хеш приказов —
++  отдельный блок `state_hash`, пустой для сценариев без приказов. Replay
++  воспроизводит приказы покадрово (0 расхождений).
++
++## 14. Карта тестов (что чем проверяется)
+ 
+ | Эталон | Где |
+ |---|---|
+@@ -466,5 +487,6 @@ v_i = v + ω × (r_i − r_ЦТ)     наследование скорости
+ | связка балки с шагом: разлом в слабой зоне, разрыв→пробоина, детерминизм, наследование скорости сегментов | `simulation/world.rs` |
+ | replay: покадровая хеш-сверка, ловля изменённого входа; чёрный ящик: кадры + цепочка причин | `simulation/replay.rs`, `simulation/blackbox.rs` |
+ | обломки: число = разрезов+1, сохранение массы/воды/импульса, v+ω×r, независимое затопление, детерминизм, replay через разлом, DTO | `simulation/debris.rs` |
++| приказы: задержка `ceil(delay/dt)`, закрытие двери останавливает переток, насос откачивает, валидация, детерминизм, replay, DTO | `simulation/orders.rs` |
+ | Герстнер: детерминизм seed, η-эталон до 1e-12, нормали, H_s=4√m0, hogging/sagging | `wave/mod.rs`, `wave/spectrum.rs`, `wave/tests.rs` |
+-| сводная таблица «численно vs эталон» (64 проверки) | `crates/shipyard-harness` |
++| сводная таблица «численно vs эталон» (73 проверки) | `crates/shipyard-harness` |
+diff --git a/repo/docs/roadmap.md b/repo/docs/roadmap.md
+index 22a8534..c294460 100644
+--- a/repo/docs/roadmap.md
++++ b/repo/docs/roadmap.md
+@@ -14,7 +14,7 @@
+ | 2b. Волновое поле `WaveField` (ПАКЕТ 002) | ✅ ядро готово | спектр PM/JONSWAP-lite → компоненты Герстнера; η/нормали/орбитальные скорости/юниформы; единый источник для физики и шейдера; seed в реплее; CI acceptance ×2 (ПАКЕТ 001b) |
+ | 2c. Удар/пробой `ImpactField` (ПАКЕТ 003) | ✅ ядро готово | энергия→радиус пробоя, детерминированный конус осколков, «время смерти» (очередь пробоев в `ShipWorld::tick_damage`); затопление топит судно; лента попаданий в DTO; ADR-0007; harness 42/42, 133 теста; регрессия хеша Фазы 2 защищена |
+ | 3. Редактор v1 + панель жизнеспособности | ⬜ | |
+-| 4. Затопление в игре, пробоины, консоль | 🔨 ядро пробоя готово (ПАКЕТ 003) | граф + `ImpactField` готовы; нужна интеграция в Damage Control Console и приказы с задержкой |
++| 4. Затопление в игре, пробоины, консоль | 🔨 ядро пробоя + приказы готовы (ПАКЕТЫ 003, 007) | граф + `ImpactField` + приказы с задержкой готовы; нужна интеграция в Damage Control Console, пластырь |
+ | 5. Балка, разлом, обломки, «чёрный ящик», replay | 🔨 ядро разлома/replay/«чёрного ящика»/обломков готово (ПАКЕТЫ 004–005) | балка связана с шагом, разлом при `σ > ultimate` → пробоина → затопление, replay покадрово, `BlackBox`; L1-динамика обломков: фрагменты — самостоятельные тела (своя плавучесть/затопление/осадка), сохранение массы/воды/импульса, replay через разлом; ADR-0008/0009; контакты обломков (L2/Rapier) — v9 |
+ | 6. Вертикальный срез, полировка, демо | ⬜ | |
+ | v1.5 «Лайнер и ветер» | ⬜ | надстройки, парусность, крен на циркуляции, интерьеры-массы, звук, страховка |
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/export.rs b/repo/shipyard-core/crates/shipyard-core/src/export.rs
+index 746d558..142fd99 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/export.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/export.rs
+@@ -206,6 +206,12 @@ pub struct ShipStateDto {
+     /// Обломки после разлома (ПАКЕТ 005). Пусто — корпус цел; не сериализуется.
+     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+     pub debris: Vec<DebrisDto>,
++    /// Очередь отложенных приказов damage-control (ПАКЕТ 007). Не сериализуется, когда пуста.
++    #[serde(default, skip_serializing_if = "Vec::is_empty")]
++    pub pending_orders: Vec<crate::simulation::ScheduledOrder>,
++    /// Журнал исполненных приказов (ПАКЕТ 007). Не сериализуется, когда пуст.
++    #[serde(default, skip_serializing_if = "Vec::is_empty")]
++    pub order_log: Vec<crate::simulation::OrderRecord>,
+ }
+ 
+ pub fn hydro_snapshot(
+@@ -442,6 +448,8 @@ pub fn ship_state(world: &ShipWorld) -> ShipStateDto {
+                     .collect()
+             })
+             .unwrap_or_default(),
++        pending_orders: world.pending_orders.clone(),
++        order_log: world.order_log.clone(),
+     }
+ }
+ 
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/lib.rs b/repo/shipyard-core/crates/shipyard-core/src/lib.rs
+index 1d6f22a..42ee74a 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/lib.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/lib.rs
+@@ -84,8 +84,9 @@ pub mod prelude {
+     };
+     pub use crate::materials::Material;
+     pub use crate::simulation::{
+-        record, replay, BlackBox, DebrisField, FixedClock, ReplayInput, ReplayLog, RigidBody6,
+-        ScheduledInput, ShipWorld, StructuralEvent, StructureState,
++        record, replay, BlackBox, DebrisField, FixedClock, Order, OrderRecord, ReplayInput,
++        ReplayLog, RigidBody6, ScheduledInput, ScheduledOrder, ShipWorld, StructuralEvent,
++        StructureState,
+     };
+     pub use crate::structure::{BeamModel, DamageKind, PointLoad, SectionDamage};
+     pub use crate::wave::{Spectrum, SpectrumModel, WaveComponent, WaveField, WaveUniforms};
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/simulation/blackbox.rs b/repo/shipyard-core/crates/shipyard-core/src/simulation/blackbox.rs
+index 56e7264..65a9c14 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/simulation/blackbox.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/simulation/blackbox.rs
+@@ -32,7 +32,7 @@ pub struct BlackBoxFrame {
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+ pub struct BlackBoxEvent {
+     pub time_s: f64,
+-    /// impact | crack | rupture.
++    /// impact | crack | rupture | breakup | order.
+     pub kind: String,
+     pub message: String,
+ }
+@@ -48,6 +48,8 @@ pub struct BlackBox {
+     seen_struct: usize,
+     #[serde(skip)]
+     seen_breakup: bool,
++    #[serde(skip)]
++    seen_orders: usize,
+ }
+ 
+ impl Default for BlackBox {
+@@ -64,6 +66,7 @@ impl BlackBox {
+             seen_impacts: 0,
+             seen_struct: 0,
+             seen_breakup: false,
++            seen_orders: 0,
+         }
+     }
+ 
+@@ -151,6 +154,14 @@ impl BlackBox {
+             }
+             self.seen_struct = st.log.len();
+         }
++        for r in world.order_log.iter().skip(self.seen_orders) {
++            self.events.push(BlackBoxEvent {
++                time_s: r.time_s,
++                kind: "order".into(),
++                message: format!("Приказ исполнен: {}", r.message),
++            });
++        }
++        self.seen_orders = world.order_log.len();
+     }
+ 
+     /// Человекочитаемая цепочка причин (события в модельном времени + итог).
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/simulation/mod.rs b/repo/shipyard-core/crates/shipyard-core/src/simulation/mod.rs
+index 68425c9..30b8a06 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/simulation/mod.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/simulation/mod.rs
+@@ -6,6 +6,7 @@ mod blackbox;
+ mod body;
+ mod clock;
+ mod debris;
++mod orders;
+ mod replay;
+ mod world;
+ 
+@@ -13,6 +14,7 @@ pub use blackbox::{BlackBox, BlackBoxEvent, BlackBoxFrame};
+ pub use body::{box_inertia, RigidBody6};
+ pub use clock::FixedClock;
+ pub use debris::DebrisField;
++pub use orders::{Order, OrderRecord, ScheduledOrder};
+ pub use replay::{record, replay, ReplayInput, ReplayLog, ReplayVerification, ScheduledInput};
+ pub use world::{
+     Controls, Damping, HullSegment, ShipWorld, StepReport, StructuralEvent, StructureState,
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/simulation/orders.rs b/repo/shipyard-core/crates/shipyard-core/src/simulation/orders.rs
+new file mode 100644
+index 0000000..9024193
+--- /dev/null
++++ b/repo/shipyard-core/crates/shipyard-core/src/simulation/orders.rs
+@@ -0,0 +1,388 @@
++//! Борьба за живучесть: приказы с задержкой (ПАКЕТ 007, CONTEXT §4.8).
++//!
++//! Игрок/ИИ отдаёт приказ (закрыть/открыть дверь/клапан/люк, включить/выключить насос),
++//! который исполняется в модельном времени через задержку («закрыть дверь ~5 с, насос
++//! ~10 с»). Приказы детерминированы и воспроизводятся через replay. Это core-механизм для
++//! Damage Control Console (UI — Godot-сторона). Пластырь и контрзатопление как отдельные
++//! типы — следующий пакет (контрзатопление покрывается `SetOpening` на клапане).
++
++use crate::flooding::FloodingNetwork;
++use serde::{Deserialize, Serialize};
++
++/// Приказ damage-control. Адресуется индексом в графе затопления (индексы стабильны:
++/// отверстия только добавляются, насосы неизменны).
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++pub enum Order {
++    /// Открыть/закрыть отверстие (дверь, клапан, люк, вентиль, контрзатопление).
++    SetOpening { index: usize, open: bool },
++    /// Включить/выключить насос.
++    SetPump { index: usize, on: bool },
++}
++
++impl Order {
++    /// Задержка исполнения по умолчанию (CONTEXT §4.8): дверь/клапан ~5 с, насос ~10 с.
++    pub fn default_delay_s(&self) -> f64 {
++        match self {
++            Order::SetOpening { .. } => 5.0,
++            Order::SetPump { .. } => 10.0,
++        }
++    }
++
++    /// Исполнить приказ на графе. Возвращает человекочитаемое сообщение для ленты
++    /// «чёрного ящика»/журнала, либо `None`, если индекс вне диапазона (защита от паники).
++    pub fn apply(&self, net: &mut FloodingNetwork) -> Option<String> {
++        match self {
++            Order::SetOpening { index, open } => {
++                let o = net.openings.get_mut(*index)?;
++                o.open = *open;
++                Some(format!(
++                    "{}: «{}»",
++                    if *open {
++                        "Открыто"
++                    } else {
++                        "Закрыто"
++                    },
++                    o.name
++                ))
++            }
++            Order::SetPump { index, on } => {
++                let p = net.pumps.get_mut(*index)?;
++                p.on = *on;
++                Some(format!(
++                    "{}: «{}»",
++                    if *on {
++                        "Насос включён"
++                    } else {
++                        "Насос выключен"
++                    },
++                    p.name
++                ))
++            }
++        }
++    }
++
++    /// Компактный код для `state_hash` (вариант + индекс + флаг).
++    pub fn hash_code(&self) -> u64 {
++        match self {
++            Order::SetOpening { index, open } => 0x01 ^ ((*index as u64) << 8) ^ (*open as u64),
++            Order::SetPump { index, on } => 0x02 ^ ((*index as u64) << 8) ^ (*on as u64),
++        }
++    }
++}
++
++/// Приказ, поставленный на исполнение в модельном времени `time_s`.
++#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
++pub struct ScheduledOrder {
++    pub time_s: f64,
++    pub order: Order,
++}
++
++/// Запись об исполненном приказе (журнал + лента причин).
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct OrderRecord {
++    pub time_s: f64,
++    pub order: Order,
++    pub message: String,
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::flooding::{Compartment, ImpactMaterials, Opening, OpeningKind, Port, Pump};
++    use crate::geometry::Hull;
++    use crate::hydrostatics::{IntegrationRule, MassProperties};
++    use crate::simulation::ShipWorld;
++    use crate::RHO_SEAWATER;
++
++    /// Баржа с пробоиной в среднем отсеке, дверью средний→нос и насосом среднего отсека.
++    fn dc_world() -> ShipWorld {
++        let hull = Hull::barge("Баржа", 20.0, 6.0, 3.0, 11);
++        let mp = MassProperties::new(RHO_SEAWATER * 20.0 * 6.0 * 1.0, 1.5);
++        let w = ShipWorld::at_equilibrium(
++            hull,
++            mp,
++            RHO_SEAWATER,
++            1.0 / 120.0,
++            IntegrationRule::Trapezoid,
++        )
++        .unwrap();
++        let mut net = FloodingNetwork::new(1.0);
++        let l = 20.0 / 3.0;
++        net.add_compartment(Compartment::new("Корма", l, 6.0, 0.0, 3.0).at_x(-10.0));
++        net.add_compartment(Compartment::new("Средний", l, 6.0, 0.0, 3.0).at_x(-10.0 + l));
++        net.add_compartment(Compartment::new("Нос", l, 6.0, 0.0, 3.0).at_x(-10.0 + 2.0 * l));
++        // Пробоина море→средний (отверстие 0), дверь средний→нос (отверстие 1, открыта).
++        net.add_opening(Opening::new(
++            "Пробоина",
++            Port::Sea,
++            Port::Compartment(1),
++            0.5,
++            0.0,
++            OpeningKind::Breach,
++        ));
++        net.add_opening(Opening::new(
++            "Дверь в нос",
++            Port::Compartment(1),
++            Port::Compartment(2),
++            1.0,
++            0.0,
++            OpeningKind::Door,
++        ));
++        // Насос средний→море (насос 0, выключен).
++        net.add_pump(Pump::new("Насос среднего", 1, Port::Sea, 0.5, 5000.0));
++        w.with_flooding(net, ImpactMaterials::default())
++    }
++
++    /// Отсек с водой и насосом, без пробоины — насос откачивает начисто.
++    fn pump_world() -> ShipWorld {
++        let hull = Hull::barge("Баржа", 20.0, 6.0, 3.0, 11);
++        let mp = MassProperties::new(RHO_SEAWATER * 20.0 * 6.0 * 1.0, 1.5);
++        let w = ShipWorld::at_equilibrium(
++            hull,
++            mp,
++            RHO_SEAWATER,
++            1.0 / 120.0,
++            IntegrationRule::Trapezoid,
++        )
++        .unwrap();
++        let mut net = FloodingNetwork::new(1.0);
++        net.add_compartment(
++            Compartment::new("Отсек", 20.0, 6.0, 0.0, 3.0)
++                .at_x(-10.0)
++                .with_water(30.0),
++        );
++        net.add_pump(Pump::new("Насос", 0, Port::Sea, 1.0, 5000.0));
++        w.with_flooding(net, ImpactMaterials::default())
++    }
++
++    /// Приказ исполняется ровно через задержку: дверь закрывается на тике ceil(delay/dt).
++    #[test]
++    fn order_executes_after_delay() {
++        let mut w = dc_world();
++        let exec = w
++            .queue_order(
++                Order::SetOpening {
++                    index: 1,
++                    open: false,
++                },
++                5.0,
++            )
++            .unwrap();
++        assert!((exec - 5.0).abs() < 1e-12);
++        // До 5 с дверь открыта.
++        w.run(4.0);
++        assert!(w.flooding.as_ref().unwrap().openings[1].open);
++        assert!(w.order_log.is_empty());
++        // После 5 с закрыта, запись в журнале есть.
++        w.run(2.0);
++        assert!(!w.flooding.as_ref().unwrap().openings[1].open);
++        assert_eq!(w.order_log.len(), 1);
++        assert!((w.order_log[0].time_s - 5.0).abs() < 1.0 / 120.0 + 1e-9);
++    }
++
++    /// Закрытая дверь останавливает переток воды в носовой отсек.
++    #[test]
++    fn closing_door_stops_crossflow() {
++        let mut w = dc_world();
++        w.queue_order(
++            Order::SetOpening {
++                index: 1,
++                open: false,
++            },
++            5.0,
++        )
++        .unwrap();
++        w.run(4.0);
++        let bow_4 = w.flooding.as_ref().unwrap().compartments[2].water;
++        w.run(2.0); // дверь закрылась на 5 с
++        let bow_6 = w.flooding.as_ref().unwrap().compartments[2].water;
++        w.run(3.0); // после закрытия перетока нет
++        let bow_9 = w.flooding.as_ref().unwrap().compartments[2].water;
++        assert!(bow_4 > 0.0, "переток должен идти до закрытия");
++        assert!(bow_6 > bow_4, "до закрытия вода прибывает");
++        assert!(
++            (bow_9 - bow_6).abs() < 1e-6,
++            "после закрытия носовой отсек изолирован"
++        );
++    }
++
++    /// Насос откачивает воду из отсека после включения.
++    #[test]
++    fn pump_drains_compartment() {
++        let mut w = pump_world();
++        w.queue_order(Order::SetPump { index: 0, on: true }, 2.0)
++            .unwrap();
++        w.run(1.0); // насос ещё выключен
++        let water_1 = w.flooding.as_ref().unwrap().compartments[0].water;
++        assert!((water_1 - 30.0).abs() < 1e-9, "без насоса вода не меняется");
++        w.run(5.0); // насос включён на 2 с
++        let water_6 = w.flooding.as_ref().unwrap().compartments[0].water;
++        assert!(water_6 < water_1 - 1.0, "насос должен откачать воду");
++    }
++
++    /// Задержки по умолчанию: дверь 5 с, насос 10 с.
++    #[test]
++    fn default_delays() {
++        assert_eq!(
++            Order::SetOpening {
++                index: 0,
++                open: false
++            }
++            .default_delay_s(),
++            5.0
++        );
++        assert_eq!(
++            Order::SetPump { index: 0, on: true }.default_delay_s(),
++            10.0
++        );
++    }
++
++    /// Невалидный индекс → CoreError (не паника).
++    #[test]
++    fn invalid_index_is_error() {
++        let mut w = dc_world();
++        assert!(w
++            .queue_order(
++                Order::SetOpening {
++                    index: 99,
++                    open: false
++                },
++                5.0
++            )
++            .is_err());
++        assert!(w
++            .queue_order(
++                Order::SetPump {
++                    index: 99,
++                    on: true
++                },
++                10.0
++            )
++            .is_err());
++    }
++
++    /// Нет графа затопления → CoreError.
++    #[test]
++    fn no_flooding_is_error() {
++        let hull = Hull::barge("Баржа", 20.0, 6.0, 3.0, 11);
++        let mp = MassProperties::new(RHO_SEAWATER * 20.0 * 6.0 * 1.0, 1.5);
++        let mut w = ShipWorld::at_equilibrium(
++            hull,
++            mp,
++            RHO_SEAWATER,
++            1.0 / 120.0,
++            IntegrationRule::Trapezoid,
++        )
++        .unwrap();
++        assert!(w
++            .queue_order(Order::SetPump { index: 0, on: true }, 10.0)
++            .is_err());
++    }
++
++    /// Отрицательная задержка → CoreError.
++    #[test]
++    fn negative_delay_is_error() {
++        let mut w = dc_world();
++        assert!(w
++            .queue_order(
++                Order::SetOpening {
++                    index: 1,
++                    open: false
++                },
++                -1.0
++            )
++            .is_err());
++    }
++
++    /// Детерминизм: два прогона с одинаковыми приказами → идентичный хеш покадрово.
++    #[test]
++    fn orders_are_deterministic() {
++        let run = || {
++            let mut w = dc_world();
++            w.queue_order(
++                Order::SetOpening {
++                    index: 1,
++                    open: false,
++                },
++                5.0,
++            )
++            .unwrap();
++            w.queue_order(Order::SetPump { index: 0, on: true }, 10.0)
++                .unwrap();
++            let mut hashes = Vec::new();
++            for _ in 0..1800 {
++                w.step();
++                hashes.push(w.state_hash());
++            }
++            hashes
++        };
++        assert_eq!(run(), run());
++    }
++
++    /// Replay с приказами — 0 покадровых расхождений.
++    #[test]
++    fn replay_with_orders() {
++        use crate::simulation::{record, replay, ReplayInput, ScheduledInput};
++        let inputs = vec![
++            ScheduledInput {
++                tick: 0,
++                input: ReplayInput::Order {
++                    order: Order::SetOpening {
++                        index: 1,
++                        open: false,
++                    },
++                    delay_s: 5.0,
++                },
++            },
++            ScheduledInput {
++                tick: 120,
++                input: ReplayInput::Order {
++                    order: Order::SetPump { index: 0, on: true },
++                    delay_s: 10.0,
++                },
++            },
++        ];
++        let mut w = dc_world();
++        let log = record(&mut w, 1800, &inputs);
++        let v = replay(dc_world, &log);
++        assert!(v.ok, "расхождение на тике {:?}", v.first_mismatch);
++        assert_eq!(v.ticks_compared, 1800);
++
++        // Изменённый приказ ловится: меняем вход, хеши остаются от исходной записи.
++        let mut tampered = log.clone();
++        tampered.inputs[0].input = ReplayInput::Order {
++            order: Order::SetOpening {
++                index: 1,
++                open: true, // вместо false — дверь не закрывается
++            },
++            delay_s: 5.0,
++        };
++        let bad = replay(dc_world, &tampered);
++        assert!(!bad.ok, "изменённый приказ должен быть пойман");
++        assert!(bad.first_mismatch.is_some());
++    }
++
++    /// DTO несёт приказы; без приказов поля не сериализуются.
++    #[test]
++    fn dto_carries_orders() {
++        let mut w = dc_world();
++        w.queue_order(
++            Order::SetOpening {
++                index: 1,
++                open: false,
++            },
++            5.0,
++        )
++        .unwrap();
++        w.run(6.0);
++        let dto = crate::export::ship_state(&w);
++        assert!(!dto.order_log.is_empty());
++        let json = crate::export::to_json(&dto);
++        assert!(json.contains("order_log"));
++        // Без приказов поля не сериализуются.
++        let clean = dc_world();
++        let dto2 = crate::export::ship_state(&clean);
++        assert!(dto2.pending_orders.is_empty() && dto2.order_log.is_empty());
++        assert!(!crate::export::to_json(&dto2).contains("order_log"));
++    }
++}
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/simulation/replay.rs b/repo/shipyard-core/crates/shipyard-core/src/simulation/replay.rs
+index 4f124a3..3b5e433 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/simulation/replay.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/simulation/replay.rs
+@@ -6,7 +6,7 @@
+ //! входы в те же тики и сверяет `state_hash` покадрово. Расхождение = первый тик,
+ //! где физика diverged (недетерминизм или другой вход).
+ 
+-use super::{Controls, ShipWorld};
++use super::{Controls, Order, ShipWorld};
+ use crate::flooding::ImpactEvent;
+ use serde::{Deserialize, Serialize};
+ 
+@@ -17,6 +17,8 @@ pub enum ReplayInput {
+     Impact(ImpactEvent),
+     /// Задать тягу/руль (`world.controls`).
+     Controls(Controls),
++    /// Поставить приказ damage-control (`ShipWorld::queue_order`, ПАКЕТ 007).
++    Order { order: Order, delay_s: f64 },
+ }
+ 
+ /// Вход, привязанный к тику (подаётся ДО шага с этим номером, 0-based).
+@@ -50,6 +52,11 @@ impl ReplayInput {
+                 world.queue_impact(*e);
+             }
+             ReplayInput::Controls(c) => world.controls = *c,
++            ReplayInput::Order { order, delay_s } => {
++                // Результат игнорируется: при идентичном мире приказ ставится так же,
++                // а расхождение поймала бы покадровая хеш-сверка.
++                let _ = world.queue_order(*order, *delay_s);
++            }
+         }
+     }
+ }
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs b/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs
+index df03746..d259068 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs
+@@ -5,8 +5,9 @@
+ //! Фруд–Крылов — уровень 2, панельные методы — уровень 3 (не в MVP).
+ 
+ use super::debris::DebrisField;
++use super::orders::{Order, OrderRecord, ScheduledOrder};
+ use super::{box_inertia, FixedClock, RigidBody6};
+-use crate::error::Result;
++use crate::error::{CoreError, Result};
+ use crate::flooding::{
+     compute_impacts, FloodingNetwork, HullStatus, ImpactEvent, ImpactField, ImpactMaterials,
+     ImpactRecord, Opening, OpeningKind, Port, ScheduledBreach,
+@@ -153,6 +154,10 @@ pub struct ShipWorld {
+     pub debris: Option<DebrisField>,
+     /// Разрешить разделение на обломки при разрыве (ПАКЕТ 005). По умолчанию выкл.
+     pub breakup_enabled: bool,
++    /// Очередь отложенных приказов damage-control (ПАКЕТ 007).
++    pub pending_orders: Vec<ScheduledOrder>,
++    /// Журнал исполненных приказов damage-control (ПАКЕТ 007).
++    pub order_log: Vec<OrderRecord>,
+ }
+ 
+ impl ShipWorld {
+@@ -206,6 +211,8 @@ impl ShipWorld {
+             structure: None,
+             debris: None,
+             breakup_enabled: false,
++            pending_orders: Vec::new(),
++            order_log: Vec::new(),
+         };
+         w.last_hydro = w.hydrostatics_now();
+         w
+@@ -285,6 +292,8 @@ impl ShipWorld {
+             structure: None,
+             debris: None,
+             breakup_enabled: false,
++            pending_orders: Vec::new(),
++            order_log: Vec::new(),
+         };
+         w.last_hydro = w.hydrostatics_now();
+         w
+@@ -477,6 +486,66 @@ impl ShipWorld {
+         Some(outcome)
+     }
+ 
++    /// Поставить приказ damage-control на исполнение через `delay_s` секунд модельного
++    /// времени (ПАКЕТ 007). Возвращает время исполнения. Ошибки: нет графа затопления,
++    /// индекс вне диапазона, задержка < 0, корпус разломлен.
++    pub fn queue_order(&mut self, order: Order, delay_s: f64) -> Result<f64> {
++        if self.debris.is_some() {
++            return Err(CoreError::Invalid(
++                "корпус разломлен: приказы не принимаются",
++            ));
++        }
++        let net = self
++            .flooding
++            .as_ref()
++            .ok_or(CoreError::Invalid("нет графа затопления для приказов"))?;
++        if !(delay_s >= 0.0) {
++            return Err(CoreError::Invalid("задержка приказа должна быть >= 0"));
++        }
++        let valid = match order {
++            Order::SetOpening { index, .. } => index < net.openings.len(),
++            Order::SetPump { index, .. } => index < net.pumps.len(),
++        };
++        if !valid {
++            return Err(CoreError::Invalid("индекс приказа вне диапазона графа"));
++        }
++        let time_s = self.clock.time() + delay_s;
++        self.pending_orders.push(ScheduledOrder { time_s, order });
++        self.pending_orders
++            .sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
++        Ok(time_s)
++    }
++
++    /// Исполнить приказы, чьё время пришло (ПАКЕТ 007). Вызывается из `step()` до
++    /// `tick_damage`, чтобы закрытая дверь/включённый насос влияли на шаг затопления
++    /// того же тика. Порядок детерминирован (очередь отсортирована по времени).
++    fn tick_orders(&mut self) {
++        if self.pending_orders.is_empty() {
++            return;
++        }
++        let t = self.clock.time();
++        let mut due: Vec<ScheduledOrder> = Vec::new();
++        self.pending_orders.retain(|o| {
++            if o.time_s <= t + 1e-12 {
++                due.push(*o);
++                false
++            } else {
++                true
++            }
++        });
++        if let Some(net) = self.flooding.as_mut() {
++            for o in &due {
++                if let Some(message) = o.order.apply(net) {
++                    self.order_log.push(OrderRecord {
++                        time_s: t,
++                        order: o.order,
++                        message,
++                    });
++                }
++            }
++        }
++    }
++
+     /// Сила и момент от веса затопленной воды (ПАКЕТ 003). Вода — добавленный вес
+     /// в отсеках: тянет судно вниз и создаёт момент относительно ЦТ.
+     fn flood_water_force_torque(&self) -> (Vec3, Vec3) {
+@@ -694,6 +763,8 @@ impl ShipWorld {
+         if self.debris.is_some() {
+             return self.step_debris();
+         }
++        // Приказы damage-control (ПАКЕТ 007): исполнение до шага затопления того же тика.
++        self.tick_orders();
+         // Повреждения и затопление (ПАКЕТ 003): очередь пробоев + шаг графа.
+         self.tick_damage(dt);
+         // Прочность корпусной балки (ПАКЕТ 004): эпюры, трещины/разрывы, разлом→пробоина.
+@@ -836,6 +907,32 @@ impl ShipWorld {
+             h ^= field.state_hash();
+             h = h.wrapping_mul(0x100000001b3);
+         }
++        // Приказы учитываем только когда они есть (ПАКЕТ 007): без них хеш не меняется.
++        if !self.pending_orders.is_empty() || !self.order_log.is_empty() {
++            let mut mix = |v: u64| {
++                h ^= v;
++                h = h.wrapping_mul(0x100000001b3);
++            };
++            mix(self.pending_orders.len() as u64);
++            for o in &self.pending_orders {
++                mix(o.time_s.to_bits());
++                mix(o.order.hash_code());
++            }
++            mix(self.order_log.len() as u64);
++            for r in &self.order_log {
++                mix(r.time_s.to_bits());
++                mix(r.order.hash_code());
++            }
++            // Состояние дверей/насосов меняется только приказами.
++            if let Some(net) = &self.flooding {
++                for o in &net.openings {
++                    mix(o.open as u64);
++                }
++                for p in &net.pumps {
++                    mix(p.on as u64);
++                }
++            }
++        }
+         h
+     }
+ }
+diff --git a/repo/shipyard-core/crates/shipyard-harness/src/main.rs b/repo/shipyard-core/crates/shipyard-harness/src/main.rs
+index 632cbfc..a48430f 100644
+--- a/repo/shipyard-core/crates/shipyard-harness/src/main.rs
++++ b/repo/shipyard-core/crates/shipyard-harness/src/main.rs
+@@ -1080,6 +1080,218 @@ fn main() {
+         );
+     }
+ 
++    // ---------- БОРЬБА ЗА ЖИВУЧЕСТЬ: ПРИКАЗЫ С ЗАДЕРЖКОЙ (ПАКЕТ 007) ----------
++    // Приказ исполняется в модельном времени через задержку (дверь ~5 с, насос ~10 с,
++    // CONTEXT §4.8). Детерминирован, воспроизводится через replay, виден в «чёрном ящике».
++    {
++        use shipyard_core::simulation::{
++            record, replay, BlackBox, Order, ReplayInput, ScheduledInput,
++        };
++
++        let dc_world = || -> ShipWorld {
++            let hull = Hull::barge("Баржа", L, B, D, 11);
++            let mp = MassProperties::new(mass(), KG);
++            let w = ShipWorld::at_equilibrium(hull, mp, RHO_SEAWATER, 1.0 / 120.0, RULE).unwrap();
++            let mut net = FloodingNetwork::new(T);
++            let l = L / 3.0;
++            net.add_compartment(Compartment::new("Корма", l, B, 0.0, D).at_x(-L / 2.0));
++            net.add_compartment(Compartment::new("Средний", l, B, 0.0, D).at_x(-L / 2.0 + l));
++            net.add_compartment(Compartment::new("Нос", l, B, 0.0, D).at_x(-L / 2.0 + 2.0 * l));
++            net.add_opening(Opening::new(
++                "Пробоина",
++                Port::Sea,
++                Port::Compartment(1),
++                0.5,
++                0.0,
++                OpeningKind::Breach,
++            ));
++            net.add_opening(Opening::new(
++                "Дверь в нос",
++                Port::Compartment(1),
++                Port::Compartment(2),
++                1.0,
++                0.0,
++                OpeningKind::Door,
++            ));
++            net.add_pump(Pump::new("Насос среднего", 1, Port::Sea, 0.5, 5000.0));
++            w.with_flooding(net, ImpactMaterials::default())
++        };
++
++        // 1. Задержки по умолчанию (CONTEXT §4.8) и исполнение ровно через задержку.
++        let door = Order::SetOpening {
++            index: 1,
++            open: false,
++        };
++        let mut w = dc_world();
++        let exec = w.queue_order(door, door.default_delay_s()).unwrap();
++        add(
++            "приказы",
++            "задержка двери по умолчанию",
++            "с",
++            exec,
++            5.0,
++            1e-12,
++        );
++        add(
++            "приказы",
++            "задержка насоса по умолчанию",
++            "с",
++            Order::SetPump { index: 0, on: true }.default_delay_s(),
++            10.0,
++            1e-12,
++        );
++        w.run(6.0);
++        let closed_after = !w.flooding.as_ref().unwrap().openings[1].open;
++        add(
++            "приказы",
++            "дверь закрыта после задержки",
++            "шт",
++            closed_after as u64 as f64,
++            1.0,
++            0.0,
++        );
++
++        // 2. Закрытая дверь останавливает переток воды в носовой отсек.
++        let mut ws = dc_world();
++        ws.queue_order(
++            Order::SetOpening {
++                index: 1,
++                open: false,
++            },
++            5.0,
++        )
++        .unwrap();
++        ws.run(6.0);
++        let bow_6 = ws.flooding.as_ref().unwrap().compartments[2].water;
++        ws.run(3.0);
++        let bow_9 = ws.flooding.as_ref().unwrap().compartments[2].water;
++        add(
++            "приказы",
++            "переток остановлен после закрытия",
++            "шт",
++            ((bow_9 - bow_6).abs() < 1e-6) as u64 as f64,
++            1.0,
++            0.0,
++        );
++        println!("[приказы] носовой отсек: до={bow_6:.3} после={bow_9:.3} м³");
++
++        // 3. Невалидный индекс отвергается (CoreError, не паника).
++        let mut we = dc_world();
++        add(
++            "приказы",
++            "невалидный индекс отвергнут",
++            "шт",
++            we.queue_order(
++                Order::SetOpening {
++                    index: 99,
++                    open: false,
++                },
++                5.0,
++            )
++            .is_err() as u64 as f64,
++            1.0,
++            0.0,
++        );
++
++        // 4. Детерминизм: два прогона с приказами → идентичный хеш покадрово.
++        let mut a = dc_world();
++        let mut b = dc_world();
++        for q in [&mut a, &mut b] {
++            q.queue_order(
++                Order::SetOpening {
++                    index: 1,
++                    open: false,
++                },
++                5.0,
++            )
++            .unwrap();
++            q.queue_order(Order::SetPump { index: 0, on: true }, 10.0)
++                .unwrap();
++        }
++        let mut mism = 0.0_f64;
++        for _ in 0..1800 {
++            a.step();
++            b.step();
++            if a.state_hash() != b.state_hash() {
++                mism += 1.0;
++            }
++        }
++        add(
++            "приказы",
++            "детерминизм: расхождений хеша",
++            "шт",
++            mism,
++            0.0,
++            0.0,
++        );
++
++        // 5. Replay с приказами — покадровая хеш-сверка.
++        let inputs = vec![
++            ScheduledInput {
++                tick: 0,
++                input: ReplayInput::Order {
++                    order: Order::SetOpening {
++                        index: 1,
++                        open: false,
++                    },
++                    delay_s: 5.0,
++                },
++            },
++            ScheduledInput {
++                tick: 120,
++                input: ReplayInput::Order {
++                    order: Order::SetPump { index: 0, on: true },
++                    delay_s: 10.0,
++                },
++            },
++        ];
++        let mut wr = dc_world();
++        let log = record(&mut wr, 1800, &inputs);
++        let v = replay(dc_world, &log);
++        add(
++            "приказы",
++            "replay: покадровых расхождений",
++            "шт",
++            if v.ok { 0.0 } else { 1.0 },
++            0.0,
++            0.0,
++        );
++        add(
++            "приказы",
++            "replay: тиков сверено",
++            "шт",
++            v.ticks_compared as f64,
++            1800.0,
++            0.0,
++        );
++
++        // 6. Чёрный ящик: событие исполнения приказа в ленте причин.
++        let mut wb = dc_world();
++        wb.queue_order(
++            Order::SetOpening {
++                index: 1,
++                open: false,
++            },
++            5.0,
++        )
++        .unwrap();
++        let mut bb = BlackBox::new();
++        for _ in 0..1200 {
++            wb.step();
++            bb.record(&wb);
++        }
++        let order_events = bb.events.iter().filter(|e| e.kind == "order").count();
++        add(
++            "приказы",
++            "чёрный ящик: событие приказа",
++            "шт",
++            (order_events >= 1) as u64 as f64,
++            1.0,
++            0.0,
++        );
++        println!("[приказы чёрный ящик] событий приказов={order_events}");
++    }
++
+     // ---------- ОТЧЁТ ----------
+     println!("DIFFERENTIAL HARNESS «Шпангоут»: ядро против аналитических эталонов");
+     println!(
+diff --git a/repo/tasks/BOARD.md b/repo/tasks/BOARD.md
+index 0a16650..17e71db 100644
+--- a/repo/tasks/BOARD.md
++++ b/repo/tasks/BOARD.md
+@@ -16,6 +16,7 @@
+ | **ПАКЕТ 004** (`PACKET-004`) | Связка балки с симуляцией, разлом, replay, «чёрный ящик» | ✅ ядро готово | `ShipWorld::tick_structure`/`with_structure`/`breakup_segments`, `simulation/replay.rs`, `simulation/blackbox.rs`; разлом→пробоина→затопление; ADR-0008; harness 53/53, 143 юнит-теста. Двухтельная динамика обломков — v9. Регрессия хеша Фазы 2 защищена |
+ | **ПАКЕТ 005** (`PACKET-005`) | Обломки: L1-динамика фрагментов после разлома | ✅ ядро готово | `simulation/debris.rs` (`DebrisField`), `with_breakup()` (opt-in), `HullStatus::Broken`, разделение графа затопления, `DebrisDto`, событие разлома в «чёрном ящике»; ADR-0009; harness 64/64, 153 юнит-теста. Контакты обломков (L2/Rapier) — v9. Регрессии Фазы 2/003/004 защищены |
+ | **ПАКЕТ 006** (`PACKET-006`) | Нормализация: fmt + clippy + docs-порча | ✅ готов | `cargo fmt --all` по всему workspace; clippy `--workspace --all-targets -D warnings` чист (range-loop ×3, print_literal ×1, документированный allow neg_cmp); усечены дубль-хвосты README/AGENTS (невалидный UTF-8 устранён). Полный `check.sh` зелёный; поведение физики не изменилось (153 теста, 64/64, золотые хеши те же) |
++| **ПАКЕТ 007** (`PACKET-007`) | Борьба за живучесть: приказы с задержкой (L1) | ✅ ядро готово | `simulation/orders.rs` (`Order`, `queue_order`, `tick_orders`), `ReplayInput::Order`, события `kind="order"` в «чёрном ящике», DTO; ADR-0010; harness 73/73, 163 юнит-теста. Задержки дверь 5 с / насос 10 с (CONTEXT §4.8). Регрессии Фазы 2/003–006 защищены (гейт-блок хеша пуст без приказов) |
+ 
+ ## Ключевые значения приёмки Фазы 2 (эталон для регрессии)
+ 
+@@ -86,6 +87,20 @@
+   событие «Корпус разделился на N обломков».
+ - Числа: **153 юнит-теста**, harness **64/64**. ADR-0009, `docs/physics_notes.md` §12.
+ 
++## Приказы с задержкой (ПАКЕТ 007) — что проверено
++
++- Приказ (`Order::SetOpening`/`SetPump`) ставится через `queue_order(order, delay_s)` и
++  исполняется в модельном времени через `ceil(delay/dt)` тиков (дверь 5 с → тик 600 при dt=1/120).
++- Валидация: невалидный индекс / нет графа / delay<0 / после разлома → `CoreError::Invalid` (не паника).
++- Закрытая дверь останавливает переток между отсеками; включённый насос откачивает воду
++  (с учётом энергетического бюджета `power_factor`).
++- Детерминизм: два прогона с приказами → идентичный `state_hash` покадрово (1800 тиков);
++  replay с приказами — 0 расхождений, изменённый приказ ловится.
++- Хеш приказов — отдельный блок `state_hash`, пустой без приказов: золотые хеши Фазы 2
++  (`b17deaa8baf4ec81`) и 003–006 байт-идентичны.
++- DTO несёт `pending_orders`/`order_log` (skip когда пусто); «чёрный ящик»: события `kind="order"`.
++- Числа: **163 юнит-теста**, harness **73/73**. ADR-0010, `docs/physics_notes.md` §13.
++
+ ## Технические долги (вне рамок текущих пакетов)
+ 
+ - ✅ **Закрыт ПАКЕТОМ 006**: предсуществующий fmt/clippy-долг всего крейта нормализован
+diff --git a/repo/tasks/PACKAGE-007-damage-control-orders.md b/repo/tasks/PACKAGE-007-damage-control-orders.md
+new file mode 100644
+index 0000000..f70f6db
+--- /dev/null
++++ b/repo/tasks/PACKAGE-007-damage-control-orders.md
+@@ -0,0 +1,60 @@
++# ПАКЕТ 007 — Борьба за живучесть: приказы с задержкой (L1)
++
++**Фаза 4 (ядро).** Roadmap Фаза 4: «граф + ImpactField готовы; нужна интеграция в Damage
++Control Console и **приказы с задержкой**». CONTEXT §4.8: «приказы со временем выполнения
++(закрыть дверь ~5 с, насос ~10 с, пластырь ~60 с, контрзатопление ~90 с)». Этот пакет —
++core-механизм отложенных приказов (детерминированный, replayable), задел для Godot-консоли.
++Сама консоль (UI) — Godot-сторона, вне пакета.
++
++## Цель
++
++Игрок/ИИ отдаёт приказ (закрыть/открыть дверь/клапан/люк, включить/выключить насос),
++который исполняется в модельном времени через задержку. Приказы детерминированы,
++воспроизводятся через replay, видимы в DTO и «чёрном ящике». Это превращает затопление
++из пассивного наблюдения в управляемую борьбу за живучесть.
++
++## Объём
++
++- `simulation/orders.rs`:
++  - `Order` — `SetOpening { index, open }` (двери/клапаны/люки/контрзатопление),
++    `SetPump { index, on }`. Пластырь (уменьшение площади пробоины) — следующий пакет.
++  - `Order::default_delay_s()` — дверь/клапан 5 с, насос 10 с (CONTEXT §4.8).
++  - `ScheduledOrder { time_s, order }`, `OrderRecord { time_s, order, message }`.
++- `ShipWorld`:
++  - `pending_orders: Vec<ScheduledOrder>`, `order_log: Vec<OrderRecord>`.
++  - `queue_order(order, delay_s) -> Result<f64>` — валидация (граф есть, индекс в диапазоне,
++    задержка ≥ 0, корпус не разломлен), постановка на `clock.time() + delay_s`, сортировка
++    по времени (детерминированный порядок, как у очереди пробоев).
++  - `tick_orders()` — исполнение приказов, чьё время пришло, ДО `tick_damage` (закрытая
++    дверь влияет на шаг затопления того же тика). Вызывается из `step()`.
++  - После разлома приказы не принимаются (`queue_order` → Err), исполнение заморожено
++    (step шагает только обломки).
++- `state_hash`: отдельный блок приказов (pending_orders + order_log + `opening.open`/`pump.on`
++  графа) — только когда есть приказы; flooding-блок не изменён (регрессия Фазы 2 сохранена).
++- `replay`: `ReplayInput::Order { order, delay_s }` → `queue_order`.
++- `export`: `ShipStateDto.pending_orders`/`order_log` (типы `ScheduledOrder`/`OrderRecord`
++  переиспользуются как DTO; skip, когда пусты).
++- `blackbox`: `seen_orders` + события исполнения приказов в ленте причин.
++- `mod.rs`/`lib.rs`: реэкспорт `Order`, `ScheduledOrder`, `OrderRecord`.
++
++## Приёмка
++
++- [x] Приказ исполняется ровно через задержку: дверь закрывается на тике `ceil(delay/dt)`.
++- [x] Закрытая дверь останавливает поток через неё; насос откачивает воду.
++- [x] Задержки по умолчанию: дверь 5 с, насос 10 с.
++- [x] Невалидный индекс / нет графа / задержка < 0 / после разлома → `CoreError` (не паника).
++- [x] Детерминизм: два прогона с одинаковыми приказами → идентичный `state_hash` покадрово.
++- [x] Replay с приказами — 0 покадровых расхождений; изменённый приказ ловится.
++- [x] DTO несёт pending_orders/order_log; без приказов поля не сериализуются.
++- [x] «Чёрный ящик»: события исполнения приказов в ленте, цепочка причин читаема.
++- [x] Регрессии: Фаза 2 (`b17deaa8baf4ec81`), 003/004/005/006 не изменились.
++- [x] `cargo test -j1` + `--features parallel` зелёные; harness зелёный; полный `check.sh` зелёный.
++
++## Ограничения
++
++- Без UI (консоль — Godot-сторона). Без пластыря и контрзатопления как отдельных типов
++  (контрзатопление покрывается `SetOpening` на заранее размещённом клапане; пластырь — следующий пакет).
++- Приказы адресуются индексами в графе (стабильны: openings только добавляются, pumps неизменны).
++- Один уровень: приказы по обломкам после разлома не поддерживаются (будущее).
++- Существующие публичные конструкторы не менять (только добавлять). Работать в `repo/`.
++- Гейт — полный `check.sh` (ПАКЕТ 006 закрыл fmt/clippy-долг, теперь он зелёный целиком).
+-- 
+2.39.5
+

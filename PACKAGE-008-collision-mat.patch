@@ -1,0 +1,998 @@
+From e79ad35d5e30d52cf8caff82c3bde2df4276ffa2 Mon Sep 17 00:00:00 2001
+From: Shpangout Agent <agent@shpangout.dev>
+Date: Sat, 5 Dec 2026 17:09:21 +0000
+Subject: [PATCH] =?UTF-8?q?feat:=20=D0=9F=D0=90=D0=9A=D0=95=D0=A2=20008=20?=
+ =?UTF-8?q?=E2=80=94=20=D0=BF=D0=BB=D0=B0=D1=81=D1=82=D1=8B=D1=80=D1=8C:?=
+ =?UTF-8?q?=20=D0=B7=D0=B0=D0=B4=D0=B5=D0=BB=D0=BA=D0=B0=20=D0=BF=D1=80?=
+ =?UTF-8?q?=D0=BE=D0=B1=D0=BE=D0=B8=D0=BD=20=D1=81=20=D0=B7=D0=B0=D0=B4?=
+ =?UTF-8?q?=D0=B5=D1=80=D0=B6=D0=BA=D0=BE=D0=B9=20(L1)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Order::PatchBreach { index, factor } + Opening.patch_factor/effective_area():
+пластырь уменьшает эффективную площадь пробоины до доли factor, приток по
+Торричелли Q=Cd·A_eff·√(2gΔh) снижается пропорционально (Q_patched/Q_open=factor).
+Задержка по умолчанию 60 с (CONTEXT §4.8), исполнение ceil(delay/dt).
+factor=0 полностью прекращает приток, factor=1 снимает пластырь.
+
+Валидация: kind==Breach, factor∈[0,1] (NaN отвергается) -> CoreError, не паника.
+Идемпотентность: apply — присваивание, не накопление. Детерминизм: patch_factor
+мешается в гейт-блок state_hash только когда !=1.0 -> золотые хеши Фазы 2
+(b17deaa8baf4ec81) и 003-007 байт-идентичны. Replay 0 расхождений, изменённый
+фактор ловится. DTO breach_inflow_m3s отражает сниженный приток.
+
+175 юнит-тестов (+12), harness 83/83 (+10), полный check.sh зелёный
+(fmt/clippy/build/single/parallel/harness/CLI), gdext check OK.
+ADR-0011, physics_notes §14 (карта->§15), BOARD/AGENTS/README/roadmap, спека [x].
+ADR-0010: уточнение Counterflood->Valve (фактический kind графа).
+---
+ repo/AGENTS.md                                |   6 +-
+ repo/README.md                                |   6 +-
+ .../ADR-0010-damage-control-orders.md         |   2 +-
+ .../decisions/ADR-0011-collision-mat-patch.md |  52 ++++
+ repo/docs/physics_notes.md                    |  29 +-
+ repo/docs/roadmap.md                          |   2 +-
+ .../crates/shipyard-core/src/flooding/mod.rs  |  21 ++
+ .../shipyard-core/src/flooding/solver.rs      |   2 +-
+ .../shipyard-core/src/simulation/orders.rs    | 271 +++++++++++++++++-
+ .../shipyard-core/src/simulation/world.rs     |  38 ++-
+ .../crates/shipyard-harness/src/main.rs       | 221 ++++++++++++++
+ repo/tasks/BOARD.md                           |  18 ++
+ repo/tasks/PACKAGE-008-collision-mat-patch.md |  60 ++++
+ 13 files changed, 709 insertions(+), 19 deletions(-)
+ create mode 100644 repo/docs/decisions/ADR-0011-collision-mat-patch.md
+ create mode 100644 repo/tasks/PACKAGE-008-collision-mat-patch.md
+
+diff --git a/repo/AGENTS.md b/repo/AGENTS.md
+index c424959..7e7cc63 100644
+--- a/repo/AGENTS.md
++++ b/repo/AGENTS.md
+@@ -5,7 +5,7 @@
+ 
+ ## Текущий статус (одной строкой)
+ 
+-**Фаза 0 закрыта**: Rust-ядро `shipyard-core` стоит (geometry / hydrostatics / structure / flooding / simulation / wave), **163 юнит-теста** зелёные, differential harness **73/73** сходится с аналитикой. **Фаза 2 закрыта** (`v0.2-phase2`, коммит `f06b649`): gdext-мост `shipyard-gdext` + проект `shipyard-godot`, приёмка PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, tick 7200, хеш `b17deaa8baf4ec81`, меш 264 вершины). **ПАКЕТ 002 — `WaveField` готов** (ядро): спектр PM/JONSWAP-lite → компоненты Герстнера, единый источник η для физики и шейдера, seed в реплее. **ПАКЕТ 003 — `ImpactField` готов** (ядро): энергия→радиус пробоя, детерминированный конус осколков, «время смерти» через очередь пробоев в `ShipWorld::tick_damage`; затопление топит судно (добавленный вес), лента попаданий в DTO; ADR-0007; регрессия хеша Фазы 2 защищена тестом. **ПАКЕТ 004 — связка балки с симуляцией, разлом, replay, «чёрный ящик» готов** (ядро): разлом при `σ > ultimate` → пробоина → затопление, replay покадрово, `BlackBox`; ADR-0008. **ПАКЕТ 005 — обломки (L1-динамика фрагментов) готов** (ядро): после разлома фрагменты живут как самостоятельные тела (своя плавучесть, затопление, осадка), сохранение массы/воды/импульса, replay через разлом; ADR-0009; контакты обломков (L2/Rapier) — v9. **ПАКЕТ 007 — приказы с задержкой готов** (ядро): `Order`/`queue_order`/`tick_orders`, двери/насосы исполняются через задержку (5/10 с), детерминизм и replay, события в «чёрном ящике»; ADR-0010. **ПАКЕТ 001b — CI**: acceptance ×2 на ubuntu-latest. Доска пакетов — `tasks/BOARD.md`.
++**Фаза 0 закрыта**: Rust-ядро `shipyard-core` стоит (geometry / hydrostatics / structure / flooding / simulation / wave), **175 юнит-тестов** зелёные, differential harness **83/83** сходится с аналитикой. **Фаза 2 закрыта** (`v0.2-phase2`, коммит `f06b649`): gdext-мост `shipyard-gdext` + проект `shipyard-godot`, приёмка PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, tick 7200, хеш `b17deaa8baf4ec81`, меш 264 вершины). **ПАКЕТ 002 — `WaveField` готов** (ядро): спектр PM/JONSWAP-lite → компоненты Герстнера, единый источник η для физики и шейдера, seed в реплее. **ПАКЕТ 003 — `ImpactField` готов** (ядро): энергия→радиус пробоя, детерминированный конус осколков, «время смерти» через очередь пробоев в `ShipWorld::tick_damage`; затопление топит судно (добавленный вес), лента попаданий в DTO; ADR-0007; регрессия хеша Фазы 2 защищена тестом. **ПАКЕТ 004 — связка балки с симуляцией, разлом, replay, «чёрный ящик» готов** (ядро): разлом при `σ > ultimate` → пробоина → затопление, replay покадрово, `BlackBox`; ADR-0008. **ПАКЕТ 005 — обломки (L1-динамика фрагментов) готов** (ядро): после разлома фрагменты живут как самостоятельные тела (своя плавучесть, затопление, осадка), сохранение массы/воды/импульса, replay через разлом; ADR-0009; контакты обломков (L2/Rapier) — v9. **ПАКЕТ 007 — приказы с задержкой готов** (ядро): `Order`/`queue_order`/`tick_orders`, двери/насосы исполняются через задержку (5/10 с), детерминизм и replay, события в «чёрном ящике»; ADR-0010. **ПАКЕТ 008 — пластырь готов** (ядро): `Order::PatchBreach`, `Opening.patch_factor`/`effective_area()`, приток × фактор (Торричелли), задержка 60 с, валидация kind/factor; ADR-0011. **ПАКЕТ 001b — CI**: acceptance ×2 на ubuntu-latest. Доска пакетов — `tasks/BOARD.md`.
+ 
+ ## Структура репозитория
+ 
+@@ -51,11 +51,11 @@ shipyard-godot/               проект Godot 4 (геймплей, редак
+ # 0. Тулчейн (песочница сбрасывает /tmp — выполнять каждый раз после перезапуска)
+ bash tools/bootstrap_rust.sh && eval "$(bash tools/bootstrap_rust.sh --env)"
+ 
+-# 1. Тесты ядра (163 теста, ~1 с)
++# 1. Тесты ядра (175 тестов, ~1 с)
+ cargo test -p shipyard-core                       # из shipyard-core/
+ cargo test -p shipyard-core --features parallel   # проверка детерминизма rayon
+ 
+-# 2. Differential harness (73 проверки против аналитики; код возврата 1 при провале)
++# 2. Differential harness (83 проверки против аналитики; код возврата 1 при провале)
+ cargo run -p shipyard-harness
+ 
+ # 3. Консольный прототип
+diff --git a/repo/README.md b/repo/README.md
+index cf608aa..59c8724 100644
+--- a/repo/README.md
++++ b/repo/README.md
+@@ -12,7 +12,7 @@
+ ## Статус
+ 
+ **Фаза 0 закрыта.** Движконезависимое ядро на Rust стоит и верифицировано:
+-163 юнит-теста, differential harness 73/73 против аналитических эталонов.
++175 юнит-тестов, differential harness 83/83 против аналитических эталонов.
+ **Фаза 2 закрыта** (`v0.2-phase2`): gdext-мост в Godot 4 и серая баржа на воде, приёмка
+ PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, детерминированный хеш). **ПАКЕТ 002**:
+ волновое поле `WaveField` (спектр PM/JONSWAP-lite → Герстнер) — единый источник η для
+@@ -21,7 +21,7 @@ PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, детерминир
+ лента попаданий в HUD; ADR-0007, регрессия хеша Фазы 2 защищена тестом. **ПАКЕТ 004**: балка связана с шагом симуляции — разлом при `σ > ultimate` → пробоина →
+ затопление, replay покадрово и «чёрный ящик»; ADR-0008. **ПАКЕТ 005**: обломки — после разлома
+ фрагменты живут как самостоятельные тела (своя плавучесть, затопление, осадка), сохранение
+-массы/воды/импульса, replay через разлом; ADR-0009; контакты обломков (L2/Rapier) — v9. **ПАКЕТ 007**: приказы с задержкой — борьба за живучесть (двери/насосы исполняются через 5/10 с), детерминированы и воспроизводимы через replay; ADR-0010. **ПАКЕТ 001b**:
++массы/воды/импульса, replay через разлом; ADR-0009; контакты обломков (L2/Rapier) — v9. **ПАКЕТ 007**: приказы с задержкой — борьба за живучесть (двери/насосы исполняются через 5/10 с), детерминированы и воспроизводимы через replay; ADR-0010. **ПАКЕТ 008**: пластырь — заделка пробоин с задержкой ~60 с, приток снижается пропорционально фактору (Торричелли); ADR-0011. **ПАКЕТ 001b**:
+ CI гоняет acceptance дважды и сверяет детерминизм.
+ Доска пакетов — `tasks/BOARD.md`. Сборка `.so` — на машине >1 ГБ RAM: `bash tools/build_gdext.sh`.
+ 
+@@ -55,7 +55,7 @@ bash tools/check.sh --quick                                                    #
+ bash tools/bootstrap_rust.sh && eval "$(bash tools/bootstrap_rust.sh --env)"
+ cd shipyard-core
+ 
+-cargo test -j1                                   # 163 теста
++cargo test -j1                                   # 175 тестов
+ cargo run -j1 -p shipyard-harness                # таблица «численно vs эталон»
+ cargo run -j1 -p shipyard-cli -- barge           # гидростатика, GM, крен от груза, кривая GZ
+ cargo run -j1 -p shipyard-cli -- beam            # эпюры V/M, σ, hogging на волне
+diff --git a/repo/docs/decisions/ADR-0010-damage-control-orders.md b/repo/docs/decisions/ADR-0010-damage-control-orders.md
+index d7f40f7..335bc34 100644
+--- a/repo/docs/decisions/ADR-0010-damage-control-orders.md
++++ b/repo/docs/decisions/ADR-0010-damage-control-orders.md
+@@ -53,6 +53,6 @@ Roadmap Фаза 4 требует «борьбу за живучесть: две
+ - Физика прежних сценариев не изменилась: золотой хеш Фазы 2 и хеши 003–006
+   байт-идентичны (гейт-блок приказов пуст).
+ - Контрзатопление покрывается `SetOpening` на заранее размещённом клапане
+-  (`OpeningKind::Counterflood`); отдельного типа приказа не потребовалось.
++  (`OpeningKind::Valve`); отдельного типа приказа не потребовалось.
+ - Пластырь, заделка пробоин и энергетика как отдельные системы — следующие
+   пакеты Фазы 4 (вне объёма 007).
+diff --git a/repo/docs/decisions/ADR-0011-collision-mat-patch.md b/repo/docs/decisions/ADR-0011-collision-mat-patch.md
+new file mode 100644
+index 0000000..cffe6ef
+--- /dev/null
++++ b/repo/docs/decisions/ADR-0011-collision-mat-patch.md
+@@ -0,0 +1,52 @@
++# ADR-0011: Пластырь — заделка пробоин с задержкой (L1)
++
++## Статус
++
++Принято. Пакет 008 (ветка `main`, базовый коммит `32a62cb` = ПАКЕТ 007).
++
++## Контекст
++
++CONTEXT §4.8 задаёт времена приказов борьбы за живучесть: дверь ~5 с, насос ~10 с,
++**пластырь ~60 с**, контрзатопление ~90 с. ПАКЕТ 007 дал механизм отложенных приказов
++(`Order::SetOpening`/`SetPump`), но заделка пробоин оставалась вне модели: приток через
++пробоину можно было только наблюдать, но не уменьшить. Пластырь (collision mat) —
++штормовой тент/пластырь, который экипаж заводит снаружи корпуса и закрывает дыру,
++уменьшая приток воды. Это не идеальная заделка: часть площади остаётся открытой.
++
++## Решение
++
++1. **`Opening.patch_factor: f64`** — множитель эффективной площади, по умолчанию **1.0**
++   (без пластыря). `#[serde(default = "default_patch_factor")]` сохраняет совместимость
++   со старым JSON. Конструктор `Opening::new` не меняет сигнатуру; добавлен билдер
++   `with_patch_factor`. `Opening::effective_area() = area * patch_factor`.
++2. **Физика.** `opening_flow` использует `effective_area()` в формуле Торричелли
++   `Q = Cd·A_eff·√(2gΔh)`. При том же напоре приток снижается ровно пропорционально
++   фактору: `Q_patched / Q_open = factor`. `breach_inflow` и DTO `breach_inflow_m3s`
++   наследуют это автоматически. `factor = 0` полностью прекращает приток; `factor = 1`
++   снимает пластырь.
++3. **`Order::PatchBreach { index, factor }`** — третий тип приказа. `factor` ∈ [0, 1]
++   (доля остающейся площади). `default_delay_s() = 60 с`. `apply()` ставит `patch_factor`
++   (идемпотентно: это присваивание, не накопление), сообщение «Пластырь: «имя»
++   (площадь ×0.30)» / «Пластырь снят». `Order` теряет `Eq` (f64), сохраняет
++   `Copy`/`PartialEq`/serde.
++4. **Валидация** в `queue_order`: индекс в диапазоне, `kind == Breach` (пластырь только
++   на пробоину, не на дверь/клапан), `factor` ∈ [0, 1] через `(0.0..=1.0).contains`
++   (NaN отвергается). Нарушение → `CoreError::Invalid`, не паника.
++5. **Детерминизм без регрессий.** `patch_factor` мешается в гейт-блок `state_hash`
++   **только когда ≠ 1.0** (вместе с индексом). Сценарии без пластырей (Фаза 2, 003–007)
++   имеют `patch_factor = 1.0` у всех отверстий ⇒ блок не добавляет ничего ⇒ хеши
++   байт-идентичны. Сценарии с пластырем детерминированы и воспроизводимы через replay.
++6. **Интеграция бесплатно.** `ReplayInput::Order`, `OrderRecord.message` (чёрный ящик,
++   `kind="order"`), DTO — работают через существующий механизм приказов 007. Новых
++   типов DTO не потребовалось.
++
++## Последствия
++
++- Приток через пробоину управляем: пластырь снижает его до доли `factor` (проверено
++  аналитически: 1.550 → 0.465 м³/с при factor=0.3).
++- Заделка исполняется через задержку `ceil(delay/dt)` (60 с по умолчанию), детерминирована,
++  воспроизводится через replay (0 расхождений, изменённый фактор ловится).
++- Физика прежних сценариев не изменилась: золотой хеш Фазы 2 и хеши 003–007 байт-идентичны.
++- Пластырь — присваивание, не накопление: повторная постановка того же фактора идемпотентна.
++- Переборки (`BulkheadRupture`) не пластырятся в L1; пластырь на обломки после разлома
++  не поддерживается (приказы заморожены). Заделка переборок и энергетика — будущее.
+diff --git a/repo/docs/physics_notes.md b/repo/docs/physics_notes.md
+index 693cdf4..e68dc8b 100644
+--- a/repo/docs/physics_notes.md
++++ b/repo/docs/physics_notes.md
+@@ -468,7 +468,31 @@ v_i = v + ω × (r_i − r_ЦТ)     наследование скорости
+   отдельный блок `state_hash`, пустой для сценариев без приказов. Replay
+   воспроизводит приказы покадрово (0 расхождений).
+ 
+-## 14. Карта тестов (что чем проверяется)
++## 14. Пластырь: заделка пробоин (ПАКЕТ 008)
++
++Пластырь (collision mat) уменьшает эффективную площадь пробоины до доли `factor`
++от исходной. Множитель `Opening.patch_factor` (по умолчанию 1.0) входит в формулу
++Торричелли §7 через `effective_area() = area * patch_factor`:
++
++```
++Q = Cd · (A · patch_factor) · √(2g·Δh)   ⇒   Q_patched / Q_open = factor
++```
++
++- **Постановка.** `Order::PatchBreach { index, factor }`, задержка по умолчанию 60 с
++  (CONTEXT §4.8). Валидация: `kind == Breach`, `factor ∈ [0, 1]` (NaN отвергается).
++- **Исполнение.** Через `ceil(delay/dt)` тиков, как все приказы §13. `apply()` —
++  присваивание `patch_factor` (идемпотентно, не накопление). `factor = 0` полностью
++  прекращает приток; `factor = 1` снимает пластырь.
++- **Детерминизм.** `patch_factor` мешается в гейт-блок `state_hash` только когда ≠ 1.0
++  ⇒ сценарии без пластырей (Фаза 2, 003–007) байт-идентичны. Replay воспроизводит
++  пластырь покадрово (0 расхождений, изменённый фактор ловится).
++- **DTO.** `breach_inflow_m3s` автоматически отражает сниженный приток.
++
++Проверки: `simulation/orders.rs` (12 тестов пластыря: пропорциональность притока,
++задержка 60 с, полная заделка, снятие, валидация фактора/индекса/kind, идемпотентность,
++детерминизм, replay, DTO) + harness «пластырь» (10 проверок).
++
++## 15. Карта тестов (что чем проверяется)
+ 
+ | Эталон | Где |
+ |---|---|
+@@ -488,5 +512,6 @@ v_i = v + ω × (r_i − r_ЦТ)     наследование скорости
+ | replay: покадровая хеш-сверка, ловля изменённого входа; чёрный ящик: кадры + цепочка причин | `simulation/replay.rs`, `simulation/blackbox.rs` |
+ | обломки: число = разрезов+1, сохранение массы/воды/импульса, v+ω×r, независимое затопление, детерминизм, replay через разлом, DTO | `simulation/debris.rs` |
+ | приказы: задержка `ceil(delay/dt)`, закрытие двери останавливает переток, насос откачивает, валидация, детерминизм, replay, DTO | `simulation/orders.rs` |
++| пластырь: приток × фактор (Торричелли), задержка 60 с, полная заделка/снятие, валидация, идемпотентность, детерминизм, replay, DTO | `simulation/orders.rs`, `flooding/solver.rs` |
+ | Герстнер: детерминизм seed, η-эталон до 1e-12, нормали, H_s=4√m0, hogging/sagging | `wave/mod.rs`, `wave/spectrum.rs`, `wave/tests.rs` |
+-| сводная таблица «численно vs эталон» (73 проверки) | `crates/shipyard-harness` |
++| сводная таблица «численно vs эталон» (83 проверки) | `crates/shipyard-harness` |
+diff --git a/repo/docs/roadmap.md b/repo/docs/roadmap.md
+index c294460..b3ddddb 100644
+--- a/repo/docs/roadmap.md
++++ b/repo/docs/roadmap.md
+@@ -14,7 +14,7 @@
+ | 2b. Волновое поле `WaveField` (ПАКЕТ 002) | ✅ ядро готово | спектр PM/JONSWAP-lite → компоненты Герстнера; η/нормали/орбитальные скорости/юниформы; единый источник для физики и шейдера; seed в реплее; CI acceptance ×2 (ПАКЕТ 001b) |
+ | 2c. Удар/пробой `ImpactField` (ПАКЕТ 003) | ✅ ядро готово | энергия→радиус пробоя, детерминированный конус осколков, «время смерти» (очередь пробоев в `ShipWorld::tick_damage`); затопление топит судно; лента попаданий в DTO; ADR-0007; harness 42/42, 133 теста; регрессия хеша Фазы 2 защищена |
+ | 3. Редактор v1 + панель жизнеспособности | ⬜ | |
+-| 4. Затопление в игре, пробоины, консоль | 🔨 ядро пробоя + приказы готовы (ПАКЕТЫ 003, 007) | граф + `ImpactField` + приказы с задержкой готовы; нужна интеграция в Damage Control Console, пластырь |
++| 4. Затопление в игре, пробоины, консоль | 🔨 ядро пробоя + приказы + пластырь готовы (ПАКЕТЫ 003, 007, 008) | граф + `ImpactField` + приказы с задержкой + пластырь готовы; нужна интеграция в Damage Control Console |
+ | 5. Балка, разлом, обломки, «чёрный ящик», replay | 🔨 ядро разлома/replay/«чёрного ящика»/обломков готово (ПАКЕТЫ 004–005) | балка связана с шагом, разлом при `σ > ultimate` → пробоина → затопление, replay покадрово, `BlackBox`; L1-динамика обломков: фрагменты — самостоятельные тела (своя плавучесть/затопление/осадка), сохранение массы/воды/импульса, replay через разлом; ADR-0008/0009; контакты обломков (L2/Rapier) — v9 |
+ | 6. Вертикальный срез, полировка, демо | ⬜ | |
+ | v1.5 «Лайнер и ветер» | ⬜ | надстройки, парусность, крен на циркуляции, интерьеры-массы, звук, страховка |
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/flooding/mod.rs b/repo/shipyard-core/crates/shipyard-core/src/flooding/mod.rs
+index 04b1301..df98017 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/flooding/mod.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/flooding/mod.rs
+@@ -232,6 +232,15 @@ pub struct Opening {
+     pub z: f64,
+     pub kind: OpeningKind,
+     pub open: bool,
++    /// Множитель эффективной площади (пластырь, ПАКЕТ 008): 1.0 = без пластыря,
++    /// 0.0 = пробоина полностью заделана. Эффективная площадь = area * patch_factor.
++    #[serde(default = "default_patch_factor")]
++    pub patch_factor: f64,
++}
++
++/// Значение `patch_factor` по умолчанию (без пластыря) для serde-совместимости.
++fn default_patch_factor() -> f64 {
++    1.0
+ }
+ 
+ impl Opening {
+@@ -252,6 +261,7 @@ impl Opening {
+             z,
+             kind,
+             open: true,
++            patch_factor: 1.0,
+         }
+     }
+ 
+@@ -264,6 +274,17 @@ impl Opening {
+         self.open = false;
+         self
+     }
++
++    /// Эффективная площадь отверстия с учётом пластыря, м² (ПАКЕТ 008).
++    pub fn effective_area(&self) -> f64 {
++        self.area * self.patch_factor
++    }
++
++    /// Билдер: множитель пластыря (доля остающейся площади, 0…1).
++    pub fn with_patch_factor(mut self, factor: f64) -> Self {
++        self.patch_factor = factor;
++        self
++    }
+ }
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, PartialOrd, Ord)]
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/flooding/solver.rs b/repo/shipyard-core/crates/shipyard-core/src/flooding/solver.rs
+index ffd8068..6071bc6 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/flooding/solver.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/flooding/solver.rs
+@@ -77,7 +77,7 @@ impl FloodingNetwork {
+         if la.max(lb) <= o.z + 1e-12 {
+             return 0.0;
+         }
+-        self.orifice_flow(o.a, o.b, o.area, o.cd, o.z)
++        self.orifice_flow(o.a, o.b, o.effective_area(), o.cd, o.z)
+     }
+ 
+     #[inline]
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/simulation/orders.rs b/repo/shipyard-core/crates/shipyard-core/src/simulation/orders.rs
+index 9024193..2ed5593 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/simulation/orders.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/simulation/orders.rs
+@@ -11,12 +11,15 @@ use serde::{Deserialize, Serialize};
+ 
+ /// Приказ damage-control. Адресуется индексом в графе затопления (индексы стабильны:
+ /// отверстия только добавляются, насосы неизменны).
+-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+ pub enum Order {
+     /// Открыть/закрыть отверстие (дверь, клапан, люк, вентиль, контрзатопление).
+     SetOpening { index: usize, open: bool },
+     /// Включить/выключить насос.
+     SetPump { index: usize, on: bool },
++    /// Пластырь на пробоину (ПАКЕТ 008): множитель остающейся площади `factor` ∈ [0, 1]
++    /// (0 = полностью заделано, 1 = без пластыря). Задержка по умолчанию ~60 с.
++    PatchBreach { index: usize, factor: f64 },
+ }
+ 
+ impl Order {
+@@ -25,6 +28,7 @@ impl Order {
+         match self {
+             Order::SetOpening { .. } => 5.0,
+             Order::SetPump { .. } => 10.0,
++            Order::PatchBreach { .. } => 60.0,
+         }
+     }
+ 
+@@ -58,6 +62,15 @@ impl Order {
+                     p.name
+                 ))
+             }
++            Order::PatchBreach { index, factor } => {
++                let o = net.openings.get_mut(*index)?;
++                o.patch_factor = *factor;
++                if *factor >= 1.0 {
++                    Some(format!("Пластырь снят: «{}»", o.name))
++                } else {
++                    Some(format!("Пластырь: «{}» (площадь ×{:.2})", o.name, factor))
++                }
++            }
+         }
+     }
+ 
+@@ -66,6 +79,9 @@ impl Order {
+         match self {
+             Order::SetOpening { index, open } => 0x01 ^ ((*index as u64) << 8) ^ (*open as u64),
+             Order::SetPump { index, on } => 0x02 ^ ((*index as u64) << 8) ^ (*on as u64),
++            Order::PatchBreach { index, factor } => {
++                0x03 ^ ((*index as u64) << 8) ^ factor.to_bits()
++            }
+         }
+     }
+ }
+@@ -385,4 +401,257 @@ mod tests {
+         assert!(dto2.pending_orders.is_empty() && dto2.order_log.is_empty());
+         assert!(!crate::export::to_json(&dto2).contains("order_log"));
+     }
++
++    // ---------- ПЛАСТЫРЬ (ПАКЕТ 008) ----------
++
++    /// Приток снижается пропорционально фактору (аналитика Торричелли при том же напоре).
++    #[test]
++    fn patch_reduces_inflow_proportionally() {
++        let mut w = dc_world();
++        let net = w.flooding.as_ref().unwrap();
++        let q_open = net.opening_flow(&net.openings[0]);
++        assert!(q_open > 0.0, "пробоина должна давать приток");
++        let net = w.flooding.as_mut().unwrap();
++        Order::PatchBreach {
++            index: 0,
++            factor: 0.3,
++        }
++        .apply(net);
++        let q_patched = net.opening_flow(&net.openings[0]);
++        assert!(
++            (q_patched / q_open - 0.3).abs() < 1e-9,
++            "Q_patched/Q_open = {} != 0.3",
++            q_patched / q_open
++        );
++    }
++
++    /// Задержка пластыря по умолчанию — 60 с (CONTEXT §4.8).
++    #[test]
++    fn patch_default_delay_60() {
++        let patch = Order::PatchBreach {
++            index: 0,
++            factor: 0.3,
++        };
++        assert_eq!(patch.default_delay_s(), 60.0);
++        let mut w = dc_world();
++        assert_eq!(w.queue_order(patch, patch.default_delay_s()).unwrap(), 60.0);
++    }
++
++    /// Пластырь исполняется ровно через задержку ceil(delay/dt).
++    #[test]
++    fn patch_executes_after_delay() {
++        let mut w = dc_world();
++        w.queue_order(
++            Order::PatchBreach {
++                index: 0,
++                factor: 0.25,
++            },
++            2.0,
++        )
++        .unwrap();
++        w.run(1.9);
++        assert_eq!(w.flooding.as_ref().unwrap().openings[0].patch_factor, 1.0);
++        w.run(0.2);
++        assert_eq!(w.flooding.as_ref().unwrap().openings[0].patch_factor, 0.25);
++        assert_eq!(w.order_log.len(), 1);
++    }
++
++    /// factor = 0 полностью прекращает приток через пробоину.
++    #[test]
++    fn patch_full_seal_stops_inflow() {
++        let mut w = dc_world();
++        let net = w.flooding.as_mut().unwrap();
++        Order::PatchBreach {
++            index: 0,
++            factor: 0.0,
++        }
++        .apply(net);
++        assert_eq!(net.opening_flow(&net.openings[0]), 0.0);
++        assert_eq!(net.breach_inflow(), 0.0);
++    }
++
++    /// factor = 1.0 снимает пластырь и восстанавливает исходный приток.
++    #[test]
++    fn patch_remove_restores_flow() {
++        let mut w = dc_world();
++        let net = w.flooding.as_mut().unwrap();
++        let q0 = net.opening_flow(&net.openings[0]);
++        Order::PatchBreach {
++            index: 0,
++            factor: 0.3,
++        }
++        .apply(net);
++        Order::PatchBreach {
++            index: 0,
++            factor: 1.0,
++        }
++        .apply(net);
++        assert_eq!(net.opening_flow(&net.openings[0]), q0);
++        assert_eq!(net.openings[0].patch_factor, 1.0);
++    }
++
++    /// Фактор вне [0, 1] (вкл. NaN) → CoreError, не паника.
++    #[test]
++    fn patch_invalid_factor_is_error() {
++        let mut w = dc_world();
++        assert!(w
++            .queue_order(
++                Order::PatchBreach {
++                    index: 0,
++                    factor: 1.5
++                },
++                60.0
++            )
++            .is_err());
++        assert!(w
++            .queue_order(
++                Order::PatchBreach {
++                    index: 0,
++                    factor: -0.1
++                },
++                60.0
++            )
++            .is_err());
++        assert!(w
++            .queue_order(
++                Order::PatchBreach {
++                    index: 0,
++                    factor: f64::NAN
++                },
++                60.0
++            )
++            .is_err());
++    }
++
++    /// Пластырь на не-пробоину (дверь) → CoreError.
++    #[test]
++    fn patch_on_non_breach_is_error() {
++        let mut w = dc_world();
++        assert!(w
++            .queue_order(
++                Order::PatchBreach {
++                    index: 1,
++                    factor: 0.3
++                },
++                60.0
++            )
++            .is_err());
++    }
++
++    /// Невалидный индекс пробоины → CoreError.
++    #[test]
++    fn patch_invalid_index_is_error() {
++        let mut w = dc_world();
++        assert!(w
++            .queue_order(
++                Order::PatchBreach {
++                    index: 99,
++                    factor: 0.3
++                },
++                60.0
++            )
++            .is_err());
++    }
++
++    /// Идемпотентность: повторный пластырь с тем же фактором не компаундится (это set, не multiply).
++    #[test]
++    fn patch_idempotent() {
++        let mut w = dc_world();
++        let net = w.flooding.as_mut().unwrap();
++        Order::PatchBreach {
++            index: 0,
++            factor: 0.3,
++        }
++        .apply(net);
++        let q1 = net.opening_flow(&net.openings[0]);
++        Order::PatchBreach {
++            index: 0,
++            factor: 0.3,
++        }
++        .apply(net);
++        let q2 = net.opening_flow(&net.openings[0]);
++        assert_eq!(q1, q2);
++        assert_eq!(net.openings[0].patch_factor, 0.3);
++    }
++
++    /// Детерминизм: два прогона с пластырем → идентичный state_hash покадрово.
++    #[test]
++    fn patch_deterministic() {
++        let run = || {
++            let mut w = dc_world();
++            w.queue_order(
++                Order::PatchBreach {
++                    index: 0,
++                    factor: 0.3,
++                },
++                5.0,
++            )
++            .unwrap();
++            let mut hashes = Vec::new();
++            for _ in 0..1200 {
++                w.step();
++                hashes.push(w.state_hash());
++            }
++            hashes
++        };
++        assert_eq!(run(), run());
++    }
++
++    /// Replay с пластырем — 0 расхождений; изменённый фактор ловится.
++    #[test]
++    fn patch_replay() {
++        use crate::simulation::{record, replay, ReplayInput, ScheduledInput};
++        let inputs = vec![ScheduledInput {
++            tick: 0,
++            input: ReplayInput::Order {
++                order: Order::PatchBreach {
++                    index: 0,
++                    factor: 0.3,
++                },
++                delay_s: 5.0,
++            },
++        }];
++        let mut w = dc_world();
++        let log = record(&mut w, 1200, &inputs);
++        let v = replay(dc_world, &log);
++        assert!(v.ok, "расхождение на тике {:?}", v.first_mismatch);
++        assert_eq!(v.ticks_compared, 1200);
++        let mut tampered = log.clone();
++        tampered.inputs[0].input = ReplayInput::Order {
++            order: Order::PatchBreach {
++                index: 0,
++                factor: 0.6,
++            },
++            delay_s: 5.0,
++        };
++        assert!(
++            !replay(dc_world, &tampered).ok,
++            "изменённый фактор должен быть пойман"
++        );
++    }
++
++    /// DTO отражает сниженный приток через пробоину после пластыря.
++    #[test]
++    fn patch_dto_reflects_reduced_inflow() {
++        let mut w = dc_world();
++        let before = crate::export::ship_state(&w)
++            .flooding
++            .unwrap()
++            .breach_inflow_m3s;
++        assert!(before > 0.0);
++        let net = w.flooding.as_mut().unwrap();
++        Order::PatchBreach {
++            index: 0,
++            factor: 0.3,
++        }
++        .apply(net);
++        let after = crate::export::ship_state(&w)
++            .flooding
++            .unwrap()
++            .breach_inflow_m3s;
++        assert!(
++            (after / before - 0.3).abs() < 1e-9,
++            "DTO приток должен снизиться до 0.3"
++        );
++    }
+ }
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs b/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs
+index d259068..c00c180 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs
+@@ -502,12 +502,30 @@ impl ShipWorld {
+         if !(delay_s >= 0.0) {
+             return Err(CoreError::Invalid("задержка приказа должна быть >= 0"));
+         }
+-        let valid = match order {
+-            Order::SetOpening { index, .. } => index < net.openings.len(),
+-            Order::SetPump { index, .. } => index < net.pumps.len(),
+-        };
+-        if !valid {
+-            return Err(CoreError::Invalid("индекс приказа вне диапазона графа"));
++        match order {
++            Order::SetOpening { index, .. } => {
++                if index >= net.openings.len() {
++                    return Err(CoreError::Invalid("индекс приказа вне диапазона графа"));
++                }
++            }
++            Order::SetPump { index, .. } => {
++                if index >= net.pumps.len() {
++                    return Err(CoreError::Invalid("индекс приказа вне диапазона графа"));
++                }
++            }
++            Order::PatchBreach { index, factor } => {
++                let o = net
++                    .openings
++                    .get(index)
++                    .ok_or(CoreError::Invalid("индекс приказа вне диапазона графа"))?;
++                if o.kind != OpeningKind::Breach {
++                    return Err(CoreError::Invalid("пластырь ставится только на пробоину"));
++                }
++                // contains использует те же >=/<=, поэтому NaN тоже отвергается.
++                if !(0.0..=1.0).contains(&factor) {
++                    return Err(CoreError::Invalid("фактор пластыря должен быть в [0, 1]"));
++                }
++            }
+         }
+         let time_s = self.clock.time() + delay_s;
+         self.pending_orders.push(ScheduledOrder { time_s, order });
+@@ -925,8 +943,14 @@ impl ShipWorld {
+             }
+             // Состояние дверей/насосов меняется только приказами.
+             if let Some(net) = &self.flooding {
+-                for o in &net.openings {
++                for (i, o) in net.openings.iter().enumerate() {
+                     mix(o.open as u64);
++                    // Пластырь (ПАКЕТ 008): мешаем только нестандартный фактор,
++                    // чтобы сценарии без пластырей (003–007) остались байт-идентичны.
++                    if o.patch_factor != 1.0 {
++                        mix(i as u64);
++                        mix(o.patch_factor.to_bits());
++                    }
+                 }
+                 for p in &net.pumps {
+                     mix(p.on as u64);
+diff --git a/repo/shipyard-core/crates/shipyard-harness/src/main.rs b/repo/shipyard-core/crates/shipyard-harness/src/main.rs
+index a48430f..0f958eb 100644
+--- a/repo/shipyard-core/crates/shipyard-harness/src/main.rs
++++ b/repo/shipyard-core/crates/shipyard-harness/src/main.rs
+@@ -1292,6 +1292,227 @@ fn main() {
+         println!("[приказы чёрный ящик] событий приказов={order_events}");
+     }
+ 
++    // ---------- ПЛАСТЫРЬ: ЗАДЕЛКА ПРОБОИН С ЗАДЕРЖКОЙ (ПАКЕТ 008) ----------
++    // Пластырь уменьшает эффективную площадь пробоины до доли factor (Торричелли
++    // Q = Cd·A_eff·√(2gΔh)), исполняется через задержку ~60 с (CONTEXT §4.8).
++    {
++        use shipyard_core::simulation::{record, replay, Order, ReplayInput, ScheduledInput};
++
++        let patch_world = || -> ShipWorld {
++            let hull = Hull::barge("Баржа", L, B, D, 11);
++            let mp = MassProperties::new(mass(), KG);
++            let w = ShipWorld::at_equilibrium(hull, mp, RHO_SEAWATER, 1.0 / 120.0, RULE).unwrap();
++            let mut net = FloodingNetwork::new(T);
++            let l = L / 3.0;
++            net.add_compartment(Compartment::new("Корма", l, B, 0.0, D).at_x(-L / 2.0));
++            net.add_compartment(Compartment::new("Средний", l, B, 0.0, D).at_x(-L / 2.0 + l));
++            net.add_compartment(Compartment::new("Нос", l, B, 0.0, D).at_x(-L / 2.0 + 2.0 * l));
++            net.add_opening(Opening::new(
++                "Пробоина",
++                Port::Sea,
++                Port::Compartment(1),
++                0.5,
++                0.0,
++                OpeningKind::Breach,
++            ));
++            net.add_opening(Opening::new(
++                "Дверь в нос",
++                Port::Compartment(1),
++                Port::Compartment(2),
++                1.0,
++                0.0,
++                OpeningKind::Door,
++            ));
++            w.with_flooding(net, ImpactMaterials::default())
++        };
++
++        // 1. Задержка по умолчанию 60 с.
++        let patch = Order::PatchBreach {
++            index: 0,
++            factor: 0.3,
++        };
++        add(
++            "пластырь",
++            "задержка по умолчанию",
++            "с",
++            patch.default_delay_s(),
++            60.0,
++            1e-12,
++        );
++
++        // 2. Приток снижается пропорционально фактору (аналитика Торричелли).
++        let mut w = patch_world();
++        let q_open = {
++            let net = w.flooding.as_ref().unwrap();
++            net.opening_flow(&net.openings[0])
++        };
++        {
++            let net = w.flooding.as_mut().unwrap();
++            Order::PatchBreach {
++                index: 0,
++                factor: 0.3,
++            }
++            .apply(net);
++        }
++        let q_patched = {
++            let net = w.flooding.as_ref().unwrap();
++            net.opening_flow(&net.openings[0])
++        };
++        add(
++            "пластырь",
++            "приток × фактор (Торричелли)",
++            "шт",
++            q_patched / q_open,
++            0.3,
++            1e-9,
++        );
++        println!("[пластырь] приток: до={q_open:.4} после={q_patched:.4} м³/с (×0.3)");
++
++        // 3. Полная заделка (factor=0) прекращает приток.
++        let mut ws = patch_world();
++        {
++            let net = ws.flooding.as_mut().unwrap();
++            Order::PatchBreach {
++                index: 0,
++                factor: 0.0,
++            }
++            .apply(net);
++        }
++        let q_sealed = ws.flooding.as_ref().unwrap().breach_inflow();
++        add(
++            "пластырь",
++            "полная заделка: приток",
++            "м³/с",
++            q_sealed,
++            0.0,
++            1e-12,
++        );
++
++        // 4. Исполнение ровно через задержку.
++        let mut wt = patch_world();
++        wt.queue_order(
++            Order::PatchBreach {
++                index: 0,
++                factor: 0.25,
++            },
++            2.0,
++        )
++        .unwrap();
++        wt.run(1.9);
++        let before = wt.flooding.as_ref().unwrap().openings[0].patch_factor;
++        wt.run(0.2);
++        let after = wt.flooding.as_ref().unwrap().openings[0].patch_factor;
++        add("пластырь", "фактор до задержки", "шт", before, 1.0, 0.0);
++        add(
++            "пластырь",
++            "фактор после задержки",
++            "шт",
++            after,
++            0.25,
++            1e-12,
++        );
++
++        // 5. Валидация: фактор > 1 и пластырь на дверь отвергаются.
++        let mut we = patch_world();
++        add(
++            "пластырь",
++            "фактор > 1 отвергнут",
++            "шт",
++            we.queue_order(
++                Order::PatchBreach {
++                    index: 0,
++                    factor: 1.5,
++                },
++                60.0,
++            )
++            .is_err() as u64 as f64,
++            1.0,
++            0.0,
++        );
++        add(
++            "пластырь",
++            "пластырь на дверь отвергнут",
++            "шт",
++            we.queue_order(
++                Order::PatchBreach {
++                    index: 1,
++                    factor: 0.3,
++                },
++                60.0,
++            )
++            .is_err() as u64 as f64,
++            1.0,
++            0.0,
++        );
++
++        // 6. Детерминизм: два прогона с пластырем → идентичный хеш покадрово.
++        let mut a = patch_world();
++        let mut b = patch_world();
++        a.queue_order(
++            Order::PatchBreach {
++                index: 0,
++                factor: 0.3,
++            },
++            5.0,
++        )
++        .unwrap();
++        b.queue_order(
++            Order::PatchBreach {
++                index: 0,
++                factor: 0.3,
++            },
++            5.0,
++        )
++        .unwrap();
++        let mut mism = 0.0_f64;
++        for _ in 0..1200 {
++            a.step();
++            b.step();
++            if a.state_hash() != b.state_hash() {
++                mism += 1.0;
++            }
++        }
++        add(
++            "пластырь",
++            "детерминизм: расхождений хеша",
++            "шт",
++            mism,
++            0.0,
++            0.0,
++        );
++
++        // 7. Replay с пластырем — покадровая хеш-сверка.
++        let inputs = vec![ScheduledInput {
++            tick: 0,
++            input: ReplayInput::Order {
++                order: Order::PatchBreach {
++                    index: 0,
++                    factor: 0.3,
++                },
++                delay_s: 5.0,
++            },
++        }];
++        let mut wr = patch_world();
++        let log = record(&mut wr, 1200, &inputs);
++        let v = replay(patch_world, &log);
++        add(
++            "пластырь",
++            "replay: покадровых расхождений",
++            "шт",
++            if v.ok { 0.0 } else { 1.0 },
++            0.0,
++            0.0,
++        );
++        add(
++            "пластырь",
++            "replay: тиков сверено",
++            "шт",
++            v.ticks_compared as f64,
++            1200.0,
++            0.0,
++        );
++    }
++
+     // ---------- ОТЧЁТ ----------
+     println!("DIFFERENTIAL HARNESS «Шпангоут»: ядро против аналитических эталонов");
+     println!(
+diff --git a/repo/tasks/BOARD.md b/repo/tasks/BOARD.md
+index 17e71db..3b10c3e 100644
+--- a/repo/tasks/BOARD.md
++++ b/repo/tasks/BOARD.md
+@@ -17,6 +17,7 @@
+ | **ПАКЕТ 005** (`PACKET-005`) | Обломки: L1-динамика фрагментов после разлома | ✅ ядро готово | `simulation/debris.rs` (`DebrisField`), `with_breakup()` (opt-in), `HullStatus::Broken`, разделение графа затопления, `DebrisDto`, событие разлома в «чёрном ящике»; ADR-0009; harness 64/64, 153 юнит-теста. Контакты обломков (L2/Rapier) — v9. Регрессии Фазы 2/003/004 защищены |
+ | **ПАКЕТ 006** (`PACKET-006`) | Нормализация: fmt + clippy + docs-порча | ✅ готов | `cargo fmt --all` по всему workspace; clippy `--workspace --all-targets -D warnings` чист (range-loop ×3, print_literal ×1, документированный allow neg_cmp); усечены дубль-хвосты README/AGENTS (невалидный UTF-8 устранён). Полный `check.sh` зелёный; поведение физики не изменилось (153 теста, 64/64, золотые хеши те же) |
+ | **ПАКЕТ 007** (`PACKET-007`) | Борьба за живучесть: приказы с задержкой (L1) | ✅ ядро готово | `simulation/orders.rs` (`Order`, `queue_order`, `tick_orders`), `ReplayInput::Order`, события `kind="order"` в «чёрном ящике», DTO; ADR-0010; harness 73/73, 163 юнит-теста. Задержки дверь 5 с / насос 10 с (CONTEXT §4.8). Регрессии Фазы 2/003–006 защищены (гейт-блок хеша пуст без приказов) |
++| **ПАКЕТ 008** (`PACKET-008`) | Пластырь: заделка пробоин с задержкой (L1) | ✅ ядро готово | `Order::PatchBreach { index, factor }`, `Opening.patch_factor`/`effective_area()`, приток × фактор (Торричелли); задержка 60 с (CONTEXT §4.8); ADR-0011; harness 83/83, 175 юнит-теста. Валидация kind==Breach/factor∈[0,1]. Регрессии Фазы 2/003–007 защищены (patch_factor=1.0 по умолчанию) |
+ 
+ ## Ключевые значения приёмки Фазы 2 (эталон для регрессии)
+ 
+@@ -101,6 +102,23 @@
+ - DTO несёт `pending_orders`/`order_log` (skip когда пусто); «чёрный ящик»: события `kind="order"`.
+ - Числа: **163 юнит-теста**, harness **73/73**. ADR-0010, `docs/physics_notes.md` §13.
+ 
++## Пластырь (ПАКЕТ 008) — что проверено
++
++- `Order::PatchBreach { index, factor }` ставит пластырь на пробоину через `queue_order`,
++  исполняется через `ceil(delay/dt)` тиков; задержка по умолчанию **60 с** (CONTEXT §4.8).
++- `Opening.patch_factor` (по умолчанию 1.0) → `effective_area() = area·patch_factor`;
++  приток по Торричелли снижается ровно пропорционально: `Q_patched/Q_open = factor`
++  (harness: 1.550 → 0.465 м³/с при factor=0.3). `factor=0` полностью прекращает приток.
++- Валидация: индекс в диапазоне, `kind == Breach` (не дверь/клапан), `factor ∈ [0,1]`
++  (NaN отвергается) → `CoreError::Invalid`, не паника.
++- Идемпотентность: `apply()` — присваивание, не накопление; повторный фактор не компаундится.
++- Детерминизм: два прогона с пластырем → идентичный `state_hash` покадрово (1200 тиков);
++  replay — 0 расхождений, изменённый фактор ловится.
++- `patch_factor` мешается в гейт-блок хеша только когда ≠ 1.0 ⇒ золотые хеши Фазы 2
++  (`b17deaa8baf4ec81`) и 003–007 байт-идентичны.
++- DTO `breach_inflow_m3s` отражает сниженный приток; «чёрный ящик»: событие `kind="order"`.
++- Числа: **175 юнит-тестов**, harness **83/83**. ADR-0011, `docs/physics_notes.md` §14.
++
+ ## Технические долги (вне рамок текущих пакетов)
+ 
+ - ✅ **Закрыт ПАКЕТОМ 006**: предсуществующий fmt/clippy-долг всего крейта нормализован
+diff --git a/repo/tasks/PACKAGE-008-collision-mat-patch.md b/repo/tasks/PACKAGE-008-collision-mat-patch.md
+new file mode 100644
+index 0000000..06ea3d9
+--- /dev/null
++++ b/repo/tasks/PACKAGE-008-collision-mat-patch.md
+@@ -0,0 +1,60 @@
++# ПАКЕТ 008 — Пластырь: заделка пробоин с задержкой (L1)
++
++**Фаза 4 (ядро).** Roadmap Фаза 4: «приказы с временем выполнения: дверь ~5 с, насос ~10 с,
++**пластырь ~60 с**, контрзатопление ~90 с». ПАКЕТ 007 дал механизм отложенных приказов
++(`Order::SetOpening`/`SetPump`). Этот пакет добавляет третий тип приказа — **пластырь**
++(collision mat): заделка пробоины, уменьшающая её эффективную площадь, с задержкой ~60 с.
++Сама консоль (UI) — Godot-сторона, вне пакета.
++
++## Цель
++
++Игрок/ИИ ставит пластырь на пробоину: экипаж заводит пластырь снаружи и закрывает дыру,
++уменьшая приток воды. Пластырь — не идеальная заделка: он снижает эффективную площадь
++пробоины до доли `factor` от исходной (0 = полностью закрыто, 1 = без пластыря). Приказ
++исполняется в модельном времени через задержку (~60 с), детерминирован, воспроизводится
++через replay, виден в DTO и «чёрном ящике».
++
++## Объём
++
++- `flooding/mod.rs`:
++  - `Opening.patch_factor: f64` — множитель эффективной площади, по умолчанию **1.0**
++    (`#[serde(default)]` для совместимости со старым JSON). Конструктор `Opening::new`
++    не меняет сигнатуру (инициализирует `patch_factor = 1.0`); билдер `with_patch_factor`.
++  - `Opening::effective_area() -> area * patch_factor`.
++- `flooding/solver.rs`: `opening_flow` использует `effective_area()` вместо `area`
++  (Торричелли `Q = Cd·A_eff·√(2gΔh)`); `breach_inflow` наследует это автоматически.
++- `simulation/orders.rs`:
++  - `Order::PatchBreach { index, factor }` — `factor` ∈ [0, 1] (доля остающейся площади).
++    `Order` теряет `Eq` (f64), сохраняет `Copy`/`PartialEq`/`Serialize`/`Deserialize`.
++  - `default_delay_s()` для пластыря — **60 с** (CONTEXT §4.8).
++  - `apply()` ставит `patch_factor`, сообщение «Пластырь: «имя» (площадь ×0.30)»
++    (или «Пластырь снят» при factor=1.0); `hash_code()` = `0x03 ^ index<<8 ^ factor.to_bits()`.
++- `ShipWorld::queue_order` — валидация `PatchBreach`: индекс в диапазоне, `kind == Breach`
++  (пластырь только на пробоину), `factor` ∈ [0, 1] (NaN/отрицательный/>1 → `CoreError`).
++- `state_hash`: в гейт-блоке приказов мешается `patch_factor` **только когда ≠ 1.0**
++  (с индексом) ⇒ сценарии без пластырей (Фаза 2, 003–007) байт-идентичны.
++- `replay`/`blackbox`/`export` — работают автоматически через существующий механизм
++  приказов (`ReplayInput::Order`, `OrderRecord.message`, `breach_inflow_m3s` в DTO уже
++  отражает сниженный приток). Новых типов DTO не требуется.
++
++## Приёмка
++
++- [x] Пластырь исполняется ровно через задержку `ceil(delay/dt)`; задержка по умолчанию 60 с.
++- [x] Приток через пробоину снижается пропорционально: `Q_patched / Q_open == factor`
++      (аналитика Торричелли при том же напоре).
++- [x] `factor = 0` полностью прекращает приток; `factor = 1` снимает пластырь (без эффекта).
++- [x] Невалидный индекс / не-пробоина / factor вне [0,1] (вкл. NaN) → `CoreError` (не паника).
++- [x] Детерминизм: два прогона с пластырем → идентичный `state_hash` покадрово.
++- [x] Replay с пластырем — 0 покадровых расхождений; изменённый фактор ловится.
++- [x] Идемпотентность: повторная постановка того же фактора не меняет состояние сверх первого.
++- [x] Регрессии: Фаза 2 (`b17deaa8baf4ec81`), 003–007 не изменились (patch_factor=1.0 по умолчанию).
++- [x] `cargo test -j1` + `--features parallel` зелёные; harness зелёный; полный `check.sh` зелёный.
++
++## Ограничения
++
++- Без UI (консоль — Godot-сторона). Пластырь адресуется индексом пробоины в графе.
++- Один уровень: пластырь на обломки после разлома не поддерживается (приказы заморожены).
++- `kind == Breach` обязателен (пластырь на дверь/клапан не ставится). Переборки
++  (`BulkheadRupture`) не пластырятся в L1 — отдельная механика (будущее).
++- Существующие публичные конструкторы не менять (только добавлять). Работать в `repo/`.
++- Гейт — полный `check.sh` (fmt + clippy + build + тесты + harness + CLI).
+-- 
+2.39.5
+

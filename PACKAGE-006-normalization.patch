@@ -1,0 +1,2888 @@
+From d0ab97ac88bfd1a8816a9297810f12de360ad2cd Mon Sep 17 00:00:00 2001
+From: Shpangout Agent <agent@shpangout.dev>
+Date: Sat, 5 Dec 2026 16:24:08 +0000
+Subject: [PATCH] =?UTF-8?q?chore:=20=D0=9F=D0=90=D0=9A=D0=95=D0=A2=20006?=
+ =?UTF-8?q?=20=E2=80=94=20=D0=BD=D0=BE=D1=80=D0=BC=D0=B0=D0=BB=D0=B8=D0=B7?=
+ =?UTF-8?q?=D0=B0=D1=86=D0=B8=D1=8F=20fmt=20+=20clippy=20+=20docs-=D0=BF?=
+ =?UTF-8?q?=D0=BE=D1=80=D1=87=D0=B0=20(=D0=BF=D0=BE=D0=BB=D0=BD=D1=8B?=
+ =?UTF-8?q?=D0=B9=20=D0=B3=D0=B5=D0=B9=D1=82=20=D0=B7=D0=B5=D0=BB=D1=91?=
+ =?UTF-8?q?=D0=BD=D1=8B=D0=B9)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Технический пакет из BOARD «Технические долги»: предсуществующий fmt/clippy-долг
+всего крейта блокировал полный check.sh (-D warnings). Закрыт. Новой физики нет —
+поведение ядра не изменилось (153 теста, harness 64/64, золотые хеши те же).
+
+- cargo fmt --all по всему workspace (core/cli/harness): fmt-check чист.
+- clippy --workspace --all-targets -D warnings чист:
+  * needless_range_loop ×3: integrate.rs трапеции → windows(2).zip, Симпсон →
+    enumerate (бит-в-бит); beam.rs тест → &mut hull.frames[9..=11].
+  * print_literal ×1: заголовок отчёта harness (литерал «статус» инлайн).
+  * neg_cmp_op_on_partial_ord ×6: намеренные NaN-гарды валидации (!(x>y) отвергает
+    и NaN); идиома сохранена, стиль-линт документированно разрешён в lib.rs.
+- docs-порча (предсуществующая из HEAD 135136c): усечены дублированные хвосты
+  README.md (заодно устранён невалидный UTF-8 байт) и AGENTS.md.
+- BOARD: долг fmt/clippy отмечен закрытым, строка ПАКЕТА 006; AGENTS — полный гейт зелёный.
+
+Гейт: bash tools/check.sh (полный) — fmt + clippy + build + тесты (single+parallel,
+153) + harness (64/64) + CLI-smoke — «Все проверки зелёные». gdext cargo check OK.
+Регрессия Фазы 2 (b17deaa8baf4ec81, тест на Simpson) подтверждает бит-в-бит неизменность.
+---
+ repo/AGENTS.md                                |   9 +-
+ repo/README.md                                |   2 -
+ .../crates/shipyard-cli/src/main.rs           | 100 ++-
+ .../crates/shipyard-core/src/error.rs         |  11 +-
+ .../crates/shipyard-core/src/export.rs        |  23 +-
+ .../crates/shipyard-core/src/flooding/mod.rs  |  28 +-
+ .../shipyard-core/src/flooding/solver.rs      |  95 ++-
+ .../crates/shipyard-core/src/geometry/hull.rs |  10 +-
+ .../crates/shipyard-core/src/geometry/loft.rs |  10 +-
+ .../shipyard-core/src/geometry/polygon.rs     |  11 +-
+ .../src/hydrostatics/integrate.rs             |  22 +-
+ .../shipyard-core/src/hydrostatics/mod.rs     |  28 +-
+ .../src/hydrostatics/stability.rs             |  45 +-
+ .../crates/shipyard-core/src/lib.rs           |   6 +
+ .../shipyard-core/src/simulation/body.rs      |  42 +-
+ .../shipyard-core/src/simulation/debris.rs    |  28 +-
+ .../shipyard-core/src/simulation/mod.rs       |   4 +-
+ .../shipyard-core/src/simulation/world.rs     |  97 ++-
+ .../shipyard-core/src/structure/beam.rs       | 120 ++-
+ .../shipyard-core/src/structure/section.rs    |   6 +-
+ .../crates/shipyard-core/src/wave/mod.rs      |  54 +-
+ .../crates/shipyard-core/src/wave/spectrum.rs |  24 +-
+ .../crates/shipyard-core/src/wave/tests.rs    |  77 +-
+ .../crates/shipyard-harness/src/main.rs       | 745 +++++++++++++++---
+ repo/tasks/BOARD.md                           |   8 +-
+ repo/tasks/PACKAGE-006-normalization.md       |  53 ++
+ 26 files changed, 1364 insertions(+), 294 deletions(-)
+ create mode 100644 repo/tasks/PACKAGE-006-normalization.md
+
+diff --git a/repo/AGENTS.md b/repo/AGENTS.md
+index 3b11588..c83c582 100644
+--- a/repo/AGENTS.md
++++ b/repo/AGENTS.md
+@@ -61,8 +61,8 @@ cargo run -p shipyard-harness
+ # 3. Консольный прототип
+ cargo run -p shipyard-cli -- all                  # barge | beam | flood | sim | json <file>
+ 
+-# 4. Всё сразу (гейт проекта — --quick: тесты + harness; fmt/clippy — предсуществующий долг)
+-bash tools/check.sh --quick
++# 4. Всё сразу (ПАКЕТ 006: полный гейт зелёный — fmt + clippy -D warnings + тесты + harness + CLI)
++bash tools/check.sh            # полный гейт; --quick = только тесты + harness
+ 
+ # 5. Приёмка Фазы 2 в Godot (канон — scene-mode; нужен собранный .so в bin/)
+ bash tools/build_gdext.sh                          # сборка моста (>1 ГБ RAM)
+@@ -117,8 +117,3 @@ python3 tools/diff_acceptance.py run1.log run2.log
+ - Изменения физики → обновить `docs/physics_notes.md` и, при смене решения, добавить ADR.
+ - Коммит после зелёных `cargo test` + `cargo run -p shipyard-harness`.
+ - В ответе агенту-«Мозгу»: diff, а не целые файлы; список изменённых формул и допусков.
+-лы; список изменённых формул и допусков.
+-одули + тесты в том же файле (`#[cfg(test)] mod tests`).
+-- Изменения физики → обновить `docs/physics_notes.md` и, при смене решения, добавить ADR.
+-- Коммит после зелёных `cargo test` + `cargo run -p shipyard-harness`.
+-- В ответе агенту-«Мозгу»: diff, а не целые файлы; список изменённых формул и допусков.
+diff --git a/repo/README.md b/repo/README.md
+index 052d703..32ea442 100644
+--- a/repo/README.md
++++ b/repo/README.md
+@@ -89,5 +89,3 @@ shipyard-godot/               проект Godot 4: сцена, скрипты,
+ Сначала вертикальный срез MVP: баржа → гидростатика → плавание → затопление → разлом →
+ «чёрный ящик». Ничего из v1.5+ (лайнеры, война, FFT-океан, автоматизация строительства)
+ не начинается до готовности Фазы 6.
+-�зация строительства)
+-не начинается до готовности Фазы 6.
+diff --git a/repo/shipyard-core/crates/shipyard-cli/src/main.rs b/repo/shipyard-core/crates/shipyard-cli/src/main.rs
+index 0b0ecb2..e194444 100644
+--- a/repo/shipyard-core/crates/shipyard-cli/src/main.rs
++++ b/repo/shipyard-core/crates/shipyard-cli/src/main.rs
+@@ -34,7 +34,9 @@ fn main() {
+             sim();
+         }
+         "json" => {
+-            let path = std::env::args().nth(2).expect("usage: json <путь к чертежу>");
++            let path = std::env::args()
++                .nth(2)
++                .expect("usage: json <путь к чертежу>");
+             from_json(&path);
+         }
+         other => {
+@@ -82,7 +84,10 @@ fn barge() {
+     );
+ 
+     header("КРИВАЯ GZ (плечо остойчивости)");
+-    let angles: Vec<f64> = (0..=40).step_by(5).map(|d| (d as f64).to_radians()).collect();
++    let angles: Vec<f64> = (0..=40)
++        .step_by(5)
++        .map(|d| (d as f64).to_radians())
++        .collect();
+     let curve = gz_curve(&hull, &mp, RHO_SEAWATER, &angles, RULE).unwrap();
+     let bm = st.hydro.bm_t;
+     let limit = (T.min(D - 1.0) / (B / 2.0)).atan().to_degrees();
+@@ -103,14 +108,31 @@ fn barge() {
+ fn print_hydro(st: &FloatState, mp: &MassProperties) {
+     let h: &Hydrostatics = &st.hydro;
+     println!("  Осадка на миделе:      {:.4} м", st.draft_midship());
+-    println!("  Водоизмещение:         {:.1} т ({:.0} кН)", h.displacement_kg(RHO_SEAWATER) / 1000.0, h.displacement_n(RHO_SEAWATER) / 1e3);
++    println!(
++        "  Водоизмещение:         {:.1} т ({:.0} кН)",
++        h.displacement_kg(RHO_SEAWATER) / 1000.0,
++        h.displacement_n(RHO_SEAWATER) / 1e3
++    );
+     println!("  Объём погружённый:     {:.3} м³", h.volume);
+-    println!("  ЦВ (x, y, z):          ({:.3}, {:.3}, {:.3}) м", h.cb.x, h.cb.y, h.cb.z);
+-    println!("  Площадь ватерлинии:    {:.3} м² (Cwp = {:.3})", h.awp, h.cwp);
+-    println!("  KB / BM / KM:          {:.3} / {:.3} / {:.3} м", h.kb, h.bm_t, h.km_t);
++    println!(
++        "  ЦВ (x, y, z):          ({:.3}, {:.3}, {:.3}) м",
++        h.cb.x, h.cb.y, h.cb.z
++    );
++    println!(
++        "  Площадь ватерлинии:    {:.3} м² (Cwp = {:.3})",
++        h.awp, h.cwp
++    );
++    println!(
++        "  KB / BM / KM:          {:.3} / {:.3} / {:.3} м",
++        h.kb, h.bm_t, h.km_t
++    );
+     println!("  GM = KB + BM − KG:     {:.3} м", h.gm(mp.kg));
+     println!("  GM_L (дифферент):      {:.2} м", h.gm_longitudinal(mp.kg));
+-    println!("  Крен / дифферент:      {:.3}° / {:.3}°", st.heel.to_degrees(), st.trim.to_degrees());
++    println!(
++        "  Крен / дифферент:      {:.3}° / {:.3}°",
++        st.heel.to_degrees(),
++        st.trim.to_degrees()
++    );
+ }
+ 
+ fn beam() {
+@@ -121,7 +143,15 @@ fn beam() {
+         PointLoad::from_mass(-L / 2.0, mass * 0.45),
+         PointLoad::from_mass(L / 2.0, mass * 0.45),
+     ];
+-    let model = BeamModel::from_hull(&hull, &WaterPlane::upright(T), &SeaSurface::Calm, &loads, RHO_SEAWATER, RULE).unwrap();
++    let model = BeamModel::from_hull(
++        &hull,
++        &WaterPlane::upright(T),
++        &SeaSurface::Calm,
++        &loads,
++        RHO_SEAWATER,
++        RULE,
++    )
++    .unwrap();
+     let rep = model.analyze(RULE).unwrap();
+     println!("   x, м     V, кН      M, кН·м    σ_палуба, МПа   использ.");
+     for i in (0..rep.x.len()).step_by(2) {
+@@ -142,8 +172,20 @@ fn beam() {
+         .iter()
+         .map(|&x| PointLoad::from_mass(x, mass / hull.frames.len() as f64))
+         .collect();
+-    let sea = SeaSurface::Sine { amplitude: 0.6, length: L, phase: 0.0 };
+-    let wave = BeamModel::from_hull(&hull, &WaterPlane::upright(T), &sea, &uniform, RHO_SEAWATER, RULE).unwrap();
++    let sea = SeaSurface::Sine {
++        amplitude: 0.6,
++        length: L,
++        phase: 0.0,
++    };
++    let wave = BeamModel::from_hull(
++        &hull,
++        &WaterPlane::upright(T),
++        &sea,
++        &uniform,
++        RHO_SEAWATER,
++        RULE,
++    )
++    .unwrap();
+     let rep2 = wave.analyze(RULE).unwrap();
+     println!("  {}", rep2.explain());
+ }
+@@ -156,8 +198,15 @@ fn flood() {
+     let aft = net.add_compartment(Compartment::new("Кормовой", 6.0, 6.0, 0.0, 3.0).sealed());
+     net.add_bulkhead(Bulkhead::new("ПБ-1", nose, mid, 1.5, 0.0));
+     net.add_opening(
+-        Opening::new("Дверь в корму", Port::Compartment(mid), Port::Compartment(aft), 0.4, 0.1, OpeningKind::Door)
+-            .closed(),
++        Opening::new(
++            "Дверь в корму",
++            Port::Compartment(mid),
++            Port::Compartment(aft),
++            0.4,
++            0.1,
++            OpeningKind::Door,
++        )
++        .closed(),
+     );
+     net.add_pump(Pump::new("Носовой насос", nose, Port::Sea, 0.08, 6_000.0));
+     net.breach(nose, 0.06, 0.0);
+@@ -182,10 +231,16 @@ fn flood() {
+         }
+         if step == 1200 {
+             net.set_pump_on("Носовой насос", true);
+-            println!("  t={:6.1} с  ПРИКАЗ: включить носовой насос (0.08 м³/с)", net.time);
++            println!(
++                "  t={:6.1} с  ПРИКАЗ: включить носовой насос (0.08 м³/с)",
++                net.time
++            );
+         }
+     }
+-    println!("  Свободные поверхности: Σi = {:.2} м⁴", net.free_surface_moment_sum());
++    println!(
++        "  Свободные поверхности: Σi = {:.2} м⁴",
++        net.free_surface_moment_sum()
++    );
+     let hull = Hull::barge("Баржа-1", L, B, D, 11);
+     let h = compute(&hull, &WaterPlane::upright(T), RULE).unwrap();
+     println!(
+@@ -213,18 +268,29 @@ fn sim() {
+         if i % 4 == 0 {
+             println!(
+                 "  {:6.2}   {:10.4}  {:7.3}  {:11.3}  {:9.1}",
+-                r.time, r.draft, r.heel.to_degrees(), r.trim.to_degrees(), r.force_z / 1e3
++                r.time,
++                r.draft,
++                r.heel.to_degrees(),
++                r.trim.to_degrees(),
++                r.force_z / 1e3
+             );
+         }
+     }
+-    println!("  Итог: судно село на аналитическую осадку 1.0000 м (ошибка {:.2e} м)", (w.draft() - 1.0).abs());
++    println!(
++        "  Итог: судно село на аналитическую осадку 1.0000 м (ошибка {:.2e} м)",
++        (w.draft() - 1.0).abs()
++    );
+ }
+ 
+ fn from_json(path: &str) {
+     let text = std::fs::read_to_string(path).expect("не удалось прочитать чертёж");
+     let hull = Hull::from_json(&text).expect("невалидный JSON чертежа");
+     hull.validate().expect("чертёж не прошёл проверку");
+-    header(&format!("ЧЕРТЁЖ: {} ({} шпангоутов)", hull.name, hull.frames.len()));
++    header(&format!(
++        "ЧЕРТЁЖ: {} ({} шпангоутов)",
++        hull.name,
++        hull.frames.len()
++    ));
+     let mass = RHO_SEAWATER * hull.enclosed_volume() * 0.35;
+     let mp = MassProperties::new(mass, hull.depth() * 0.5);
+     let st = solve_float(&hull, &mp, RHO_SEAWATER, RULE).unwrap();
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/error.rs b/repo/shipyard-core/crates/shipyard-core/src/error.rs
+index d128da8..8c0332a 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/error.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/error.rs
+@@ -16,9 +16,16 @@ pub enum CoreError {
+     /// Правило Симпсона требует чётного числа интервалов.
+     OddIntervals { intervals: usize },
+     /// Не удалось взять корень в скобку (нет равновесия / судно тонет / опрокидывается).
+-    NotBracketed { what: &'static str, lo: f64, hi: f64 },
++    NotBracketed {
++        what: &'static str,
++        lo: f64,
++        hi: f64,
++    },
+     /// Итерации не сошлись.
+-    NotConverged { what: &'static str, iterations: usize },
++    NotConverged {
++        what: &'static str,
++        iterations: usize,
++    },
+     /// Невалидные входные данные с человекочитаемой причиной.
+     Invalid(&'static str),
+ }
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/export.rs b/repo/shipyard-core/crates/shipyard-core/src/export.rs
+index 3da509c..746d558 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/export.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/export.rs
+@@ -6,7 +6,7 @@
+ //!
+ //! Единицы в DTO — «человеческие», внутри ядра — СИ. Граница перевода — здесь.
+ 
+-use crate::flooding::{FloodingNetwork, FloodEventKind};
++use crate::flooding::{FloodEventKind, FloodingNetwork};
+ use crate::geometry::Hull;
+ use crate::hydrostatics::{
+     stability_warnings, FloatState, Hydrostatics, MassProperties, Warning, WarningLevel,
+@@ -255,7 +255,11 @@ pub fn beam_snapshot(report: &AnalysisReport) -> BeamSnapshot {
+         sigma_deck_mpa: report.sigma_deck.iter().map(|v| v / 1e6).collect(),
+         sigma_keel_mpa: report.sigma_keel.iter().map(|v| v / 1e6).collect(),
+         utilization: report.utilization.clone(),
+-        damage: report.damage.iter().map(|d| damage_str(*d).to_string()).collect(),
++        damage: report
++            .damage
++            .iter()
++            .map(|d| damage_str(*d).to_string())
++            .collect(),
+         critical_x_m: report.x[i],
+         max_utilization: report.max_utilization,
+         explain: report.explain(),
+@@ -266,8 +270,10 @@ pub fn beam_snapshot(report: &AnalysisReport) -> BeamSnapshot {
+ /// сумму моментов свободных поверхностей в потерю GM).
+ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> FloodingSnapshot {
+     let status = net.status();
+-    let fs_loss =
+-        crate::hydrostatics::free_surface_correction(net.free_surface_moment_sum(), submerged_volume);
++    let fs_loss = crate::hydrostatics::free_surface_correction(
++        net.free_surface_moment_sum(),
++        submerged_volume,
++    );
+     FloodingSnapshot {
+         time_s: net.time,
+         sea_level_m: net.sea_level,
+@@ -502,7 +508,14 @@ mod tests {
+     fn ship_state_snapshot_is_reproducible() {
+         let hull = Hull::barge("Баржа", 20.0, 6.0, 3.0, 11);
+         let mass = MassProperties::new(RHO_SEAWATER * 20.0 * 6.0 * 1.0, 1.5);
+-        let mut w = ShipWorld::at_equilibrium(hull, mass, RHO_SEAWATER, 1.0 / 120.0, IntegrationRule::Simpson).unwrap();
++        let mut w = ShipWorld::at_equilibrium(
++            hull,
++            mass,
++            RHO_SEAWATER,
++            1.0 / 120.0,
++            IntegrationRule::Simpson,
++        )
++        .unwrap();
+         w.run(2.0);
+         let a = ship_state(&w);
+         let b = ship_state(&w);
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/flooding/mod.rs b/repo/shipyard-core/crates/shipyard-core/src/flooding/mod.rs
+index 28fa509..04b1301 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/flooding/mod.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/flooding/mod.rs
+@@ -15,8 +15,9 @@ mod impact;
+ mod solver;
+ 
+ pub use impact::{
+-    apply_impacts, compute_impacts, Fragment, HullStatus, ImpactEvent, ImpactField, ImpactMaterials,
+-    ImpactOutcome, ImpactRecord, ImpactShape, ScheduledBreach, CRITICAL_RESERVE_FRACTION,
++    apply_impacts, compute_impacts, Fragment, HullStatus, ImpactEvent, ImpactField,
++    ImpactMaterials, ImpactOutcome, ImpactRecord, ImpactShape, ScheduledBreach,
++    CRITICAL_RESERVE_FRACTION,
+ };
+ pub use solver::{
+     analytic_drain_level, analytic_drain_time, fill_compartment, steady_head_for_pump,
+@@ -57,7 +58,13 @@ pub struct Compartment {
+ }
+ 
+ impl Compartment {
+-    pub fn new(name: impl Into<String>, length: f64, breadth: f64, base_z: f64, height: f64) -> Self {
++    pub fn new(
++        name: impl Into<String>,
++        length: f64,
++        breadth: f64,
++        base_z: f64,
++        height: f64,
++    ) -> Self {
+         let volume = length * breadth * height;
+         Self {
+             name: name.into(),
+@@ -108,7 +115,12 @@ impl Compartment {
+     /// `k` — безразмерный коэффициент формы/рваности (калибруется harness'ом).
+     /// Это НЕ бронепробиваемость де Марра (v2.5), а энергетическая оценка для
+     /// рифа/камня/осколка в MVP. Возвращает 0 при нулевой энергии/толщине.
+-    pub fn puncture_radius(energy_j: f64, material: &crate::materials::Material, thickness_m: f64, form_factor: f64) -> f64 {
++    pub fn puncture_radius(
++        energy_j: f64,
++        material: &crate::materials::Material,
++        thickness_m: f64,
++        form_factor: f64,
++    ) -> f64 {
+         if energy_j <= 0.0 || thickness_m <= 0.0 || form_factor <= 0.0 {
+             return 0.0;
+         }
+@@ -321,7 +333,13 @@ pub struct Pump {
+ }
+ 
+ impl Pump {
+-    pub fn new(name: impl Into<String>, from: usize, to: Port, capacity_m3s: f64, power_w: f64) -> Self {
++    pub fn new(
++        name: impl Into<String>,
++        from: usize,
++        to: Port,
++        capacity_m3s: f64,
++        power_w: f64,
++    ) -> Self {
+         Self {
+             name: name.into(),
+             from,
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/flooding/solver.rs b/repo/shipyard-core/crates/shipyard-core/src/flooding/solver.rs
+index ad02b61..ffd8068 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/flooding/solver.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/flooding/solver.rs
+@@ -129,9 +129,13 @@ impl FloodingNetwork {
+     /// Перенос объёма с ограничением по донору и приёмнику. Возвращает перенесённый объём.
+     fn transfer(&mut self, a: Port, b: Port, mut dv: f64, z: f64) -> f64 {
+         if dv > 0.0 {
+-            dv = dv.min(self.donor_available(a, z)).min(self.receiver_free(b));
++            dv = dv
++                .min(self.donor_available(a, z))
++                .min(self.receiver_free(b));
+         } else if dv < 0.0 {
+-            dv = -((-dv).min(self.donor_available(b, z)).min(self.receiver_free(a)));
++            dv = -((-dv)
++                .min(self.donor_available(b, z))
++                .min(self.receiver_free(a)));
+         } else {
+             return 0.0;
+         }
+@@ -175,8 +179,8 @@ impl FloodingNetwork {
+             .map(|c| c.volume())
+             .fold(f64::INFINITY, f64::min)
+             .max(1e-6);
+-        let n_sub = (((max_q * dt) / (MAX_FILL_STEP * min_vol)).ceil() as usize)
+-            .clamp(1, MAX_SUBSTEPS);
++        let n_sub =
++            (((max_q * dt) / (MAX_FILL_STEP * min_vol)).ceil() as usize).clamp(1, MAX_SUBSTEPS);
+         let h = dt / n_sub as f64;
+ 
+         let start_water: Vec<f64> = self.compartments.iter().map(|c| c.water).collect();
+@@ -347,10 +351,18 @@ mod tests {
+         let (l, b, h0) = (4.0, 3.0, 2.0);
+         let (cd, area) = (0.7, 0.02);
+         let mut net = FloodingNetwork::new(0.0);
+-        let tank = net.add_compartment(Compartment::new("Танк", l, b, 0.0, 3.0).with_water(l * b * h0));
++        let tank =
++            net.add_compartment(Compartment::new("Танк", l, b, 0.0, 3.0).with_water(l * b * h0));
+         net.add_opening(
+-            Opening::new("Донное отверстие", Port::Compartment(tank), Port::Sea, area, 0.0, OpeningKind::Valve)
+-                .with_cd(cd),
++            Opening::new(
++                "Донное отверстие",
++                Port::Compartment(tank),
++                Port::Sea,
++                area,
++                0.0,
++                OpeningKind::Valve,
++            )
++            .with_cd(cd),
+         );
+         let t_exp = analytic_drain_time(l * b, h0, cd, area);
+         let dt = 0.02;
+@@ -382,7 +394,14 @@ mod tests {
+         let mut net = FloodingNetwork::new(0.0);
+         let a = net.add_compartment(Compartment::new("A", 4.0, 3.0, 0.0, 3.0).with_water(24.0));
+         let b = net.add_compartment(Compartment::new("B", 4.0, 3.0, 0.0, 3.0).with_water(0.0));
+-        net.add_opening(Opening::new("Клапан", Port::Compartment(a), Port::Compartment(b), 0.05, 0.0, OpeningKind::Valve));
++        net.add_opening(Opening::new(
++            "Клапан",
++            Port::Compartment(a),
++            Port::Compartment(b),
++            0.05,
++            0.0,
++            OpeningKind::Valve,
++        ));
+         let total0 = net.total_water();
+         net.run(120.0, 0.05);
+         let la = net.compartments[a].level();
+@@ -422,11 +441,21 @@ mod tests {
+             }
+         }
+         let w_exp = 0.5 * (lo + hi);
+-        assert!((w_num - w_exp).abs() < 1e-3 * v, "w_num={w_num} w_exp={w_exp}");
++        assert!(
++            (w_num - w_exp).abs() < 1e-3 * v,
++            "w_num={w_num} w_exp={w_exp}"
++        );
+         assert!(w_num < v * 0.5, "воздушный карман должен остановить воду");
+ 
+         // Открыли вентиляцию → отсек заполняется до ватерлинии.
+-        net.add_opening(Opening::new("Вентиляция", Port::Compartment(c), Port::Sea, 0.05, height, OpeningKind::Vent));
++        net.add_opening(Opening::new(
++            "Вентиляция",
++            Port::Compartment(c),
++            Port::Sea,
++            0.05,
++            height,
++            OpeningKind::Vent,
++        ));
+         net.run(900.0, 0.05);
+         let level = net.compartments[c].level();
+         assert!((level - sea).abs() < 0.02, "level={level} sea={sea}");
+@@ -441,10 +470,17 @@ mod tests {
+         net.add_bulkhead(Bulkhead::new("ПБ-1", a, b, 1.5, 0.0));
+         net.breach(a, 0.08, 0.0);
+         let events = net.run(400.0, 0.05);
+-        assert!(events.iter().any(|e| e.kind == FloodEventKind::BulkheadDeformed));
+-        let rupture = events.iter().find(|e| e.kind == FloodEventKind::BulkheadRuptured);
++        assert!(events
++            .iter()
++            .any(|e| e.kind == FloodEventKind::BulkheadDeformed));
++        let rupture = events
++            .iter()
++            .find(|e| e.kind == FloodEventKind::BulkheadRuptured);
+         assert!(rupture.is_some(), "переборка должна сорваться");
+-        assert!(net.compartments[b].water > 1.0, "отсек B должен затопляться");
++        assert!(
++            net.compartments[b].water > 1.0,
++            "отсек B должен затопляться"
++        );
+         // Времена событий монотонны.
+         for w in events.windows(2) {
+             assert!(w[1].time >= w[0].time);
+@@ -477,7 +513,11 @@ mod tests {
+         );
+         assert!(net.energy_j > 0.0);
+         // Приток компенсируется насосом: уровень больше не растёт.
+-        assert!(net.last_net_flow[c].abs() < 1e-3, "q={}", net.last_net_flow[c]);
++        assert!(
++            net.last_net_flow[c].abs() < 1e-3,
++            "q={}",
++            net.last_net_flow[c]
++        );
+     }
+ 
+     /// Энергобюджет режет производительность насосов.
+@@ -502,7 +542,14 @@ mod tests {
+         let mut net = FloodingNetwork::new(2.0);
+         let a = net.add_compartment(Compartment::new("A", 4.0, 6.0, 0.0, 3.0));
+         let b = net.add_compartment(Compartment::new("B", 4.0, 6.0, 0.0, 3.0));
+-        net.add_opening(Opening::new("Дверь-1", Port::Compartment(a), Port::Compartment(b), 0.6, 0.0, OpeningKind::Door));
++        net.add_opening(Opening::new(
++            "Дверь-1",
++            Port::Compartment(a),
++            Port::Compartment(b),
++            0.6,
++            0.0,
++            OpeningKind::Door,
++        ));
+         net.breach(a, 0.05, 0.0);
+         assert!(net.set_opening_open("Дверь-1", false));
+         net.run(300.0, 0.05);
+@@ -521,7 +568,14 @@ mod tests {
+             let mut net = FloodingNetwork::new(2.0);
+             let a = net.add_compartment(Compartment::new("A", 4.0, 6.0, 0.0, 3.0));
+             let b = net.add_compartment(Compartment::new("B", 5.0, 6.0, 0.0, 3.0).sealed());
+-            net.add_opening(Opening::new("Дверь", Port::Compartment(a), Port::Compartment(b), 0.3, 0.2, OpeningKind::Door));
++            net.add_opening(Opening::new(
++                "Дверь",
++                Port::Compartment(a),
++                Port::Compartment(b),
++                0.3,
++                0.2,
++                OpeningKind::Door,
++            ));
+             net.add_bulkhead(Bulkhead::new("ПБ", a, b, 1.2, 0.0));
+             net.breach(a, 0.06, 0.0);
+             net
+@@ -543,7 +597,14 @@ mod tests {
+         let a = net.add_compartment(Compartment::new("A", 3.0, 4.0, 0.0, 2.0));
+         let b = net.add_compartment(Compartment::new("B", 3.0, 4.0, 0.0, 2.0).sealed());
+         net.breach(a, 0.5, 0.0);
+-        net.add_opening(Opening::new("Люк", Port::Compartment(a), Port::Compartment(b), 0.5, 0.0, OpeningKind::Hatch));
++        net.add_opening(Opening::new(
++            "Люк",
++            Port::Compartment(a),
++            Port::Compartment(b),
++            0.5,
++            0.0,
++            OpeningKind::Hatch,
++        ));
+         for _ in 0..2000 {
+             net.step(0.1);
+             for c in &net.compartments {
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/geometry/hull.rs b/repo/shipyard-core/crates/shipyard-core/src/geometry/hull.rs
+index 1cef836..68321f6 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/geometry/hull.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/geometry/hull.rs
+@@ -101,7 +101,9 @@ impl Hull {
+                 return Err(CoreError::Invalid("толщина обшивки должна быть > 0"));
+             }
+             if !(0.0..=1.0).contains(&f.weld_quality) {
+-                return Err(CoreError::Invalid("качество шва должно быть в диапазоне 0..1"));
++                return Err(CoreError::Invalid(
++                    "качество шва должно быть в диапазоне 0..1",
++                ));
+             }
+         }
+         Ok(())
+@@ -145,7 +147,11 @@ impl Hull {
+     /// Полный замкнутый объём корпуса (запас плавучести), м³, правило трапеций.
+     pub fn enclosed_volume(&self) -> f64 {
+         let xs = self.stations();
+-        let areas: Vec<f64> = self.frames.iter().map(|f| super::area(&f.section)).collect();
++        let areas: Vec<f64> = self
++            .frames
++            .iter()
++            .map(|f| super::area(&f.section))
++            .collect();
+         crate::hydrostatics::integrate(&xs, &areas, crate::hydrostatics::IntegrationRule::Trapezoid)
+             .unwrap_or(0.0)
+     }
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/geometry/loft.rs b/repo/shipyard-core/crates/shipyard-core/src/geometry/loft.rs
+index 97028e9..c4273d5 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/geometry/loft.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/geometry/loft.rs
+@@ -100,7 +100,11 @@ fn resample(section: &[Point2D], n: usize) -> Vec<Point2D> {
+             let a = section[lo];
+             let b = section[(lo + 1) % m];
+             let seg = cum[lo + 1] - cum[lo];
+-            let t = if seg > 1e-12 { (target - cum[lo]) / seg } else { 0.0 };
++            let t = if seg > 1e-12 {
++                (target - cum[lo]) / seg
++            } else {
++                0.0
++            };
+             a.lerp(b, t.clamp(0.0, 1.0))
+         })
+         .collect()
+@@ -170,7 +174,9 @@ pub fn is_watertight(mesh: &LoftMesh) -> bool {
+         }
+     }
+     counts.values().all(|&c| c == 1)
+-        && counts.iter().all(|(&(a, b), _)| counts.contains_key(&(b, a)))
++        && counts
++            .iter()
++            .all(|(&(a, b), _)| counts.contains_key(&(b, a)))
+ }
+ 
+ #[cfg(test)]
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/geometry/polygon.rs b/repo/shipyard-core/crates/shipyard-core/src/geometry/polygon.rs
+index dd44f32..3395a83 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/geometry/polygon.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/geometry/polygon.rs
+@@ -120,9 +120,7 @@ pub fn perimeter(poly: &[Point2D]) -> f64 {
+     if n < 2 {
+         return 0.0;
+     }
+-    (0..n)
+-        .map(|i| (poly[(i + 1) % n] - poly[i]).length())
+-        .sum()
++    (0..n).map(|i| (poly[(i + 1) % n] - poly[i]).length()).sum()
+ }
+ 
+ pub fn bounds(poly: &[Point2D]) -> Bounds {
+@@ -193,7 +191,12 @@ pub fn mirror_starboard_half(half: &[Point2D]) -> Vec<Point2D> {
+     for p in half.iter().rev() {
+         let m = Point2D::new(-p.x, p.y);
+         // Не дублируем точки, лежащие на ДП.
+-        if m.x.abs() < 1e-12 && out.last().map(|l| (l.y - m.y).abs() < 1e-12).unwrap_or(false) {
++        if m.x.abs() < 1e-12
++            && out
++                .last()
++                .map(|l| (l.y - m.y).abs() < 1e-12)
++                .unwrap_or(false)
++        {
+             continue;
+         }
+         out.push(m);
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/hydrostatics/integrate.rs b/repo/shipyard-core/crates/shipyard-core/src/hydrostatics/integrate.rs
+index 278d49a..51d660a 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/hydrostatics/integrate.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/hydrostatics/integrate.rs
+@@ -18,7 +18,9 @@ pub enum IntegrationRule {
+ 
+ fn check(xs: &[f64], ys: &[f64], rule: IntegrationRule) -> Result<()> {
+     if xs.len() != ys.len() {
+-        return Err(CoreError::Invalid("длины массивов станций и значений не совпадают"));
++        return Err(CoreError::Invalid(
++            "длины массивов станций и значений не совпадают",
++        ));
+     }
+     if xs.len() < 2 {
+         return Err(CoreError::TooFewPoints {
+@@ -55,16 +57,16 @@ pub fn integrate(xs: &[f64], ys: &[f64], rule: IntegrationRule) -> Result<f64> {
+     match rule {
+         IntegrationRule::Trapezoid => {
+             let mut s = 0.0;
+-            for i in 0..n - 1 {
+-                s += 0.5 * (ys[i] + ys[i + 1]) * (xs[i + 1] - xs[i]);
++            for (y, x) in ys.windows(2).zip(xs.windows(2)) {
++                s += 0.5 * (y[0] + y[1]) * (x[1] - x[0]);
+             }
+             Ok(s)
+         }
+         IntegrationRule::Simpson => {
+             let h = (xs[n - 1] - xs[0]) / (n - 1) as f64;
+             let mut s = ys[0] + ys[n - 1];
+-            for i in 1..n - 1 {
+-                s += if i % 2 == 1 { 4.0 } else { 2.0 } * ys[i];
++            for (i, &y) in ys.iter().enumerate().take(n - 1).skip(1) {
++                s += if i % 2 == 1 { 4.0 } else { 2.0 } * y;
+             }
+             Ok(s * h / 3.0)
+         }
+@@ -108,9 +110,7 @@ mod tests {
+     use super::*;
+ 
+     fn grid(a: f64, b: f64, n: usize) -> Vec<f64> {
+-        (0..=n)
+-            .map(|i| a + (b - a) * i as f64 / n as f64)
+-            .collect()
++        (0..=n).map(|i| a + (b - a) * i as f64 / n as f64).collect()
+     }
+ 
+     /// Эталон: ∫₀¹ x² dx = 1/3. Симпсон точен, трапеции дают ровно +h²/6.
+@@ -161,7 +161,11 @@ mod tests {
+             let cum = cumulative(&xs, &ys, rule).unwrap();
+             for (x, f) in xs.iter().zip(&cum) {
+                 let exact = 1.0 - x.cos();
+-                let tol = if rule == IntegrationRule::Simpson { 1e-6 } else { 1e-3 };
++                let tol = if rule == IntegrationRule::Simpson {
++                    1e-6
++                } else {
++                    1e-3
++                };
+                 assert!((f - exact).abs() < tol, "rule={rule:?} x={x}");
+             }
+             // Кумулятивный интеграл в конце = полный интеграл.
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/hydrostatics/mod.rs b/repo/shipyard-core/crates/shipyard-core/src/hydrostatics/mod.rs
+index ede64f9..8509a26 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/hydrostatics/mod.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/hydrostatics/mod.rs
+@@ -227,7 +227,11 @@ pub fn submerged_sections(
+     plane: &WaterPlane,
+     sea: &SeaSurface,
+ ) -> Result<Vec<SubmergedSection>> {
+-    let profile: Vec<f64> = hull.frames.iter().map(|f| sea.elevation(f.station)).collect();
++    let profile: Vec<f64> = hull
++        .frames
++        .iter()
++        .map(|f| sea.elevation(f.station))
++        .collect();
+     submerged_sections_with_profile(hull, plane, &profile)
+ }
+ 
+@@ -240,7 +244,9 @@ pub fn submerged_sections_with_profile(
+ ) -> Result<Vec<SubmergedSection>> {
+     hull.validate()?;
+     if elevations.len() != hull.frames.len() {
+-        return Err(CoreError::Invalid("длина волнового профиля не совпадает с числом станций"));
++        return Err(CoreError::Invalid(
++            "длина волнового профиля не совпадает с числом станций",
++        ));
+     }
+     let compute_one = |(i, f): (usize, &crate::geometry::Frame)| -> SubmergedSection {
+         let local = plane.at_station(f.station);
+@@ -258,7 +264,12 @@ pub fn submerged_sections_with_profile(
+     #[cfg(feature = "parallel")]
+     {
+         use rayon::prelude::*;
+-        Ok(hull.frames.par_iter().enumerate().map(compute_one).collect())
++        Ok(hull
++            .frames
++            .par_iter()
++            .enumerate()
++            .map(compute_one)
++            .collect())
+     }
+     #[cfg(not(feature = "parallel"))]
+     {
+@@ -446,9 +457,7 @@ mod tests {
+         assert!((s.cwp - 1.0).abs() < 1e-12);
+         // Водоизмещение: Δ = ρgV.
+         assert!((s.displacement_kg(RHO_SEAWATER) - RHO_SEAWATER * L * B * T).abs() < 1e-6);
+-        assert!(
+-            (s.displacement_n(RHO_SEAWATER) - RHO_SEAWATER * GRAVITY * L * B * T).abs() < 1e-4
+-        );
++        assert!((s.displacement_n(RHO_SEAWATER) - RHO_SEAWATER * GRAVITY * L * B * T).abs() < 1e-4);
+     }
+ 
+     /// Оба правила интегрирования дают одинаковый ответ на барже
+@@ -532,6 +541,11 @@ mod tests {
+         let up = q.inverse_transform_vector(&Vec3::new(0.0, 0.0, 1.0));
+         let a = WaterPlane::from_body(up, 1.0);
+         let b = WaterPlane::from_heel_trim(1.0, heel, trim);
+-        assert!((a.normal - b.normal).norm() < 1e-12, "{:?} vs {:?}", a.normal, b.normal);
++        assert!(
++            (a.normal - b.normal).norm() < 1e-12,
++            "{:?} vs {:?}",
++            a.normal,
++            b.normal
++        );
+     }
+ }
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/hydrostatics/stability.rs b/repo/shipyard-core/crates/shipyard-core/src/hydrostatics/stability.rs
+index 4c5e8cd..3c797a6 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/hydrostatics/stability.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/hydrostatics/stability.rs
+@@ -252,7 +252,12 @@ pub fn solve_trim(
+ /// Полное равновесие: осадка + крен + дифферент.
+ /// MVP-решатель: попеременные бисекции по крену и дифференту (координатный спуск).
+ /// Для сильно связанных случаев (Фаза 1+) — заменить на Ньютон 2×2.
+-pub fn solve_float(hull: &Hull, mass: &MassProperties, rho: f64, rule: IntegrationRule) -> Result<FloatState> {
++pub fn solve_float(
++    hull: &Hull,
++    mass: &MassProperties,
++    rho: f64,
++    rule: IntegrationRule,
++) -> Result<FloatState> {
+     let (mut heel, mut trim) = (0.0, 0.0);
+     for _ in 0..16 {
+         let h = solve_heel(hull, mass, rho, trim, rule)?;
+@@ -326,8 +331,7 @@ pub fn stability_warnings(
+         out.push(Warning {
+             level: WarningLevel::Red,
+             code: "no_waterplane",
+-            message: "Ватерлиния выше палубы: корпус полностью погружён, остойчивости нет."
+-                .into(),
++            message: "Ватерлиния выше палубы: корпус полностью погружён, остойчивости нет.".into(),
+         });
+     }
+     if gm_eff < 0.0 {
+@@ -377,7 +381,10 @@ pub fn stability_warnings(
+             out.push(Warning {
+                 level: WarningLevel::Orange,
+                 code: "reserve_small",
+-                message: format!("Запас плавучести {:.0}%: маловато для волнения.", reserve * 100.0),
++                message: format!(
++                    "Запас плавучести {:.0}%: маловато для волнения.",
++                    reserve * 100.0
++                ),
+             });
+         }
+     }
+@@ -453,8 +460,13 @@ mod tests {
+         let h = barge();
+         let (t, kg) = (1.0, 1.5);
+         let mass = RHO * L * B * t;
+-        let st = solve_float(&h, &MassProperties::new(mass, kg), RHO, IntegrationRule::Trapezoid)
+-            .unwrap();
++        let st = solve_float(
++            &h,
++            &MassProperties::new(mass, kg),
++            RHO,
++            IntegrationRule::Trapezoid,
++        )
++        .unwrap();
+         let gm_exp = t / 2.0 + B * B / (12.0 * t) - kg;
+         assert!((st.gm - gm_exp).abs() < 1e-9, "gm={} exp={gm_exp}", st.gm);
+         assert!(st.heel.abs() < 1e-9);
+@@ -483,15 +495,24 @@ mod tests {
+             assert!(a < wall_sided_limit, "{deg}° вне области wall-sided");
+             let num = gz(&h, &mp, RHO, a, 0.0, IntegrationRule::Trapezoid).unwrap();
+             let exact = a.sin() * (gm + 0.5 * bm * a.tan().powi(2));
+-            assert!((num - exact).abs() < 1e-8, "deg={deg} num={num} exact={exact}");
++            assert!(
++                (num - exact).abs() < 1e-8,
++                "deg={deg} num={num} exact={exact}"
++            );
+         }
+         // За пределами wall-sided: киль противоположного борта вышел из воды,
+         // реальное плечо меньше наивной экстраполяции, но остойчивость ещё есть.
+         let a = 25.0_f64.to_radians();
+         let num = gz(&h, &mp, RHO, a, 0.0, IntegrationRule::Trapezoid).unwrap();
+         let naive = a.sin() * (gm + 0.5 * bm * a.tan().powi(2));
+-        assert!(num > 0.0, "GZ должен оставаться положительным до опрокидывания");
+-        assert!(num < naive, "после выхода киля из воды wall-sided завышает GZ");
++        assert!(
++            num > 0.0,
++            "GZ должен оставаться положительным до опрокидывания"
++        );
++        assert!(
++            num < naive,
++            "после выхода киля из воды wall-sided завышает GZ"
++        );
+     }
+ 
+     /// Эталон: крен от поперечного смещения груза.
+@@ -620,7 +641,8 @@ mod tests {
+             .shift_cargo_transverse(8_000.0, 2.5)
+             .shift_cargo_longitudinal(6_000.0, 4.0);
+         let st = solve_float(&h, &mp, RHO, IntegrationRule::Trapezoid).unwrap();
+-        let (f, mr, mp_) = equilibrium_residual(&h, &mp, &st, RHO, IntegrationRule::Trapezoid).unwrap();
++        let (f, mr, mp_) =
++            equilibrium_residual(&h, &mp, &st, RHO, IntegrationRule::Trapezoid).unwrap();
+         assert!(f.abs() < 1e-3, "force={f}");
+         assert!(mr.abs() < 1e-2, "roll moment={mr}");
+         assert!(mp_.abs() < 1e-2, "pitch moment={mp_}");
+@@ -632,7 +654,8 @@ mod tests {
+         let h = barge();
+         let mass = RHO * L * B * 1.0;
+         let mp = MassProperties::new(mass, 1.5);
+-        let hydro: Hydrostatics = compute(&h, &WaterPlane::upright(1.0), IntegrationRule::Trapezoid).unwrap();
++        let hydro: Hydrostatics =
++            compute(&h, &WaterPlane::upright(1.0), IntegrationRule::Trapezoid).unwrap();
+         let w = stability_warnings(&h, &hydro, &mp, 0.0);
+         assert!(w.iter().any(|x| x.level == WarningLevel::Green));
+         assert!(w.iter().all(|x| !x.message.is_empty()));
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/lib.rs b/repo/shipyard-core/crates/shipyard-core/src/lib.rs
+index 140eb31..1d6f22a 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/lib.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/lib.rs
+@@ -1,5 +1,11 @@
+ #![deny(unsafe_code)]
+ #![warn(missing_debug_implementations)]
++// Отрицённые сравнения `!(x > y)` в валидации ввода — намеренная идиома: они отвергают
++// и NaN, и выход за диапазон (NaN ложен в любом сравнении). Переписывание на
++// partial_cmp/is_nan многословнее без выигрыша в понятности, а семантика (NaN/±inf)
++// должна остаться точной. Стиль-линт осознанно разрешён на уровне крейта (ПАКЕТ 006);
++// на корректность он не влияет.
++#![allow(clippy::neg_cmp_op_on_partial_ord)]
+ //! # shipyard-core — физическое ядро «Шпангоут: Корпус и катастрофа»
+ //!
+ //! Движконезависимое, детерминированное ядро. Никакого рендера, никакого времени
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/simulation/body.rs b/repo/shipyard-core/crates/shipyard-core/src/simulation/body.rs
+index 12cec03..cfaed86 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/simulation/body.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/simulation/body.rs
+@@ -56,7 +56,12 @@ impl RigidBody6 {
+         self.velocity += force_world * (dt / self.mass);
+         self.position += self.velocity * dt;
+         self.angular_velocity += self.inv_inertia_world() * torque_world * dt;
+-        let w = nalgebra::Quaternion::new(0.0, self.angular_velocity.x, self.angular_velocity.y, self.angular_velocity.z);
++        let w = nalgebra::Quaternion::new(
++            0.0,
++            self.angular_velocity.x,
++            self.angular_velocity.y,
++            self.angular_velocity.z,
++        );
+         let q = self.orientation.into_inner();
+         let dq = (w * q) * (0.5 * dt);
+         self.orientation = UnitQuaternion::new_normalize(nalgebra::Quaternion::from_parts(
+@@ -72,7 +77,8 @@ impl RigidBody6 {
+ 
+     #[inline]
+     pub fn world_to_body(&self, p: Vec3) -> Vec3 {
+-        self.orientation.inverse_transform_vector(&(p - self.position))
++        self.orientation
++            .inverse_transform_vector(&(p - self.position))
+     }
+ 
+     /// Мировой «верх», выраженный в связанных осях.
+@@ -84,7 +90,9 @@ impl RigidBody6 {
+ 
+     pub fn kinetic_energy(&self) -> f64 {
+         let lin = 0.5 * self.mass * self.velocity.norm_squared();
+-        let w = self.orientation.inverse_transform_vector(&self.angular_velocity);
++        let w = self
++            .orientation
++            .inverse_transform_vector(&self.angular_velocity);
+         let rot = 0.5
+             * (self.inertia_body.x * w.x * w.x
+                 + self.inertia_body.y * w.y * w.y
+@@ -102,10 +110,19 @@ impl RigidBody6 {
+             }
+         };
+         for v in [
+-            self.position.x, self.position.y, self.position.z,
+-            self.velocity.x, self.velocity.y, self.velocity.z,
+-            self.orientation.i, self.orientation.j, self.orientation.k, self.orientation.w,
+-            self.angular_velocity.x, self.angular_velocity.y, self.angular_velocity.z,
++            self.position.x,
++            self.position.y,
++            self.position.z,
++            self.velocity.x,
++            self.velocity.y,
++            self.velocity.z,
++            self.orientation.i,
++            self.orientation.j,
++            self.orientation.k,
++            self.orientation.w,
++            self.angular_velocity.x,
++            self.angular_velocity.y,
++            self.angular_velocity.z,
+         ] {
+             push(v);
+         }
+@@ -137,10 +154,17 @@ mod tests {
+         let err1 = (b.position.z + 0.5 * GRAVITY * t * t).abs();
+         let mut c = RigidBody6::new(1000.0, Vec3::new(1.0, 1.0, 1.0));
+         for _ in 0..(n * 10) {
+-            c.integrate(dt / 10.0, Vec3::new(0.0, 0.0, -1000.0 * GRAVITY), Vec3::zeros());
++            c.integrate(
++                dt / 10.0,
++                Vec3::new(0.0, 0.0, -1000.0 * GRAVITY),
++                Vec3::zeros(),
++            );
+         }
+         let err2 = (c.position.z + 0.5 * GRAVITY * t * t).abs();
+-        assert!(err2 < err1 / 5.0, "первый порядок сходимости: {err1} → {err2}");
++        assert!(
++            err2 < err1 / 5.0,
++            "первый порядок сходимости: {err1} → {err2}"
++        );
+     }
+ 
+     /// Эталон: свободное вращение вокруг главной оси — ω постоянна,
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/simulation/debris.rs b/repo/shipyard-core/crates/shipyard-core/src/simulation/debris.rs
+index dc9935b..e9fd468 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/simulation/debris.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/simulation/debris.rs
+@@ -219,14 +219,8 @@ impl DebrisField {
+             body.orientation = world.body.orientation;
+             body.velocity = world.body.velocity + world.body.angular_velocity.cross(&r);
+             body.angular_velocity = world.body.angular_velocity;
+-            let mut frag = ShipWorld::from_body_state(
+-                hull,
+-                mass,
+-                world.rho,
+-                world.clock.dt,
+-                world.rule,
+-                body,
+-            );
++            let mut frag =
++                ShipWorld::from_body_state(hull, mass, world.rho, world.clock.dt, world.rule, body);
+             frag.water_level = world.water_level;
+             frag.sea = world.sea;
+             frag.wave_field = world.wave_field.clone();
+@@ -378,13 +372,10 @@ mod tests {
+         let cuts = w.structure.as_ref().unwrap().beam.rupture_stations();
+         let st = w.structure.as_ref().unwrap();
+         let xs: Vec<f64> = st.beam.stations.iter().map(|s| s.x).collect();
+-        let full = crate::hydrostatics::integrate(
+-            &xs,
+-            &st.dry_weight_per_m,
+-            IntegrationRule::Trapezoid,
+-        )
+-        .unwrap()
+-            / GRAVITY;
++        let full =
++            crate::hydrostatics::integrate(&xs, &st.dry_weight_per_m, IntegrationRule::Trapezoid)
++                .unwrap()
++                / GRAVITY;
+         let field = DebrisField::from_world(&w, &cuts).unwrap();
+         assert!((field.total_dry_mass() - full).abs() < 1e-6 * full);
+     }
+@@ -453,7 +444,11 @@ mod tests {
+         assert_eq!(w.hull_status, crate::flooding::HullStatus::Broken);
+         assert!(field.total_water() > 0.0, "срез должен затопить фрагменты");
+         let big = field.largest().unwrap();
+-        assert!(big.draft() > T + 0.05, "фрагмент должен тонуть: draft={}", big.draft());
++        assert!(
++            big.draft() > T + 0.05,
++            "фрагмент должен тонуть: draft={}",
++            big.draft()
++        );
+         // Часы фрагментов синхронизированы с родителем.
+         for f in &field.fragments {
+             assert_eq!(f.clock.tick, w.clock.tick);
+@@ -501,7 +496,6 @@ mod tests {
+         assert!(!crate::export::to_json(&dto2).contains("debris"));
+     }
+ 
+-
+     /// Волновое поле наследуется фрагментами (единый источник η).
+     #[test]
+     fn fragments_inherit_wave_field() {
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/simulation/mod.rs b/repo/shipyard-core/crates/shipyard-core/src/simulation/mod.rs
+index 3c0e02f..68425c9 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/simulation/mod.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/simulation/mod.rs
+@@ -4,15 +4,15 @@
+ 
+ mod blackbox;
+ mod body;
+-mod debris;
+ mod clock;
++mod debris;
+ mod replay;
+ mod world;
+ 
+ pub use blackbox::{BlackBox, BlackBoxEvent, BlackBoxFrame};
+-pub use debris::DebrisField;
+ pub use body::{box_inertia, RigidBody6};
+ pub use clock::FixedClock;
++pub use debris::DebrisField;
+ pub use replay::{record, replay, ReplayInput, ReplayLog, ReplayVerification, ScheduledInput};
+ pub use world::{
+     Controls, Damping, HullSegment, ShipWorld, StepReport, StructuralEvent, StructureState,
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs b/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs
+index 1f58078..df03746 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs
+@@ -610,13 +610,18 @@ impl ShipWorld {
+ 
+     /// Ватерлиния в корабельной СК для текущего положения тела.
+     pub fn plane_now(&self) -> WaterPlane {
+-        WaterPlane::from_body(self.body.up_in_body(), self.water_level - self.origin_world().z)
++        WaterPlane::from_body(
++            self.body.up_in_body(),
++            self.water_level - self.origin_world().z,
++        )
+     }
+ 
+     pub fn hydrostatics_now(&self) -> Hydrostatics {
+         match self.sea_profile_now() {
+-            Some(profile) => compute_with_profile(&self.hull, &self.plane_now(), &profile, self.rule)
+-                .unwrap_or_default(),
++            Some(profile) => {
++                compute_with_profile(&self.hull, &self.plane_now(), &profile, self.rule)
++                    .unwrap_or_default()
++            }
+             None => compute_with_sea(&self.hull, &self.plane_now(), &self.sea, self.rule)
+                 .unwrap_or_default(),
+         }
+@@ -625,7 +630,10 @@ impl ShipWorld {
+     /// Курс (yaw вокруг мировой Z), рад: направление корабельной оси +X в горизонтальной
+     /// плоскости мира. Нужен для выборки волнового профиля вдоль корпуса.
+     pub fn heading(&self) -> f64 {
+-        let fwd = self.body.orientation.transform_vector(&Vec3::new(1.0, 0.0, 0.0));
++        let fwd = self
++            .body
++            .orientation
++            .transform_vector(&Vec3::new(1.0, 0.0, 0.0));
+         fwd.y.atan2(fwd.x)
+     }
+ 
+@@ -711,7 +719,10 @@ impl ShipWorld {
+             self.damping.linear.y * v.y + self.damping.quadratic.y * v.y.abs() * v.y,
+             self.damping.linear.z * v.z + self.damping.quadratic.z * v.z.abs() * v.z,
+         );
+-        let w_body = self.body.orientation.inverse_transform_vector(&self.body.angular_velocity);
++        let w_body = self
++            .body
++            .orientation
++            .inverse_transform_vector(&self.body.angular_velocity);
+         let damp_body = Vec3::new(
+             -self.damping.angular.x * w_body.x,
+             -self.damping.angular.y * w_body.y,
+@@ -721,11 +732,17 @@ impl ShipWorld {
+ 
+         // Тяга и руль (MVP: тяга вдоль ДП, руль даёт момент по рысканью).
+         if self.controls.thrust_n != 0.0 {
+-            let dir = self.body.orientation.transform_vector(&Vec3::new(1.0, 0.0, 0.0));
++            let dir = self
++                .body
++                .orientation
++                .transform_vector(&Vec3::new(1.0, 0.0, 0.0));
+             force += dir * self.controls.thrust_n;
+             let rudder_arm = 0.25 * self.hull.length();
+             let yaw = -self.controls.thrust_n * self.controls.rudder_rad.sin() * rudder_arm;
+-            torque += self.body.orientation.transform_vector(&Vec3::new(0.0, 0.0, yaw));
++            torque += self
++                .body
++                .orientation
++                .transform_vector(&Vec3::new(0.0, 0.0, yaw));
+         }
+ 
+         self.body.integrate(dt, force, torque);
+@@ -838,7 +855,14 @@ mod tests {
+         let hull = Hull::barge("Баржа", L, B, D, 11);
+         let mass = RHO_SEAWATER * L * B * T;
+         let mp = MassProperties::new(mass, 1.5);
+-        let mut w = ShipWorld::at_equilibrium(hull, mp, RHO_SEAWATER, 1.0 / 240.0, IntegrationRule::Trapezoid).unwrap();
++        let mut w = ShipWorld::at_equilibrium(
++            hull,
++            mp,
++            RHO_SEAWATER,
++            1.0 / 240.0,
++            IntegrationRule::Trapezoid,
++        )
++        .unwrap();
+         let c = Damping::heave_fraction(mass, RHO_SEAWATER, L * B, damping_zeta);
+         w.damping.linear.z = c;
+         w
+@@ -918,7 +942,14 @@ mod tests {
+         let hull = Hull::barge("Неваляшка", L, B, D, 11);
+         let mass = RHO_SEAWATER * L * B * T;
+         let mp = MassProperties::new(mass, 4.5); // KG > KM
+-        let mut w = ShipWorld::at_equilibrium(hull, mp, RHO_SEAWATER, 1.0 / 240.0, IntegrationRule::Trapezoid).unwrap();
++        let mut w = ShipWorld::at_equilibrium(
++            hull,
++            mp,
++            RHO_SEAWATER,
++            1.0 / 240.0,
++            IntegrationRule::Trapezoid,
++        )
++        .unwrap();
+         assert!(w.last_hydro.gm(mp.kg) < 0.0);
+         w.damping.angular.x = 1e5;
+         // Малейшее возмущение — 0.2°.
+@@ -928,7 +959,10 @@ mod tests {
+         w.body.position = origin + q.transform_vector(&mp.cg());
+         w.run(20.0);
+         let (heel, _) = w.attitude();
+-        assert!(heel.abs() > 10.0_f64.to_radians(), "heel={heel} — должно опрокинуться");
++        assert!(
++            heel.abs() > 10.0_f64.to_radians(),
++            "heel={heel} — должно опрокинуться"
++        );
+     }
+ 
+     /// Тяга разгоняет судно вперёд, руль поворачивает.
+@@ -967,14 +1001,24 @@ mod tests {
+         let hull = Hull::barge("Баржа", L, B, D, 11);
+         let mass = RHO_SEAWATER * L * B * T;
+         let mp = MassProperties::new(mass, 1.5).shift_cargo_transverse(10_000.0, 3.0);
+-        let mut w = ShipWorld::at_equilibrium(hull, mp, RHO_SEAWATER, 1.0 / 240.0, IntegrationRule::Trapezoid).unwrap();
++        let mut w = ShipWorld::at_equilibrium(
++            hull,
++            mp,
++            RHO_SEAWATER,
++            1.0 / 240.0,
++            IntegrationRule::Trapezoid,
++        )
++        .unwrap();
+         w.damping.angular.x = 3e6;
+         w.damping.linear.z = 3e5;
+         let static_heel = w.attitude().0;
+         w.run(60.0);
+         let (heel, _) = w.attitude();
+         assert!(heel > 0.0);
+-        assert!((heel - static_heel).abs() < 1e-3, "heel={heel} static={static_heel}");
++        assert!(
++            (heel - static_heel).abs() < 1e-3,
++            "heel={heel} static={static_heel}"
++        );
+     }
+ 
+     /// Волновое поле имеет приоритет над `sea`: профиль на станциях = `profile_along_hull`.
+@@ -993,7 +1037,10 @@ mod tests {
+         );
+         assert_eq!(prof, expect, "профиль физики обязан совпадать с полем");
+         w.clear_wave_field();
+-        assert!(w.sea_profile_now().is_none(), "после clear — снова упрощённый sea");
++        assert!(
++            w.sea_profile_now().is_none(),
++            "после clear — снова упрощённый sea"
++        );
+     }
+ 
+     /// Детерминизм с волновым полем: одинаковый seed → одинаковый хеш состояния после прогона.
+@@ -1018,8 +1065,13 @@ mod tests {
+         let hull = Hull::barge("Баржа", L, B, D, 11);
+         let mp = MassProperties::new(123_000.0, 1.5);
+         let mut w = ShipWorld::at_equilibrium(
+-            hull, mp, RHO_SEAWATER, 1.0 / 120.0, IntegrationRule::Simpson,
+-        ).unwrap();
++            hull,
++            mp,
++            RHO_SEAWATER,
++            1.0 / 120.0,
++            IntegrationRule::Simpson,
++        )
++        .unwrap();
+         let mass = w.mass.mass;
+         let awp = L * B;
+         w.damping.linear.z = Damping::heave_fraction(mass, RHO_SEAWATER, awp, 0.25);
+@@ -1028,7 +1080,11 @@ mod tests {
+         w.damping.angular = Vec3::new(mass * 25.0, mass * 25.0, mass * 10.0);
+         w.run(60.0);
+         assert_eq!(w.clock.tick, 7200);
+-        assert_eq!(w.state_hash(), 0xb17d_eaa8_baf4_ec81, "хеш Фазы 2 изменился!");
++        assert_eq!(
++            w.state_hash(),
++            0xb17d_eaa8_baf4_ec81,
++            "хеш Фазы 2 изменился!"
++        );
+         assert!((w.draft() - 1.0).abs() < 0.01);
+     }
+ 
+@@ -1038,8 +1094,13 @@ mod tests {
+         let hull = Hull::barge("Баржа", L, B, D, 11);
+         let mp = MassProperties::new(RHO_SEAWATER * L * B * T, 1.5);
+         let mut w = ShipWorld::at_equilibrium(
+-            hull, mp, RHO_SEAWATER, 1.0 / 120.0, IntegrationRule::Trapezoid,
+-        ).unwrap();
++            hull,
++            mp,
++            RHO_SEAWATER,
++            1.0 / 120.0,
++            IntegrationRule::Trapezoid,
++        )
++        .unwrap();
+         w.damping.linear.z = Damping::heave_fraction(mp.mass, RHO_SEAWATER, L * B, 0.5);
+         w.damping.angular.x = 3e6;
+         let mut net = FloodingNetwork::new(T);
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/structure/beam.rs b/repo/shipyard-core/crates/shipyard-core/src/structure/beam.rs
+index 2036fcb..84abb46 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/structure/beam.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/structure/beam.rs
+@@ -130,7 +130,11 @@ impl AnalysisReport {
+     pub fn explain(&self) -> String {
+         let i = self.critical_station;
+         let m = self.moment[i];
+-        let mode = if m < 0.0 { "перегиб/hogging" } else { "провис/sagging" };
++        let mode = if m < 0.0 {
++            "перегиб/hogging"
++        } else {
++            "провис/sagging"
++        };
+         let u = self.utilization[i];
+         let state = match self.damage[i] {
+             SectionDamage::Intact => "конструкция целая",
+@@ -230,7 +234,11 @@ impl BeamModel {
+         rho: f64,
+         rule: IntegrationRule,
+     ) -> Result<Self> {
+-        let profile: Vec<f64> = hull.frames.iter().map(|f| sea.elevation(f.station)).collect();
++        let profile: Vec<f64> = hull
++            .frames
++            .iter()
++            .map(|f| sea.elevation(f.station))
++            .collect();
+         Self::from_hull_profile(hull, plane, &profile, loads, rho, rule)
+     }
+ 
+@@ -306,7 +314,11 @@ impl BeamModel {
+             let sigma_max = sigma_deck[i].abs().max(sigma_keel[i].abs());
+             let ay = s.allow_yield();
+             let au = s.allow_ultimate();
+-            utilization[i] = if ay > 0.0 { sigma_max / ay } else { f64::INFINITY };
++            utilization[i] = if ay > 0.0 {
++                sigma_max / ay
++            } else {
++                f64::INFINITY
++            };
+ 
+             let mut state = s.damage;
+             if s.damage == SectionDamage::Ruptured {
+@@ -406,7 +418,11 @@ mod tests {
+             let v_exp = q0 * (k * x).sin() / k;
+             let m_exp = q0 * (1.0 - (k * x).cos()) / (k * k);
+             assert!((v[i] - v_exp).abs() < 1e-3 * q0 / k, "V at {x}");
+-            assert!((m[i] - m_exp).abs() < 1e-6 * q0 / (k * k), "M at {x}: {} vs {m_exp}", m[i]);
++            assert!(
++                (m[i] - m_exp).abs() < 1e-6 * q0 / (k * k),
++                "M at {x}: {} vs {m_exp}",
++                m[i]
++            );
+         }
+         // Свободные концы.
+         assert!(v[0].abs() < 1e-9 && v[xs.len() - 1].abs() < 1e-3);
+@@ -453,7 +469,10 @@ mod tests {
+         let q = distribute_point_loads(&xs, &loads).unwrap();
+         let total = integrate(&xs, &q, IntegrationRule::Trapezoid).unwrap();
+         let expected: f64 = loads.iter().map(|l| l.force_n).sum();
+-        assert!((total - expected).abs() < 1e-6 * expected, "{total} vs {expected}");
++        assert!(
++            (total - expected).abs() < 1e-6 * expected,
++            "{total} vs {expected}"
++        );
+     }
+ 
+     /// Баржа на спокойной воде с равномерным грузом: момент ≈ 0.
+@@ -522,7 +541,11 @@ mod tests {
+         .unwrap();
+         let rep = model.analyze(IntegrationRule::Trapezoid).unwrap();
+         let mid = rep.x.len() / 2;
+-        assert!(rep.moment[mid] < 0.0, "ожидался перегиб, M={}", rep.moment[mid]);
++        assert!(
++            rep.moment[mid] < 0.0,
++            "ожидался перегиб, M={}",
++            rep.moment[mid]
++        );
+         assert_eq!(rep.critical_station, mid);
+         // Палуба растянута при перегибе.
+         assert!(rep.sigma_deck[mid] > 0.0);
+@@ -570,19 +593,49 @@ mod tests {
+             .iter()
+             .map(|&x| PointLoad::from_mass(x, mass / hull.frames.len() as f64))
+             .collect();
+-        let crest = SeaSurface::Sine { amplitude: 0.6, length: l, phase: 0.0 };
+-        let trough = SeaSurface::Sine { amplitude: 0.6, length: l, phase: std::f64::consts::PI };
++        let crest = SeaSurface::Sine {
++            amplitude: 0.6,
++            length: l,
++            phase: 0.0,
++        };
++        let trough = SeaSurface::Sine {
++            amplitude: 0.6,
++            length: l,
++            phase: std::f64::consts::PI,
++        };
+         let mid = hull.frames.len() / 2;
+-        let a = BeamModel::from_hull(&hull, &WaterPlane::upright(1.0), &crest, &loads, RHO_SEAWATER, IntegrationRule::Trapezoid)
+-            .unwrap()
+-            .analyze(IntegrationRule::Trapezoid)
+-            .unwrap();
+-        let b_rep = BeamModel::from_hull(&hull, &WaterPlane::upright(1.0), &trough, &loads, RHO_SEAWATER, IntegrationRule::Trapezoid)
+-            .unwrap()
+-            .analyze(IntegrationRule::Trapezoid)
+-            .unwrap();
+-        assert!(a.moment[mid] < 0.0, "гребень → перегиб, M={}", a.moment[mid]);
+-        assert!(b_rep.moment[mid] > 0.0, "подошва → провис, M={}", b_rep.moment[mid]);
++        let a = BeamModel::from_hull(
++            &hull,
++            &WaterPlane::upright(1.0),
++            &crest,
++            &loads,
++            RHO_SEAWATER,
++            IntegrationRule::Trapezoid,
++        )
++        .unwrap()
++        .analyze(IntegrationRule::Trapezoid)
++        .unwrap();
++        let b_rep = BeamModel::from_hull(
++            &hull,
++            &WaterPlane::upright(1.0),
++            &trough,
++            &loads,
++            RHO_SEAWATER,
++            IntegrationRule::Trapezoid,
++        )
++        .unwrap()
++        .analyze(IntegrationRule::Trapezoid)
++        .unwrap();
++        assert!(
++            a.moment[mid] < 0.0,
++            "гребень → перегиб, M={}",
++            a.moment[mid]
++        );
++        assert!(
++            b_rep.moment[mid] > 0.0,
++            "подошва → провис, M={}",
++            b_rep.moment[mid]
++        );
+     }
+ 
+     /// Разрушение не заскриптовано: разрыв там, где σ превысила ultimate.
+@@ -591,22 +644,33 @@ mod tests {
+         let (l, b, d) = (20.0, 6.0, 3.0);
+         let mut hull = Hull::barge("Слабая баржа", l, b, d, 21);
+         // Ослабляем середину: обшивка 1 мм вместо 10 мм + качество шва 0.3.
+-        for i in 9..=11 {
+-            hull.frames[i].plate_thickness = 0.001;
+-            hull.frames[i].weld_quality = 0.3;
++        for f in &mut hull.frames[9..=11] {
++            f.plate_thickness = 0.001;
++            f.weld_quality = 0.3;
+         }
+         let mass = RHO_SEAWATER * l * b * 1.0;
+         let loads = vec![
+             PointLoad::from_mass(-l / 2.0, mass * 0.5),
+             PointLoad::from_mass(l / 2.0, mass * 0.5),
+         ];
+-        let mut model = BeamModel::from_hull(&hull, &WaterPlane::upright(1.0), &SeaSurface::Calm, &loads, RHO_SEAWATER, IntegrationRule::Trapezoid).unwrap();
++        let mut model = BeamModel::from_hull(
++            &hull,
++            &WaterPlane::upright(1.0),
++            &SeaSurface::Calm,
++            &loads,
++            RHO_SEAWATER,
++            IntegrationRule::Trapezoid,
++        )
++        .unwrap();
+         let rep = model.analyze(IntegrationRule::Trapezoid).unwrap();
+         assert!(rep.max_utilization > 1.0, "u={}", rep.max_utilization);
+         assert!(rep.events.iter().any(|e| e.kind == DamageKind::Rupture));
+         // Все события — в ослабленной зоне.
+         for e in &rep.events {
+-            assert!((9..=11).contains(&e.station_index), "событие вне слабой зоны: {e:?}");
++            assert!(
++                (9..=11).contains(&e.station_index),
++                "событие вне слабой зоны: {e:?}"
++            );
+         }
+         model.apply_damage(&rep);
+         assert!(!model.rupture_stations().is_empty());
+@@ -627,7 +691,15 @@ mod tests {
+             PointLoad::from_mass(-l / 2.0, mass * 0.3),
+             PointLoad::from_mass(l / 2.0, mass * 0.3),
+         ];
+-        let mut model = BeamModel::from_hull(&hull, &WaterPlane::upright(1.0), &SeaSurface::Calm, &loads, RHO_SEAWATER, IntegrationRule::Trapezoid).unwrap();
++        let mut model = BeamModel::from_hull(
++            &hull,
++            &WaterPlane::upright(1.0),
++            &SeaSurface::Calm,
++            &loads,
++            RHO_SEAWATER,
++            IntegrationRule::Trapezoid,
++        )
++        .unwrap();
+         let before = model.analyze(IntegrationRule::Trapezoid).unwrap();
+         let mid = model.stations.len() / 2;
+         model.stations[mid].damage = SectionDamage::Cracked;
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/structure/section.rs b/repo/shipyard-core/crates/shipyard-core/src/structure/section.rs
+index 1bbcad5..ba57c30 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/structure/section.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/structure/section.rs
+@@ -116,7 +116,11 @@ mod tests {
+         let i_exp = t * b * h * h / 2.0 + t * h.powi(3) / 6.0;
+         assert!((s.area - a_exp).abs() < 1e-12);
+         assert!((s.centroid.y - h / 2.0).abs() < 1e-12);
+-        assert!((s.i_about_x - i_exp).abs() < 1e-12, "I={} exp={i_exp}", s.i_about_x);
++        assert!(
++            (s.i_about_x - i_exp).abs() < 1e-12,
++            "I={} exp={i_exp}",
++            s.i_about_x
++        );
+         assert!((s.z_deck - i_exp / (h / 2.0)).abs() < 1e-12);
+         assert!((s.z_keel - s.z_deck).abs() < 1e-12);
+         // Вертикальная ось: I_y = t·h·b²/2 + t·b³/6.
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/wave/mod.rs b/repo/shipyard-core/crates/shipyard-core/src/wave/mod.rs
+index e63b3ff..af50036 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/wave/mod.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/wave/mod.rs
+@@ -40,7 +40,13 @@ pub struct WaveComponent {
+ 
+ impl WaveComponent {
+     /// Компонента из длины волны и направления; ω по дисперсии глубокой воды.
+-    pub fn from_wavelength(length: f64, direction: f64, amplitude: f64, steepness: f64, phase: f64) -> Self {
++    pub fn from_wavelength(
++        length: f64,
++        direction: f64,
++        amplitude: f64,
++        steepness: f64,
++        phase: f64,
++    ) -> Self {
+         let wavenumber = std::f64::consts::TAU / length;
+         Self {
+             direction,
+@@ -55,7 +61,8 @@ impl WaveComponent {
+     /// Фаза ψ в точке (x, y) в момент t.
+     #[inline]
+     pub fn phase_at(&self, x: f64, y: f64, t: f64) -> f64 {
+-        self.wavenumber * (x * self.direction.cos() + y * self.direction.sin()) - self.omega * t + self.phase
++        self.wavenumber * (x * self.direction.cos() + y * self.direction.sin()) - self.omega * t
++            + self.phase
+     }
+ 
+     /// Дисперсия глубокой воды: ω² = g·k (эталон для тестов).
+@@ -77,13 +84,23 @@ impl WaveField {
+     }
+ 
+     /// Одна монохроматическая компонента (удобно для эталонных тестов).
+-    pub fn monochromatic(length: f64, direction: f64, amplitude: f64, steepness: f64, phase: f64) -> Self {
+-        Self::new(vec![WaveComponent::from_wavelength(length, direction, amplitude, steepness, phase)])
++    pub fn monochromatic(
++        length: f64,
++        direction: f64,
++        amplitude: f64,
++        steepness: f64,
++        phase: f64,
++    ) -> Self {
++        Self::new(vec![WaveComponent::from_wavelength(
++            length, direction, amplitude, steepness, phase,
++        )])
+     }
+ 
+     /// Уровень воды η(x, y, t) = Σ A·cos ψ. Физика MVP берёт только это.
+     pub fn elevation(&self, x: f64, y: f64, t: f64) -> f64 {
+-        self.components.iter().fold(0.0, |acc, c| acc + c.amplitude * c.phase_at(x, y, t).cos())
++        self.components
++            .iter()
++            .fold(0.0, |acc, c| acc + c.amplitude * c.phase_at(x, y, t).cos())
+     }
+ 
+     /// Полное смещение Герстнера: возвращает СМЕЩЁННУЮ позицию (x+dx, y+dy, η)
+@@ -142,7 +159,13 @@ impl WaveField {
+     /// Выборка η на станциях судна — это то, чем кормится физика (hogging/sagging).
+     /// `heading` — курс (рад, yaw вокруг мировой Z), `position` — начало корабельной СК
+     /// в мире [x,y,z]. Станция s → мировая горизонтальная точка (pos.x + s·cos h, pos.y + s·sin h).
+-    pub fn profile_along_hull(&self, stations: &[f64], heading: f64, position: [f64; 3], t: f64) -> Vec<f64> {
++    pub fn profile_along_hull(
++        &self,
++        stations: &[f64],
++        heading: f64,
++        position: [f64; 3],
++        t: f64,
++    ) -> Vec<f64> {
+         let (sh, ch) = heading.sin_cos();
+         stations
+             .iter()
+@@ -152,7 +175,9 @@ impl WaveField {
+ 
+     /// Нулевой момент спектра m0 = Σ A²/2 (дисперсия уровня).
+     pub fn m0(&self) -> f64 {
+-        self.components.iter().fold(0.0, |acc, c| acc + 0.5 * c.amplitude * c.amplitude)
++        self.components
++            .iter()
++            .fold(0.0, |acc, c| acc + 0.5 * c.amplitude * c.amplitude)
+     }
+ 
+     /// Значимая высота волны H_s = 4·√m0, м.
+@@ -164,7 +189,14 @@ impl WaveField {
+     pub fn components_hash(&self) -> u64 {
+         let mut h: u64 = 0xcbf29ce484222325;
+         for c in &self.components {
+-            for v in [c.direction, c.amplitude, c.steepness, c.wavenumber, c.omega, c.phase] {
++            for v in [
++                c.direction,
++                c.amplitude,
++                c.steepness,
++                c.wavenumber,
++                c.omega,
++                c.phase,
++            ] {
+                 for b in v.to_le_bytes() {
+                     h ^= b as u64;
+                     h = h.wrapping_mul(0x100000001b3);
+@@ -196,7 +228,11 @@ impl WaveField {
+     /// Юниформы по контракту v6 §9.7: структурированная обёртка над `to_f32_arrays`.
+     pub fn to_uniforms(&self) -> WaveUniforms {
+         let (waves_a, waves_b) = self.to_f32_arrays();
+-        WaveUniforms { wave_count: self.components.len(), waves_a, waves_b }
++        WaveUniforms {
++            wave_count: self.components.len(),
++            waves_a,
++            waves_b,
++        }
+     }
+ 
+     /// JSON-контракт юниформов (для моста/отладки).
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/wave/spectrum.rs b/repo/shipyard-core/crates/shipyard-core/src/wave/spectrum.rs
+index eaffe7e..b24cf81 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/wave/spectrum.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/wave/spectrum.rs
+@@ -60,7 +60,13 @@ impl Default for Spectrum {
+ 
+ impl Spectrum {
+     pub fn new(model: SpectrumModel, wind_speed: f64, fetch: f64, seed: u64) -> Self {
+-        Self { model, wind_speed, fetch, seed, ..Default::default() }
++        Self {
++            model,
++            wind_speed,
++            fetch,
++            seed,
++            ..Default::default()
++        }
+     }
+ 
+     /// Пиковая круговая частота ω_p, рад/с.
+@@ -201,8 +207,15 @@ mod tests {
+     #[test]
+     fn steepness_budget_is_respected() {
+         let f = Spectrum::new(SpectrumModel::JonswapLite, 14.0, 20_000.0, 3).generate();
+-        let total: f64 = f.components.iter().map(|c| c.steepness * c.wavenumber * c.amplitude).sum();
+-        assert!((total - 0.7).abs() < 1e-9, "Σ Q·k·A = {total}, ожидалось 0.7");
++        let total: f64 = f
++            .components
++            .iter()
++            .map(|c| c.steepness * c.wavenumber * c.amplitude)
++            .sum();
++        assert!(
++            (total - 0.7).abs() < 1e-9,
++            "Σ Q·k·A = {total}, ожидалось 0.7"
++        );
+     }
+ 
+     /// Эталон: H_s = 4·√m0 совпадает с измеренной по 1000 семплам η в фиксированной точке.
+@@ -223,6 +236,9 @@ mod tests {
+         let var = sum_sq / n as f64 - mean * mean;
+         let hs_measured = 4.0 * var.sqrt();
+         let rel = (hs_measured - hs_theory).abs() / hs_theory;
+-        assert!(rel < 0.05, "H_s теор={hs_theory:.4} измер={hs_measured:.4} отн={rel:.4}");
++        assert!(
++            rel < 0.05,
++            "H_s теор={hs_theory:.4} измер={hs_measured:.4} отн={rel:.4}"
++        );
+     }
+ }
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/wave/tests.rs b/repo/shipyard-core/crates/shipyard-core/src/wave/tests.rs
+index 4f356ce..cda364c 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/wave/tests.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/wave/tests.rs
+@@ -16,10 +16,19 @@ fn determinism_hash_and_eta_grid() {
+     let spec = Spectrum::new(SpectrumModel::JonswapLite, 11.0, 25_000.0, 123);
+     let a = spec.generate();
+     let b = spec.generate();
+-    assert_eq!(a.components_hash(), b.components_hash(), "хеш компонент обязан совпадать");
++    assert_eq!(
++        a.components_hash(),
++        b.components_hash(),
++        "хеш компонент обязан совпадать"
++    );
+     for i in 0..=600 {
+         let t = i as f64 / 60.0;
+-        approx(a.elevation(3.0, -2.0, t), b.elevation(3.0, -2.0, t), 1e-15, "η grid");
++        approx(
++            a.elevation(3.0, -2.0, t),
++            b.elevation(3.0, -2.0, t),
++            1e-15,
++            "η grid",
++        );
+     }
+ }
+ 
+@@ -46,7 +55,13 @@ fn monochromatic_matches_analytic() {
+ fn normal_matches_finite_difference_of_displacement() {
+     let f = WaveField::monochromatic(12.0, 0.4, 0.7, 0.6, 0.2);
+     let eps = 1e-5;
+-    for &(x, y, t) in &[(0.0, 0.0, 0.0), (3.0, 1.0, 0.5), (-4.0, 2.0, 1.3), (6.0, -3.0, 2.1), (1.5, 4.0, 0.7)] {
++    for &(x, y, t) in &[
++        (0.0, 0.0, 0.0),
++        (3.0, 1.0, 0.5),
++        (-4.0, 2.0, 1.3),
++        (6.0, -3.0, 2.1),
++        (1.5, 4.0, 0.7),
++    ] {
+         let px = f.displacement(x + eps, y, t);
+         let mx = f.displacement(x - eps, y, t);
+         let py = f.displacement(x, y + eps, t);
+@@ -136,8 +151,18 @@ fn uniforms_contract() {
+     assert_eq!(u.waves_a.len(), 4 * u.wave_count);
+     assert_eq!(u.waves_b.len(), 4 * u.wave_count);
+     let c = &f.components[0];
+-    approx(u.waves_a[0] as f64, c.direction.cos(), 1e-6, "waves_a dir.x");
+-    approx(u.waves_a[1] as f64, c.direction.sin(), 1e-6, "waves_a dir.y");
++    approx(
++        u.waves_a[0] as f64,
++        c.direction.cos(),
++        1e-6,
++        "waves_a dir.x",
++    );
++    approx(
++        u.waves_a[1] as f64,
++        c.direction.sin(),
++        1e-6,
++        "waves_a dir.y",
++    );
+     approx(u.waves_a[2] as f64, c.amplitude, 1e-6, "waves_a A");
+     approx(u.waves_a[3] as f64, c.steepness, 1e-6, "waves_a Q");
+     approx(u.waves_b[0] as f64, c.wavenumber, 1e-6, "waves_b k");
+@@ -172,14 +197,36 @@ fn wave_crest_amidships_hogging_trough_sagging() {
+     let pos = [0.0, 0.0, 0.0];
+     let pc = crest.profile_along_hull(&stations, 0.0, pos, 0.0);
+     let pt = trough.profile_along_hull(&stations, 0.0, pos, 0.0);
+-    let a = BeamModel::from_hull_profile(&hull, &plane, &pc, &loads, RHO_SEAWATER, IntegrationRule::Trapezoid)
+-        .unwrap()
+-        .analyze(IntegrationRule::Trapezoid)
+-        .unwrap();
+-    let b_rep = BeamModel::from_hull_profile(&hull, &plane, &pt, &loads, RHO_SEAWATER, IntegrationRule::Trapezoid)
+-        .unwrap()
+-        .analyze(IntegrationRule::Trapezoid)
+-        .unwrap();
+-    assert!(a.moment[mid] < 0.0, "гребень → перегиб, M={}", a.moment[mid]);
+-    assert!(b_rep.moment[mid] > 0.0, "подошва → провис, M={}", b_rep.moment[mid]);
++    let a = BeamModel::from_hull_profile(
++        &hull,
++        &plane,
++        &pc,
++        &loads,
++        RHO_SEAWATER,
++        IntegrationRule::Trapezoid,
++    )
++    .unwrap()
++    .analyze(IntegrationRule::Trapezoid)
++    .unwrap();
++    let b_rep = BeamModel::from_hull_profile(
++        &hull,
++        &plane,
++        &pt,
++        &loads,
++        RHO_SEAWATER,
++        IntegrationRule::Trapezoid,
++    )
++    .unwrap()
++    .analyze(IntegrationRule::Trapezoid)
++    .unwrap();
++    assert!(
++        a.moment[mid] < 0.0,
++        "гребень → перегиб, M={}",
++        a.moment[mid]
++    );
++    assert!(
++        b_rep.moment[mid] > 0.0,
++        "подошва → провис, M={}",
++        b_rep.moment[mid]
++    );
+ }
+diff --git a/repo/shipyard-core/crates/shipyard-harness/src/main.rs b/repo/shipyard-core/crates/shipyard-harness/src/main.rs
+index d24c1c4..632cbfc 100644
+--- a/repo/shipyard-core/crates/shipyard-harness/src/main.rs
++++ b/repo/shipyard-core/crates/shipyard-harness/src/main.rs
+@@ -10,9 +10,7 @@ use shipyard_core::flooding::{
+     Bulkhead, Compartment, FloodingNetwork, HullStatus, ImpactEvent, ImpactField, ImpactMaterials,
+     ImpactShape, Opening, OpeningKind, Port, Pump,
+ };
+-use shipyard_core::geometry::{
+-    clip_half_plane, section_properties, HalfPlane, Hull, Point2D,
+-};
++use shipyard_core::geometry::{clip_half_plane, section_properties, HalfPlane, Hull, Point2D};
+ use shipyard_core::hydrostatics::{
+     self, compute, gz, solve_float, solve_heel, solve_sinkage, solve_trim, IntegrationRule,
+     MassProperties, SeaSurface, WaterPlane,
+@@ -58,8 +56,20 @@ fn mass() -> f64 {
+ 
+ fn main() {
+     let mut cases: Vec<Case> = Vec::new();
+-    let mut add = |group: &'static str, name: &str, unit: &'static str, numeric: f64, analytic: f64, tol: f64| {
+-        cases.push(Case { group, name: name.to_string(), unit, numeric, analytic, tol });
++    let mut add = |group: &'static str,
++                   name: &str,
++                   unit: &'static str,
++                   numeric: f64,
++                   analytic: f64,
++                   tol: f64| {
++        cases.push(Case {
++            group,
++            name: name.to_string(),
++            unit,
++            numeric,
++            analytic,
++            tol,
++        });
+     };
+ 
+     // ---------- ГЕОМЕТРИЯ ----------
+@@ -70,50 +80,157 @@ fn main() {
+         Point2D::new(-3.0, 3.0),
+     ];
+     let s = section_properties(&rect);
+-    add("геометрия", "площадь прямоугольника 6×3", "м²", s.area, 18.0, 1e-12);
+-    add("геометрия", "I_x прямоугольника = b·h³/12", "м⁴", s.i_about_x, 6.0 * 27.0 / 12.0, 1e-12);
+-    let tri = vec![Point2D::new(0.0, 0.0), Point2D::new(4.0, 0.0), Point2D::new(0.0, 3.0)];
++    add(
++        "геометрия",
++        "площадь прямоугольника 6×3",
++        "м²",
++        s.area,
++        18.0,
++        1e-12,
++    );
++    add(
++        "геометрия",
++        "I_x прямоугольника = b·h³/12",
++        "м⁴",
++        s.i_about_x,
++        6.0 * 27.0 / 12.0,
++        1e-12,
++    );
++    let tri = vec![
++        Point2D::new(0.0, 0.0),
++        Point2D::new(4.0, 0.0),
++        Point2D::new(0.0, 3.0),
++    ];
+     let st = section_properties(&tri);
+-    add("геометрия", "площадь треугольника = b·h/2", "м²", st.area, 6.0, 1e-12);
+-    add("геометрия", "I_x треугольника = b·h³/36", "м⁴", st.i_about_x, 4.0 * 27.0 / 36.0, 1e-12);
++    add(
++        "геометрия",
++        "площадь треугольника = b·h/2",
++        "м²",
++        st.area,
++        6.0,
++        1e-12,
++    );
++    add(
++        "геометрия",
++        "I_x треугольника = b·h³/36",
++        "м⁴",
++        st.i_about_x,
++        4.0 * 27.0 / 36.0,
++        1e-12,
++    );
+     let trap = vec![
+         Point2D::new(-3.0, 0.0),
+         Point2D::new(3.0, 0.0),
+         Point2D::new(1.0, 4.0),
+         Point2D::new(-1.0, 4.0),
+     ];
+-    add("геометрия", "площадь трапеции = (a+b)h/2", "м²", section_properties(&trap).area, (6.0 + 2.0) * 4.0 / 2.0, 1e-12);
++    add(
++        "геометрия",
++        "площадь трапеции = (a+b)h/2",
++        "м²",
++        section_properties(&trap).area,
++        (6.0 + 2.0) * 4.0 / 2.0,
++        1e-12,
++    );
+     let heel = 0.2_f64;
+     let heeled = section_properties(&clip_half_plane(&rect, &HalfPlane::heeled(heel, 1.0)));
+-    add("клиппинг", "накренённое сечение A = B·d/cos φ", "м²", heeled.area, 6.0 / heel.cos(), 1e-10);
+-    add("клиппинг", "погружённый + надводный = полный", "м²",
++    add(
++        "клиппинг",
++        "накренённое сечение A = B·d/cos φ",
++        "м²",
++        heeled.area,
++        6.0 / heel.cos(),
++        1e-10,
++    );
++    add(
++        "клиппинг",
++        "погружённый + надводный = полный",
++        "м²",
+         section_properties(&clip_half_plane(&rect, &HalfPlane::upright(1.3))).area
+             + section_properties(&clip_half_plane(&rect, &HalfPlane::upright(1.3).flipped())).area,
+-        18.0, 1e-9);
++        18.0,
++        1e-9,
++    );
+ 
+     // ---------- ГИДРОСТАТИКА ----------
+     let hull = barge();
+     let m = mass();
+     let mp = MassProperties::new(m, KG);
+     let h = compute(&hull, &WaterPlane::upright(T), RULE).unwrap();
+-    add("гидростатика", "объём V = L·B·T", "м³", h.volume, L * B * T, 1e-9);
++    add(
++        "гидростатика",
++        "объём V = L·B·T",
++        "м³",
++        h.volume,
++        L * B * T,
++        1e-9,
++    );
+     add("гидростатика", "ЦВ: KB = T/2", "м", h.kb, T / 2.0, 1e-12);
+-    add("гидростатика", "площадь ватерлинии = L·B", "м²", h.awp, L * B, 1e-9);
+-    add("гидростатика", "I_T = L·B³/12", "м⁴", h.i_t, L * B.powi(3) / 12.0, 1e-8);
+-    add("гидростатика", "I_L = B·L³/12", "м⁴", h.i_l, B * L.powi(3) / 12.0, 1e-7);
+-    add("гидростатика", "BM = B²/(12T)", "м", h.bm_t, B * B / (12.0 * T), 1e-12);
++    add(
++        "гидростатика",
++        "площадь ватерлинии = L·B",
++        "м²",
++        h.awp,
++        L * B,
++        1e-9,
++    );
++    add(
++        "гидростатика",
++        "I_T = L·B³/12",
++        "м⁴",
++        h.i_t,
++        L * B.powi(3) / 12.0,
++        1e-8,
++    );
++    add(
++        "гидростатика",
++        "I_L = B·L³/12",
++        "м⁴",
++        h.i_l,
++        B * L.powi(3) / 12.0,
++        1e-7,
++    );
++    add(
++        "гидростатика",
++        "BM = B²/(12T)",
++        "м",
++        h.bm_t,
++        B * B / (12.0 * T),
++        1e-12,
++    );
+     let draft = solve_sinkage(&hull, 0.0, 0.0, m, RHO_SEAWATER, RULE).unwrap();
+-    add("гидростатика", "осадка T = m/(ρ·L·B)", "м", draft, m / (RHO_SEAWATER * L * B), 1e-9);
++    add(
++        "гидростатика",
++        "осадка T = m/(ρ·L·B)",
++        "м",
++        draft,
++        m / (RHO_SEAWATER * L * B),
++        1e-9,
++    );
+     let float = solve_float(&hull, &mp, RHO_SEAWATER, RULE).unwrap();
+     let gm_an = T / 2.0 + B * B / (12.0 * T) - KG;
+-    add("остойчивость", "GM = KB + BM − KG", "м", float.gm, gm_an, 1e-9);
++    add(
++        "остойчивость",
++        "GM = KB + BM − KG",
++        "м",
++        float.gm,
++        gm_an,
++        1e-9,
++    );
+ 
+     let bm = B * B / (12.0 * T);
+     for deg in [10.0_f64, 15.0] {
+         let a = deg.to_radians();
+         let num = gz(&hull, &mp, RHO_SEAWATER, a, 0.0, RULE).unwrap();
+         let exact = a.sin() * (gm_an + 0.5 * bm * a.tan().powi(2));
+-        add("остойчивость", &format!("GZ wall-sided при {deg:.0}°"), "м", num, exact, 1e-8);
++        add(
++            "остойчивость",
++            &format!("GZ wall-sided при {deg:.0}°"),
++            "м",
++            num,
++            exact,
++            1e-8,
++        );
+     }
+ 
+     let (w_cargo, dy) = (10_000.0_f64, 3.0_f64);
+@@ -125,9 +242,20 @@ fn main() {
+     let (mut lo, mut hi) = (0.0, 1.0);
+     for _ in 0..200 {
+         let mid = 0.5 * (lo + hi);
+-        if f(mid) > 0.0 { hi = mid } else { lo = mid }
++        if f(mid) > 0.0 {
++            hi = mid
++        } else {
++            lo = mid
++        }
+     }
+-    add("остойчивость", "крен от груза 10 т × 3 м", "рад", heel_num, (0.5 * (lo + hi)).atan(), 1e-7);
++    add(
++        "остойчивость",
++        "крен от груза 10 т × 3 м",
++        "рад",
++        heel_num,
++        (0.5 * (lo + hi)).atan(),
++        1e-7,
++    );
+ 
+     let (w_l, dx) = (10_000.0_f64, 5.0_f64);
+     let shifted_l = mp.shift_cargo_longitudinal(w_l, dx);
+@@ -140,48 +268,123 @@ fn main() {
+         tan_t = lcg / (gm_l + 0.5 * bm_l * tan_t * tan_t);
+     }
+     // Симпсон: ∫A·x dx квадратичен, трапеции на 11 станциях дают ~2% ошибки LCF.
+-    let trim_num = solve_trim(&hull, &shifted_l, RHO_SEAWATER, 0.0, IntegrationRule::Simpson).unwrap();
+-    add("остойчивость", "дифферент: tan θ·(GM_L+½BM_L tan²θ)=LCG", "рад", trim_num, tan_t.atan(), 1e-9);
++    let trim_num = solve_trim(
++        &hull,
++        &shifted_l,
++        RHO_SEAWATER,
++        0.0,
++        IntegrationRule::Simpson,
++    )
++    .unwrap();
++    add(
++        "остойчивость",
++        "дифферент: tan θ·(GM_L+½BM_L tan²θ)=LCG",
++        "рад",
++        trim_num,
++        tan_t.atan(),
++        1e-9,
++    );
+     let trim_trap = solve_trim(&hull, &shifted_l, RHO_SEAWATER, 0.0, RULE).unwrap();
+-    add("остойчивость", "дифферент на трапециях (11 станций)", "рад", trim_trap, tan_t.atan(), 5e-4);
++    add(
++        "остойчивость",
++        "дифферент на трапециях (11 станций)",
++        "рад",
++        trim_trap,
++        tan_t.atan(),
++        5e-4,
++    );
+ 
+     let (tl, tb) = (6.0_f64, 4.0_f64);
+     let fs = hydrostatics::rect_free_surface_inertia(tl, tb);
+-    add("остойчивость", "ΔGM свободной поверхности = i/V", "м",
+-        hydrostatics::free_surface_correction(fs, L * B * T), (tl * tb.powi(3) / 12.0) / (L * B * T), 1e-14);
++    add(
++        "остойчивость",
++        "ΔGM свободной поверхности = i/V",
++        "м",
++        hydrostatics::free_surface_correction(fs, L * B * T),
++        (tl * tb.powi(3) / 12.0) / (L * B * T),
++        1e-14,
++    );
+ 
+     // ---------- ПРОЧНОСТЬ ----------
+     let t_plate = 0.01;
+     let shell = thin_wall_uniform(&rect, t_plate).unwrap();
+     let i_an = t_plate * B * D * D / 2.0 + t_plate * D.powi(3) / 6.0;
+-    add("прочность", "тонкостенный I = t·b·h²/2 + t·h³/6", "м⁴", shell.i_about_x, i_an, 1e-12);
+-    add("прочность", "Z = I/(h/2)", "м³", shell.z_deck, i_an / (D / 2.0), 1e-12);
++    add(
++        "прочность",
++        "тонкостенный I = t·b·h²/2 + t·h³/6",
++        "м⁴",
++        shell.i_about_x,
++        i_an,
++        1e-12,
++    );
++    add(
++        "прочность",
++        "Z = I/(h/2)",
++        "м³",
++        shell.z_deck,
++        i_an / (D / 2.0),
++        1e-12,
++    );
+ 
+     let q0 = 1e5_f64;
+     let k = std::f64::consts::TAU / L;
+     let xs: Vec<f64> = (0..=200).map(|i| L * i as f64 / 200.0).collect();
+     let u: Vec<f64> = xs.iter().map(|x| q0 * (k * x).cos()).collect();
+-    let (_, mom) = shipyard_core::structure::shear_moment(&xs, &u, IntegrationRule::Simpson).unwrap();
++    let (_, mom) =
++        shipyard_core::structure::shear_moment(&xs, &u, IntegrationRule::Simpson).unwrap();
+     let m_mid_exact = 2.0 * q0 / (k * k);
+     // Ошибка ~1.6e-8 отн. — это двойное кумулятивное интегрирование Симпсоном.
+-    add("прочность", "M на миделе = 2q₀/k² (эпюра)", "Н·м", mom[100], m_mid_exact, 1e-7 * m_mid_exact);
++    add(
++        "прочность",
++        "M на миделе = 2q₀/k² (эпюра)",
++        "Н·м",
++        mom[100],
++        m_mid_exact,
++        1e-7 * m_mid_exact,
++    );
+ 
+     let hull21 = Hull::barge("Баржа-21", L, B, D, 21);
+     let loads = vec![
+         PointLoad::from_mass(-L / 2.0, m * 0.45),
+         PointLoad::from_mass(L / 2.0, m * 0.45),
+     ];
+-    let model = BeamModel::from_hull(&hull21, &WaterPlane::upright(T), &SeaSurface::Calm, &loads, RHO_SEAWATER, RULE).unwrap();
++    let model = BeamModel::from_hull(
++        &hull21,
++        &WaterPlane::upright(T),
++        &SeaSurface::Calm,
++        &loads,
++        RHO_SEAWATER,
++        RULE,
++    )
++    .unwrap();
+     let rep = model.analyze(RULE).unwrap();
+     let mid = rep.x.len() / 2;
+-    add("прочность", "σ = M/Z на миделе", "Па", rep.sigma_deck[mid], -rep.moment[mid] / shell.z_deck, 1e-3);
++    add(
++        "прочность",
++        "σ = M/Z на миделе",
++        "Па",
++        rep.sigma_deck[mid],
++        -rep.moment[mid] / shell.z_deck,
++        1e-3,
++    );
+ 
+     // ---------- ЗАТОПЛЕНИЕ ----------
+     let (tl2, tb2, h0) = (4.0_f64, 3.0_f64, 2.0_f64);
+     let (cd, hole) = (0.7_f64, 0.02_f64);
+     let mut net = FloodingNetwork::new(0.0);
+-    let tank = net.add_compartment(Compartment::new("Танк", tl2, tb2, 0.0, 3.0).with_water(tl2 * tb2 * h0));
+-    net.add_opening(Opening::new("Дно", Port::Compartment(tank), Port::Sea, hole, 0.0, OpeningKind::Valve).with_cd(cd));
++    let tank = net
++        .add_compartment(Compartment::new("Танк", tl2, tb2, 0.0, 3.0).with_water(tl2 * tb2 * h0));
++    net.add_opening(
++        Opening::new(
++            "Дно",
++            Port::Compartment(tank),
++            Port::Sea,
++            hole,
++            0.0,
++            OpeningKind::Valve,
++        )
++        .with_cd(cd),
++    );
+     let t_an = 2.0 * tl2 * tb2 * h0.sqrt() / (cd * hole * (2.0 * GRAVITY).sqrt());
+     let dt = 0.02;
+     let mut t_num = 0.0;
+@@ -189,7 +392,14 @@ fn main() {
+         net.step(dt);
+         t_num += dt;
+     }
+-    add("затопление", "время слива (Торричелли)", "с", t_num, t_an, 0.01 * t_an);
++    add(
++        "затопление",
++        "время слива (Торричелли)",
++        "с",
++        t_num,
++        t_an,
++        0.01 * t_an,
++    );
+ 
+     let (cl, cb, ch, sea) = (4.0_f64, 5.0_f64, 3.0_f64, 3.0_f64);
+     let mut sealed = FloodingNetwork::new(sea);
+@@ -197,13 +407,27 @@ fn main() {
+     sealed.breach(sc, 0.05, 0.0);
+     sealed.run(600.0, 0.05);
+     let v = cl * cb * ch;
+-    let fe = |w: f64| w / (cl * cb) + (P_ATM * (v / (v - w)).powf(AIR_GAMMA) - P_ATM) / (RHO_SEAWATER * GRAVITY) - sea;
++    let fe = |w: f64| {
++        w / (cl * cb) + (P_ATM * (v / (v - w)).powf(AIR_GAMMA) - P_ATM) / (RHO_SEAWATER * GRAVITY)
++            - sea
++    };
+     let (mut a, mut b) = (0.0, v * 0.999);
+     for _ in 0..200 {
+         let mid = 0.5 * (a + b);
+-        if fe(mid) > 0.0 { b = mid } else { a = mid }
++        if fe(mid) > 0.0 {
++            b = mid
++        } else {
++            a = mid
++        }
+     }
+-    add("затопление", "воздушный карман: объём воды", "м³", sealed.compartments[sc].water, 0.5 * (a + b), 1e-3 * v);
++    add(
++        "затопление",
++        "воздушный карман: объём воды",
++        "м³",
++        sealed.compartments[sc].water,
++        0.5 * (a + b),
++        1e-3 * v,
++    );
+ 
+     let (cd2, area2, qp, sea2) = (0.7_f64, 0.03_f64, 0.05_f64, 2.0_f64);
+     let mut pumped = FloodingNetwork::new(sea2);
+@@ -214,12 +438,26 @@ fn main() {
+     pumped.set_pump_on("Насос", true);
+     pumped.run(4800.0, 0.1);
+     let dh2 = (qp / (cd2 * area2)).powi(2) / (2.0 * GRAVITY);
+-    add("затопление", "насос держит уровень = z_моря − Δh", "м",
+-        pumped.compartments[pc].level(), sea2 - dh2, 0.02 * dh2);
++    add(
++        "затопление",
++        "насос держит уровень = z_моря − Δh",
++        "м",
++        pumped.compartments[pc].level(),
++        sea2 - dh2,
++        0.02 * dh2,
++    );
+ 
+     // ---------- СИМУЛЯЦИЯ ----------
+-    let mut world = ShipWorld::at_equilibrium(barge(), mp, RHO_SEAWATER, 1.0 / 240.0, RULE).unwrap();
+-    add("симуляция", "равновесная осадка = m/(ρLB)", "м", world.draft(), m / (RHO_SEAWATER * L * B), 1e-8);
++    let mut world =
++        ShipWorld::at_equilibrium(barge(), mp, RHO_SEAWATER, 1.0 / 240.0, RULE).unwrap();
++    add(
++        "симуляция",
++        "равновесная осадка = m/(ρLB)",
++        "м",
++        world.draft(),
++        m / (RHO_SEAWATER * L * B),
++        1e-8,
++    );
+     let t_heave = std::f64::consts::TAU * (m / (RHO_SEAWATER * GRAVITY * L * B)).sqrt();
+     world.body.position.z += 0.15;
+     let z_eq = -T + KG;
+@@ -236,23 +474,73 @@ fn main() {
+     }
+     let periods: Vec<f64> = cross.windows(2).map(|w| w[1] - w[0]).collect();
+     let t_num = periods.iter().sum::<f64>() / periods.len().max(1) as f64;
+-    add("симуляция", "период качки 2π√(m/ρgA)", "с", t_num, t_heave, 0.02 * t_heave);
++    add(
++        "симуляция",
++        "период качки 2π√(m/ρgA)",
++        "с",
++        t_num,
++        t_heave,
++        0.02 * t_heave,
++    );
+ 
+-    let mut damped = ShipWorld::at_equilibrium(barge(), mp, RHO_SEAWATER, 1.0 / 240.0, RULE).unwrap();
++    let mut damped =
++        ShipWorld::at_equilibrium(barge(), mp, RHO_SEAWATER, 1.0 / 240.0, RULE).unwrap();
+     damped.damping.linear.z = Damping::heave_fraction(m, RHO_SEAWATER, L * B, 0.5);
+     damped.body.position.z += 0.3;
+     damped.run(60.0);
+-    add("симуляция", "затухание к аналитической осадке", "м", damped.draft(), T, 1e-3);
++    add(
++        "симуляция",
++        "затухание к аналитической осадке",
++        "м",
++        damped.draft(),
++        T,
++        1e-3,
++    );
+ 
+     // ---------- ВОЛНЕНИЕ (Герстнер) ----------
+     // Золотые значения вычислены независимо (Python, замкнутые формулы) для одной
+     // монохроматической компоненты: λ=12 м, θ=0, A=0.5 м, Q=0.6, φ=0; ω=√(g·k).
+     let wf = WaveField::monochromatic(12.0, 0.0, 0.5, 0.6, 0.0);
+-    add("волнение", "η(2,0,0) = A·cos(k·x)", "м", wf.elevation(2.0, 0.0, 0.0), 0.25000000000000006, 1e-12);
+-    add("волнение", "displacement_x(2,0,0) Герстнер", "м", wf.displacement(2.0, 0.0, 0.0)[0], 2.2598076211353315, 1e-12);
+-    add("волнение", "normal_z(2,0,0) аналитическая", "—", wf.normal(2.0, 0.0, 0.0)[2], 0.9786112175129585, 1e-12);
+-    add("волнение", "орбитальная v_z(2,0,0) = ∂η/t", "м/с", wf.orbital_velocity(2.0, 0.0, 0.0)[2], 0.9812062027857336, 1e-12);
+-    add("волнение", "η(0,0,1) = A·cos(−ω)", "м", wf.elevation(0.0, 0.0, 1.0), -0.32027041506887327, 1e-12);
++    add(
++        "волнение",
++        "η(2,0,0) = A·cos(k·x)",
++        "м",
++        wf.elevation(2.0, 0.0, 0.0),
++        0.25000000000000006,
++        1e-12,
++    );
++    add(
++        "волнение",
++        "displacement_x(2,0,0) Герстнер",
++        "м",
++        wf.displacement(2.0, 0.0, 0.0)[0],
++        2.2598076211353315,
++        1e-12,
++    );
++    add(
++        "волнение",
++        "normal_z(2,0,0) аналитическая",
++        "—",
++        wf.normal(2.0, 0.0, 0.0)[2],
++        0.9786112175129585,
++        1e-12,
++    );
++    add(
++        "волнение",
++        "орбитальная v_z(2,0,0) = ∂η/t",
++        "м/с",
++        wf.orbital_velocity(2.0, 0.0, 0.0)[2],
++        0.9812062027857336,
++        1e-12,
++    );
++    add(
++        "волнение",
++        "η(0,0,1) = A·cos(−ω)",
++        "м",
++        wf.elevation(0.0, 0.0, 1.0),
++        -0.32027041506887327,
++        1e-12,
++    );
+ 
+     // ---------- УДАР / ЗАТОПЛЕНИЕ (ПАКЕТ 003) ----------
+     // Эталонный сценарий: баржа 20×6×3, три отсека, попадание 20 кг · 300 м/с
+@@ -286,21 +574,45 @@ fn main() {
+         let primary = out.breaches.iter().find(|b| b.primary).unwrap();
+ 
+         // Радиус главной пробоины — замкнутая формула (независимый эталон).
+-        let e_primary = ev.normal_energy() * (1.0 - ImpactField::default().fragment_energy_fraction);
++        let e_primary =
++            ev.normal_energy() * (1.0 - ImpactField::default().fragment_energy_fraction);
+         let r_analytic = Compartment::puncture_radius(
+-            e_primary, &ImpactMaterials::default().hull, ImpactMaterials::default().hull_thickness_m,
++            e_primary,
++            &ImpactMaterials::default().hull,
++            ImpactMaterials::default().hull_thickness_m,
+             ev.shape.form_factor(),
+         );
+-        add("удар", "радиус главной пробоины (энергия → дыра)", "м", primary.radius_m, r_analytic, 1e-12);
++        add(
++            "удар",
++            "радиус главной пробоины (энергия → дыра)",
++            "м",
++            primary.radius_m,
++            r_analytic,
++            1e-12,
++        );
+         // Число пробитых отсеков: главный + два соседа (конструкция конуса).
+-        add("удар", "пробито отсеков (главный + 2 соседа)", "шт", out.breached_compartments.len() as f64, 3.0, 0.0);
++        add(
++            "удар",
++            "пробито отсеков (главный + 2 соседа)",
++            "шт",
++            out.breached_compartments.len() as f64,
++            3.0,
++            0.0,
++        );
+ 
+         // Начальный приток — Торричелли по главной пробоине (независимый эталон).
+         w.step();
+         let q_num = w.flooding.as_ref().unwrap().breach_inflow();
+         let dh0 = T - 0.0; // уровень моря 1 м, вода в отсеке ещё ~0
+         let q_analytic = 0.7 * primary.area_m2 * (2.0 * GRAVITY * dh0).sqrt();
+-        add("удар", "начальный приток (Торричелли)", "м³/с", q_num, q_analytic, 0.05 * q_analytic);
++        add(
++            "удар",
++            "начальный приток (Торричелли)",
++            "м³/с",
++            q_num,
++            q_analytic,
++            0.05 * q_analytic,
++        );
+ 
+         // Связанная симуляция: время до 70% заполнения среднего и до Critical.
+         let dt = w.clock.dt;
+@@ -314,19 +626,43 @@ fn main() {
+             if t70.is_nan() && fill >= 0.70 {
+                 t70 = w.clock.time();
+                 let fs = net.free_surface_moment_sum();
+-                gm_loss70 = shipyard_core::hydrostatics::free_surface_correction(fs, w.last_hydro.volume);
++                gm_loss70 =
++                    shipyard_core::hydrostatics::free_surface_correction(fs, w.last_hydro.volume);
+             }
+             if tcrit.is_nan() && w.hull_status == HullStatus::Critical {
+                 tcrit = w.clock.time();
+                 break;
+             }
+         }
+-        println!("[сценарий удара] t70={t70:.10} с, gm_loss70={gm_loss70:.10} м, tcrit={tcrit:.10} с");
++        println!(
++            "[сценарий удара] t70={t70:.10} с, gm_loss70={gm_loss70:.10} м, tcrit={tcrit:.10} с"
++        );
+         // Золотые регрессионные значения связанной симуляции (зафиксированы один раз,
+         // сверяются при каждом прогоне; физика внутри проверяется аналитикой выше).
+-        add("удар", "время до 70% среднего отсека", "с", t70, 649.0666666667, 0.01);
+-        add("удар", "потеря GM на свободные поверхности (70%)", "м", gm_loss70, 1.4215058930, 1e-4);
+-        add("удар", "время до Critical (потеря запаса)", "с", tcrit, 1238.0500000000, 0.01);
++        add(
++            "удар",
++            "время до 70% среднего отсека",
++            "с",
++            t70,
++            649.0666666667,
++            0.01,
++        );
++        add(
++            "удар",
++            "потеря GM на свободные поверхности (70%)",
++            "м",
++            gm_loss70,
++            1.4215058930,
++            1e-4,
++        );
++        add(
++            "удар",
++            "время до Critical (потеря запаса)",
++            "с",
++            tcrit,
++            1238.0500000000,
++            0.01,
++        );
+     }
+ 
+     // ---------- ПРОЧНОСТЬ / РАЗЛОМ / REPLAY (ПАКЕТ 004) ----------
+@@ -368,23 +704,71 @@ fn main() {
+         let mut w = weak_world(false);
+         w.step();
+         let st = w.structure.as_ref().unwrap();
+-        let out_of_zone = st.log.iter().filter(|e| !(9..=11).contains(&e.station_index)).count();
+-        let rupt_in_zone = st.log.iter()
+-            .filter(|e| e.kind == DamageKind::Rupture && (9..=11).contains(&e.station_index)).count();
++        let out_of_zone = st
++            .log
++            .iter()
++            .filter(|e| !(9..=11).contains(&e.station_index))
++            .count();
++        let rupt_in_zone = st
++            .log
++            .iter()
++            .filter(|e| e.kind == DamageKind::Rupture && (9..=11).contains(&e.station_index))
++            .count();
+         let max_u = st.last_report.as_ref().unwrap().max_utilization;
+-        add("прочность", "повреждений вне ослабленной зоны", "шт", out_of_zone as f64, 0.0, 0.0);
+-        add("прочность", "разрыв в слабой зоне (σ>ultimate)", "шт", (rupt_in_zone >= 1) as u64 as f64, 1.0, 0.0);
+-        add("прочность", "использование прочности > предела", "шт", (max_u > 1.0) as u64 as f64, 1.0, 0.0);
++        add(
++            "прочность",
++            "повреждений вне ослабленной зоны",
++            "шт",
++            out_of_zone as f64,
++            0.0,
++            0.0,
++        );
++        add(
++            "прочность",
++            "разрыв в слабой зоне (σ>ultimate)",
++            "шт",
++            (rupt_in_zone >= 1) as u64 as f64,
++            1.0,
++            0.0,
++        );
++        add(
++            "прочность",
++            "использование прочности > предела",
++            "шт",
++            (max_u > 1.0) as u64 as f64,
++            1.0,
++            0.0,
++        );
+         println!("[сценарий разлома] max_utilization={max_u:.6}, разрывов в зоне={rupt_in_zone}, станции разрыва={:?}", st.beam.rupture_stations());
+ 
+         // 2. Разрыв сечения открывает пробоину по линии разрыва → затопление.
+         let mut wf = weak_world(true);
+         wf.step();
+-        let has_breach = wf.flooding.as_ref().unwrap().openings.iter().any(|o| o.kind == OpeningKind::Breach);
+-        add("прочность", "пробоина по линии разрыва открыта", "шт", has_breach as u64 as f64, 1.0, 0.0);
++        let has_breach = wf
++            .flooding
++            .as_ref()
++            .unwrap()
++            .openings
++            .iter()
++            .any(|o| o.kind == OpeningKind::Breach);
++        add(
++            "прочность",
++            "пробоина по линии разрыва открыта",
++            "шт",
++            has_breach as u64 as f64,
++            1.0,
++            0.0,
++        );
+         wf.run(5.0);
+         let water = wf.flooding.as_ref().unwrap().total_water();
+-        add("прочность", "затопление после разрыва (вода>0)", "шт", (water > 0.0) as u64 as f64, 1.0, 0.0);
++        add(
++            "прочность",
++            "затопление после разрыва (вода>0)",
++            "шт",
++            (water > 0.0) as u64 as f64,
++            1.0,
++            0.0,
++        );
+         println!("[сценарий разлома] вода после разрыва={water:.6} м³");
+ 
+         // 3. Кинематика разлома: масса сегментов = вес балки/g; скорость v + ω×r.
+@@ -398,17 +782,32 @@ fn main() {
+         let xs: Vec<f64> = stk.beam.stations.iter().map(|s| s.x).collect();
+         let wpm: Vec<f64> = stk.beam.stations.iter().map(|s| s.weight_per_m).collect();
+         let full_mass = hydrostatics::integrate(&xs, &wpm, RULE).unwrap() / GRAVITY;
+-        add("прочность", "масса сегментов = вес балки/g", "кг", seg_mass, full_mass, 1e-6 * full_mass);
++        add(
++            "прочность",
++            "масса сегментов = вес балки/g",
++            "кг",
++            seg_mass,
++            full_mass,
++            1e-6 * full_mass,
++        );
+         let mut v_err = 0.0_f64;
+         for s in &segs {
+             let cg = Vec3::new(s.cg_ship[0], s.cg_ship[1], s.cg_ship[2]);
+             let cgw = wk.origin_world() + wk.body.orientation.transform_vector(&cg);
+             let vexp = wk.body.velocity + wk.body.angular_velocity.cross(&(cgw - wk.body.position));
+-            v_err = v_err.max((s.velocity[0] - vexp.x).abs())
++            v_err = v_err
++                .max((s.velocity[0] - vexp.x).abs())
+                 .max((s.velocity[1] - vexp.y).abs())
+                 .max((s.velocity[2] - vexp.z).abs());
+         }
+-        add("прочность", "наследование скорости сегментов (v+ω×r)", "м/с", v_err, 0.0, 1e-9);
++        add(
++            "прочность",
++            "наследование скорости сегментов (v+ω×r)",
++            "м/с",
++            v_err,
++            0.0,
++            1e-9,
++        );
+ 
+         // 4. Replay: покадровая хеш-сверка двух прогонов (удар + прочность + затопление).
+         let build_replay = || weak_world(true);
+@@ -426,8 +825,22 @@ fn main() {
+         let mut wr = build_replay();
+         let log = record(&mut wr, 240, &inputs);
+         let v = replay(build_replay, &log);
+-        add("прочность", "replay: покадровых расхождений", "шт", if v.ok { 0.0 } else { 1.0 }, 0.0, 0.0);
+-        add("прочность", "replay: тиков сверено", "шт", v.ticks_compared as f64, 240.0, 0.0);
++        add(
++            "прочность",
++            "replay: покадровых расхождений",
++            "шт",
++            if v.ok { 0.0 } else { 1.0 },
++            0.0,
++            0.0,
++        );
++        add(
++            "прочность",
++            "replay: тиков сверено",
++            "шт",
++            v.ticks_compared as f64,
++            240.0,
++            0.0,
++        );
+ 
+         // 5. Чёрный ящик: кадры + цепочка причин.
+         let mut wb = weak_world(true);
+@@ -436,9 +849,27 @@ fn main() {
+             wb.step();
+             bb.record(&wb);
+         }
+-        add("прочность", "чёрный ящик: кадров записано", "шт", bb.frames.len() as f64, 120.0, 0.0);
+-        add("прочность", "чёрный ящик: цепочка причин не пуста", "шт", (!bb.events.is_empty()) as u64 as f64, 1.0, 0.0);
+-        println!("[чёрный ящик] событий={}, кадров={}", bb.events.len(), bb.frames.len());
++        add(
++            "прочность",
++            "чёрный ящик: кадров записано",
++            "шт",
++            bb.frames.len() as f64,
++            120.0,
++            0.0,
++        );
++        add(
++            "прочность",
++            "чёрный ящик: цепочка причин не пуста",
++            "шт",
++            (!bb.events.is_empty()) as u64 as f64,
++            1.0,
++            0.0,
++        );
++        println!(
++            "[чёрный ящик] событий={}, кадров={}",
++            bb.events.len(),
++            bb.frames.len()
++        );
+     }
+ 
+     // ---------- ОБЛОМКИ: L1-ДИНАМИКА ФРАГМЕНТОВ (ПАКЕТ 005) ----------
+@@ -456,7 +887,8 @@ fn main() {
+             hull.frames[10].plate_thickness = 0.001;
+             hull.frames[10].weld_quality = 0.3;
+             let mp = MassProperties::new(mass(), KG);
+-            let mut w = ShipWorld::at_equilibrium(hull, mp, RHO_SEAWATER, 1.0 / 120.0, RULE).unwrap();
++            let mut w =
++                ShipWorld::at_equilibrium(hull, mp, RHO_SEAWATER, 1.0 / 120.0, RULE).unwrap();
+             w.damping.linear.z = Damping::heave_fraction(mp.mass, RHO_SEAWATER, L * B, 0.5);
+             w.damping.angular = Vec3::new(3e6, 3e6, 1e6);
+             let mut net = FloodingNetwork::new(T);
+@@ -469,7 +901,8 @@ fn main() {
+                 PointLoad::from_mass(L / 100.0, mass() * 0.5),
+             ];
+             w.with_flooding(net, ImpactMaterials::default())
+-                .with_structure(cargo).unwrap()
++                .with_structure(cargo)
++                .unwrap()
+                 .with_breakup()
+         };
+ 
+@@ -479,15 +912,32 @@ fn main() {
+         let field = w.debris.as_ref().expect("разлом должен породить обломки");
+         let n = field.fragments.len();
+         let cuts = w.structure.as_ref().unwrap().beam.rupture_stations().len();
+-        add("обломки", "число фрагментов = разрезов + 1", "шт", n as f64, (cuts + 1) as f64, 0.0);
+-        println!("[сценарий обломков] фрагментов={n}, разрезов={cuts}, разлом в {:.3} с", field.broken_at_s);
++        add(
++            "обломки",
++            "число фрагментов = разрезов + 1",
++            "шт",
++            n as f64,
++            (cuts + 1) as f64,
++            0.0,
++        );
++        println!(
++            "[сценарий обломков] фрагментов={n}, разрезов={cuts}, разлом в {:.3} с",
++            field.broken_at_s
++        );
+ 
+         // 2. Сохранение сухой массы: Σ масс фрагментов = вес балки / g.
+         let stk = w.structure.as_ref().unwrap();
+         let xs: Vec<f64> = stk.beam.stations.iter().map(|s| s.x).collect();
+         let wpm: Vec<f64> = stk.beam.stations.iter().map(|s| s.weight_per_m).collect();
+         let full_mass = hydrostatics::integrate(&xs, &wpm, RULE).unwrap() / GRAVITY;
+-        add("обломки", "сохранение сухой массы", "кг", field.total_dry_mass(), full_mass, 1e-6 * full_mass);
++        add(
++            "обломки",
++            "сохранение сухой массы",
++            "кг",
++            field.total_dry_mass(),
++            full_mass,
++            1e-6 * full_mass,
++        );
+ 
+         // 3. Наследование скорости v + ω×r: строим фрагменты напрямую (без интеграции).
+         let mut wk = debris_world();
+@@ -499,12 +949,22 @@ fn main() {
+         let mut v_err = 0.0_f64;
+         for f in &field_k.fragments {
+             let vexp = wk.body.velocity
+-                + wk.body.angular_velocity.cross(&(f.body.position - wk.body.position));
+-            v_err = v_err.max((f.body.velocity.x - vexp.x).abs())
++                + wk.body
++                    .angular_velocity
++                    .cross(&(f.body.position - wk.body.position));
++            v_err = v_err
++                .max((f.body.velocity.x - vexp.x).abs())
+                 .max((f.body.velocity.y - vexp.y).abs())
+                 .max((f.body.velocity.z - vexp.z).abs());
+         }
+-        add("обломки", "наследование скорости (v+ω×r)", "м/с", v_err, 0.0, 1e-9);
++        add(
++            "обломки",
++            "наследование скорости (v+ω×r)",
++            "м/с",
++            v_err,
++            0.0,
++            1e-9,
++        );
+ 
+         // 4–5. Независимое затопление и погружение фрагментов через срез.
+         let mut ws = debris_world();
+@@ -512,8 +972,22 @@ fn main() {
+         let fs = ws.debris.as_ref().unwrap();
+         let water = fs.total_water();
+         let big_draft = fs.largest().unwrap().draft();
+-        add("обломки", "независимое затопление (вода>0)", "шт", (water > 0.0) as u64 as f64, 1.0, 0.0);
+-        add("обломки", "фрагмент тонет (осадка>T)", "шт", (big_draft > T + 0.05) as u64 as f64, 1.0, 0.0);
++        add(
++            "обломки",
++            "независимое затопление (вода>0)",
++            "шт",
++            (water > 0.0) as u64 as f64,
++            1.0,
++            0.0,
++        );
++        add(
++            "обломки",
++            "фрагмент тонет (осадка>T)",
++            "шт",
++            (big_draft > T + 0.05) as u64 as f64,
++            1.0,
++            0.0,
++        );
+         println!("[сценарий обломков] вода={water:.3} м³, осадка крупнейшего={big_draft:.3} м");
+ 
+         // 6. Детерминизм: два прогона → идентичный state_hash покадрово.
+@@ -523,22 +997,56 @@ fn main() {
+         for _ in 0..720 {
+             a.step();
+             b.step();
+-            if a.state_hash() != b.state_hash() { hash_mismatch += 1.0; }
++            if a.state_hash() != b.state_hash() {
++                hash_mismatch += 1.0;
++            }
+         }
+-        add("обломки", "детерминизм: расхождений хеша", "шт", hash_mismatch, 0.0, 0.0);
++        add(
++            "обломки",
++            "детерминизм: расхождений хеша",
++            "шт",
++            hash_mismatch,
++            0.0,
++            0.0,
++        );
+ 
+         // 7. Replay через разлом: покадровая хеш-сверка.
+         let mut wr = debris_world();
+         let log = record(&mut wr, 240, &[]);
+         let v = replay(debris_world, &log);
+-        add("обломки", "replay: покадровых расхождений", "шт", if v.ok { 0.0 } else { 1.0 }, 0.0, 0.0);
+-        add("обломки", "replay: тиков сверено", "шт", v.ticks_compared as f64, 240.0, 0.0);
++        add(
++            "обломки",
++            "replay: покадровых расхождений",
++            "шт",
++            if v.ok { 0.0 } else { 1.0 },
++            0.0,
++            0.0,
++        );
++        add(
++            "обломки",
++            "replay: тиков сверено",
++            "шт",
++            v.ticks_compared as f64,
++            240.0,
++            0.0,
++        );
+ 
+         // 8. DTO несёт обломки (для рендера в движке) и статус broken.
+         let dto = ship_state(&ws);
+         let dto_ok = !dto.debris.is_empty()
+-            && dto.flooding.as_ref().map(|f| f.hull_status == "broken").unwrap_or(false);
+-        add("обломки", "DTO: обломки и статус broken", "шт", dto_ok as u64 as f64, 1.0, 0.0);
++            && dto
++                .flooding
++                .as_ref()
++                .map(|f| f.hull_status == "broken")
++                .unwrap_or(false);
++        add(
++            "обломки",
++            "DTO: обломки и статус broken",
++            "шт",
++            dto_ok as u64 as f64,
++            1.0,
++            0.0,
++        );
+ 
+         // 9. Чёрный ящик: событие разлома + число тел в кадрах.
+         let mut wb = debris_world();
+@@ -549,14 +1057,35 @@ fn main() {
+         }
+         let breakup_events = bb.events.iter().filter(|e| e.kind == "breakup").count();
+         let frag_in_frames = bb.frames.iter().any(|f| f.fragments > 1);
+-        add("обломки", "чёрный ящик: событие разлома", "шт", (breakup_events >= 1) as u64 as f64, 1.0, 0.0);
+-        add("обломки", "чёрный ящик: фрагменты в кадрах", "шт", frag_in_frames as u64 as f64, 1.0, 0.0);
+-        println!("[обломки чёрный ящик] событий={}, кадров={}", bb.events.len(), bb.frames.len());
++        add(
++            "обломки",
++            "чёрный ящик: событие разлома",
++            "шт",
++            (breakup_events >= 1) as u64 as f64,
++            1.0,
++            0.0,
++        );
++        add(
++            "обломки",
++            "чёрный ящик: фрагменты в кадрах",
++            "шт",
++            frag_in_frames as u64 as f64,
++            1.0,
++            0.0,
++        );
++        println!(
++            "[обломки чёрный ящик] событий={}, кадров={}",
++            bb.events.len(),
++            bb.frames.len()
++        );
+     }
+ 
+     // ---------- ОТЧЁТ ----------
+     println!("DIFFERENTIAL HARNESS «Шпангоут»: ядро против аналитических эталонов");
+-    println!("{:<14} {:<42} {:>14} {:>14} {:>11} {:>10}  {}", "группа", "проверка", "численно", "эталон", "ошибка", "допуск", "статус");
++    println!(
++        "{:<14} {:<42} {:>14} {:>14} {:>11} {:>10}  статус",
++        "группа", "проверка", "численно", "эталон", "ошибка", "допуск"
++    );
+     println!("{}", "-".repeat(122));
+     let mut failed = 0;
+     let mut group = "";
+@@ -564,10 +1093,22 @@ fn main() {
+         if c.group != group {
+             group = c.group;
+         }
+-        let status = if c.ok() { "OK" } else { failed += 1; "ПРОВАЛ" };
++        let status = if c.ok() {
++            "OK"
++        } else {
++            failed += 1;
++            "ПРОВАЛ"
++        };
+         println!(
+             "{:<14} {:<42} {:>14.6} {:>14.6} {:>11.2e} {:>10.1e}  {} {}",
+-            c.group, c.name, c.numeric, c.analytic, c.err(), c.tol, status, c.unit
++            c.group,
++            c.name,
++            c.numeric,
++            c.analytic,
++            c.err(),
++            c.tol,
++            status,
++            c.unit
+         );
+     }
+     println!("{}", "-".repeat(122));
+diff --git a/repo/tasks/BOARD.md b/repo/tasks/BOARD.md
+index 4b6b257..0a16650 100644
+--- a/repo/tasks/BOARD.md
++++ b/repo/tasks/BOARD.md
+@@ -15,6 +15,7 @@
+ | **ПАКЕТ 003** (`PACKET-003`) | `ImpactField` — пробой, осколки, «время смерти» | ✅ ядро готово | `src/flooding/impact.rs` (энергия→радиус, конус осколков, время подлёта); интеграция в `ShipWorld::tick_damage`/`step`, лента в `flooding_snapshot`; ADR-0007; harness 42/42, 133 юнит-теста. Регрессия хеша Фазы 2 защищена тестом |
+ | **ПАКЕТ 004** (`PACKET-004`) | Связка балки с симуляцией, разлом, replay, «чёрный ящик» | ✅ ядро готово | `ShipWorld::tick_structure`/`with_structure`/`breakup_segments`, `simulation/replay.rs`, `simulation/blackbox.rs`; разлом→пробоина→затопление; ADR-0008; harness 53/53, 143 юнит-теста. Двухтельная динамика обломков — v9. Регрессия хеша Фазы 2 защищена |
+ | **ПАКЕТ 005** (`PACKET-005`) | Обломки: L1-динамика фрагментов после разлома | ✅ ядро готово | `simulation/debris.rs` (`DebrisField`), `with_breakup()` (opt-in), `HullStatus::Broken`, разделение графа затопления, `DebrisDto`, событие разлома в «чёрном ящике»; ADR-0009; harness 64/64, 153 юнит-теста. Контакты обломков (L2/Rapier) — v9. Регрессии Фазы 2/003/004 защищены |
++| **ПАКЕТ 006** (`PACKET-006`) | Нормализация: fmt + clippy + docs-порча | ✅ готов | `cargo fmt --all` по всему workspace; clippy `--workspace --all-targets -D warnings` чист (range-loop ×3, print_literal ×1, документированный allow neg_cmp); усечены дубль-хвосты README/AGENTS (невалидный UTF-8 устранён). Полный `check.sh` зелёный; поведение физики не изменилось (153 теста, 64/64, золотые хеши те же) |
+ 
+ ## Ключевые значения приёмки Фазы 2 (эталон для регрессии)
+ 
+@@ -87,8 +88,9 @@
+ 
+ ## Технические долги (вне рамок текущих пакетов)
+ 
+-- Предсуществующий fmt/clippy-долг во всём крейте (код форматировался вручную/старым rustfmt).
+-  Гейт проекта — `check.sh --quick` (тесты + harness); полный `check.sh` с `-D warnings`
+-  требует отдельного пакета-нормализации. CI использует minimal-профиль Rust.
++- ✅ **Закрыт ПАКЕТОМ 006**: предсуществующий fmt/clippy-долг всего крейта нормализован
++  (`cargo fmt --all`, clippy `-D warnings` чист). Полный `check.sh` (fmt + clippy + build +
++  тесты + harness + CLI) теперь зелёный целиком. CI использует minimal-профиль Rust (fmt/clippy
++  там пропускаются, но локально и в полной проверке gate зелёный).
+ - Сборка `.so` в 1 ГБ dev-контейнере невозможна (OOM кодогена godot-core) — только `cargo check`;
+   полная сборка на dev-машине >1 ГБ и в CI (ubuntu-latest).
+diff --git a/repo/tasks/PACKAGE-006-normalization.md b/repo/tasks/PACKAGE-006-normalization.md
+new file mode 100644
+index 0000000..edf3e54
+--- /dev/null
++++ b/repo/tasks/PACKAGE-006-normalization.md
+@@ -0,0 +1,53 @@
++# ПАКЕТ 006 — Нормализация: fmt + clippy + docs-порча (полный гейт зелёный)
++
++**Фаза 5/6 (качество).** Технический пакет, явно вынесенный в BOARD («Технические долги»):
++предсуществующий fmt/clippy-долг всего крейта блокирует полный `check.sh` (с `-D warnings`).
++Здесь он закрывается. Новой физики нет — только нормализация. Ядро Фаз 0–5 (пакеты 001–005)
++не меняется поведению: все золотые хеши и результаты тестов обязаны остаться идентичными.
++
++## Цель
++
++`bash tools/check.sh` (полный, не `--quick`) зелёный целиком: fmt-check, clippy
++`--workspace --all-targets -- -D warnings`, build, тесты (single + parallel), harness, CLI-smoke.
++Плюс устранена предсуществующая порча docs (невалидный UTF-8 в `README.md`, дубль-хвосты
++`README.md`/`AGENTS.md`).
++
++## Объём
++
++- `cargo fmt --all` — нормализация форматирования всего workspace (core/cli/harness).
++- clippy (10 предупреждений на всех таргетах):
++  - `needless_range_loop` ×2 — `hydrostatics/integrate.rs` (трапеции → `windows(2).zip`),
++    `structure/beam.rs` (тест → `&mut hull.frames[9..=11]`). Поведение бит-в-бит то же.
++  - `print_literal` ×1 — `shipyard-harness` заголовок отчёта (литерал «статус» инлайнится).
++  - `neg_cmp_op_on_partial_ord` ×6 — намеренные NaN-гарды валидации (`!(x > 0)` отвергает и
++    NaN, и ≤0; `!(a > b)` — строго возрастающие станции). Идиома сохраняется, стиль-линт
++    документированно разрешается на уровне крейта (комментарий в `lib.rs`): переписывание на
++    `partial_cmp`/`is_nan` многословнее без выигрыша в понятности, а семантика (NaN/±inf)
++    должна остаться точной. Это осознанное исключение, не «скрытие» бага: ли purely стилевой.
++- docs-порча (предсуществующая, из HEAD GitHub `135136c`):
++  - `README.md` — невалидный UTF-8 байт + дублированный хвост «Приоритет работ» → усечь до
++    первого корректного конца раздела.
++  - `AGENTS.md` — дублированный хвост «Как оформлять результат» → усечь до первого корректного
++    конца раздела.
++- BOARD: долг fmt/clippy отмечен закрытым; строка ПАКЕТА 006; AGENTS/README — отметка о
++  нормализации.
++
++## Приёмка
++
++- [x] `cargo fmt --all -- --check` — чисто.
++- [x] `cargo clippy -j1 --workspace --all-targets -- -D warnings` — чисто (0 предупреждений).
++- [x] `cargo test -j1` и `--features parallel` — 153 passed, без изменений.
++- [x] `cargo run -p shipyard-harness` — 64/64, без изменений.
++- [x] CLI-smoke `barge|beam|flood|sim` — код возврата 0.
++- [x] `bash tools/check.sh` (полный) — «Все проверки зелёные».
++- [x] gdext `cargo check` — OK (мост вне workspace, не затрагивается fmt/clippy).
++- [x] Золотые хеши не изменились: Фаза 2 `b17deaa8baf4ec81`; 003/004/005 регрессии зелёные.
++- [x] `README.md` — валидный UTF-8, без дубль-хвоста; `AGENTS.md` — без дубль-хвоста.
++
++## Ограничения
++
++- **Никакого изменения поведения физики.** Только форматирование, эквивалентные clippy-правки
++  и docs. Любое изменение численных результатов = провал пакета.
++- Существующие публичные API не менять.
++- gdext-крейт (вне workspace) не трогать — собирается только на машине >1 ГБ RAM / в CI.
++- Работать в `repo/`; корневое дерево устарело.
+-- 
+2.39.5
+
