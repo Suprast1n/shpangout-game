@@ -1,0 +1,630 @@
+//! Шаговый решатель затопления: Торричелли + воздушные карманы + переборки + насосы.
+//!
+//! Детерминизм: фиксированный dt, фиксированный порядок обхода рёбер,
+//! число подшагов вычисляется из величин (не из времени), лимит подшагов постоянен.
+
+use super::{BulkheadState, Compartment, FloodingNetwork, Opening, OpeningKind, Port};
+use crate::GRAVITY;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FloodEventKind {
+    BulkheadDeformed,
+    BulkheadRuptured,
+    CompartmentFull,
+    FloodedToSeaLevel,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FloodEvent {
+    pub time: f64,
+    pub kind: FloodEventKind,
+    pub compartment: Option<usize>,
+    /// Человекочитаемая строка для «чёрного ящика».
+    pub detail: String,
+}
+
+/// Строка Damage Control Console.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompartmentStatus {
+    pub index: usize,
+    pub name: String,
+    pub level: f64,
+    pub fill: f64,
+    pub water: f64,
+    /// Приток (+) / откачка (−), м³/с.
+    pub net_flow: f64,
+    pub air_pressure: f64,
+    /// Напор на переборку / предел (1.0 = срыв).
+    pub bulkhead_head_ratio: f64,
+}
+
+/// Максимальная доля объёма отсека, которая может измениться за подшаг.
+const MAX_FILL_STEP: f64 = 0.02;
+/// Жёсткий лимит подшагов (детерминированный).
+const MAX_SUBSTEPS: usize = 64;
+
+impl FloodingNetwork {
+    /// Уровень порта, м.
+    #[inline]
+    fn level_of(&self, p: Port) -> f64 {
+        match p {
+            Port::Sea => self.sea_level,
+            Port::Compartment(i) => self.compartments[i].level(),
+        }
+    }
+
+    /// Пьезометрический напор порта, м.
+    #[inline]
+    fn head_of(&self, p: Port) -> f64 {
+        match p {
+            Port::Sea => self.sea_level,
+            Port::Compartment(i) => {
+                let c = &self.compartments[i];
+                c.level() + c.air_head(self.is_vented(i), self.rho)
+            }
+        }
+    }
+
+    /// Расход через отверстие, м³/с (положительный = из `a` в `b`).
+    /// MVP: точечное отверстие на отметке z; сухо, если оба уровня ниже z.
+    pub fn opening_flow(&self, o: &Opening) -> f64 {
+        if !o.open || o.area <= 0.0 {
+            return 0.0;
+        }
+        let la = self.level_of(o.a);
+        let lb = self.level_of(o.b);
+        if la.max(lb) <= o.z + 1e-12 {
+            return 0.0;
+        }
+        self.orifice_flow(o.a, o.b, o.effective_area(), o.cd, o.z)
+    }
+
+    #[inline]
+    fn orifice_flow(&self, a: Port, b: Port, area: f64, cd: f64, z: f64) -> f64 {
+        if area <= 0.0 {
+            return 0.0;
+        }
+        let la = self.level_of(a);
+        let lb = self.level_of(b);
+        if la.max(lb) <= z + 1e-12 {
+            return 0.0;
+        }
+        let dh = self.head_of(a) - self.head_of(b);
+        if dh.abs() < 1e-12 {
+            return 0.0;
+        }
+        cd * area * dh.signum() * (2.0 * GRAVITY * dh.abs()).sqrt()
+    }
+
+    /// Расход через переборку с учётом её состояния, м³/с (a → b).
+    pub fn bulkhead_flow(&self, i: usize) -> f64 {
+        let b = &self.bulkheads[i];
+        self.orifice_flow(
+            Port::Compartment(b.a),
+            Port::Compartment(b.b),
+            b.effective_area(),
+            b.cd,
+            b.z,
+        )
+    }
+
+    /// Доступная для перетекания вода на стороне-доноре, м³.
+    #[inline]
+    fn donor_available(&self, p: Port, z: f64) -> f64 {
+        match p {
+            Port::Sea => f64::INFINITY,
+            Port::Compartment(i) => self.compartments[i].water_above(z),
+        }
+    }
+
+    #[inline]
+    fn receiver_free(&self, p: Port) -> f64 {
+        match p {
+            Port::Sea => f64::INFINITY,
+            Port::Compartment(i) => self.compartments[i].free_volume(),
+        }
+    }
+
+    /// Перенос объёма с ограничением по донору и приёмнику. Возвращает перенесённый объём.
+    fn transfer(&mut self, a: Port, b: Port, mut dv: f64, z: f64) -> f64 {
+        if dv > 0.0 {
+            dv = dv
+                .min(self.donor_available(a, z))
+                .min(self.receiver_free(b));
+        } else if dv < 0.0 {
+            dv = -((-dv)
+                .min(self.donor_available(b, z))
+                .min(self.receiver_free(a)));
+        } else {
+            return 0.0;
+        }
+        match a {
+            Port::Compartment(i) => self.compartments[i].water -= dv,
+            Port::Sea => {}
+        }
+        match b {
+            Port::Compartment(i) => self.compartments[i].water += dv,
+            Port::Sea => {}
+        }
+        dv
+    }
+
+    /// Один шаг затопления. `dt` — фиксированный шаг симуляции, с.
+    /// Возвращает события (срыв переборки, заполнение отсека) в порядке времени.
+    pub fn step(&mut self, dt: f64) -> Vec<FloodEvent> {
+        assert!(dt > 0.0, "шаг должен быть положительным");
+        let mut events = Vec::new();
+        if self.compartments.is_empty() {
+            self.time += dt;
+            return events;
+        }
+
+        // Оценка числа подшагов по максимальному расходу.
+        let mut max_q: f64 = 0.0;
+        for o in &self.openings {
+            max_q = max_q.max(self.opening_flow(o).abs());
+        }
+        for i in 0..self.bulkheads.len() {
+            max_q = max_q.max(self.bulkhead_flow(i).abs());
+        }
+        for p in &self.pumps {
+            if p.on {
+                max_q = max_q.max(p.capacity_m3s);
+            }
+        }
+        let min_vol = self
+            .compartments
+            .iter()
+            .map(|c| c.volume())
+            .fold(f64::INFINITY, f64::min)
+            .max(1e-6);
+        let n_sub =
+            (((max_q * dt) / (MAX_FILL_STEP * min_vol)).ceil() as usize).clamp(1, MAX_SUBSTEPS);
+        let h = dt / n_sub as f64;
+
+        let start_water: Vec<f64> = self.compartments.iter().map(|c| c.water).collect();
+        let power_factor = self.pump_power_factor();
+
+        for _ in 0..n_sub {
+            // 1. Потоки через отверстия (порядок фиксирован → детерминизм).
+            for k in 0..self.openings.len() {
+                let o = self.openings[k].clone();
+                let q = self.opening_flow(&o);
+                if q != 0.0 {
+                    self.transfer(o.a, o.b, q * h, o.z);
+                }
+            }
+            // 2. Переборки: сначала течение через существующие проломы.
+            for k in 0..self.bulkheads.len() {
+                let (a, b, z) = {
+                    let bh = &self.bulkheads[k];
+                    (bh.a, bh.b, bh.z)
+                };
+                let q = self.bulkhead_flow(k);
+                if q != 0.0 {
+                    self.transfer(Port::Compartment(a), Port::Compartment(b), q * h, z);
+                }
+            }
+            // 3. Насосы.
+            for k in 0..self.pumps.len() {
+                let p = self.pumps[k].clone();
+                if !p.on {
+                    continue;
+                }
+                let cap = p.capacity_m3s * power_factor;
+                let from = Port::Compartment(p.from);
+                let z = self.compartments[p.from].base_z;
+                let moved = self.transfer(from, p.to, cap * h, z);
+                self.energy_j += p.power_w * power_factor * h;
+                if moved <= 0.0 {
+                    continue;
+                }
+            }
+            // 4. Проверка напора на переборки → деформация → срыв (каскад).
+            for k in 0..self.bulkheads.len() {
+                let (a, b, limit, name) = {
+                    let bh = &self.bulkheads[k];
+                    (bh.a, bh.b, bh.limit_head, bh.name.clone())
+                };
+                let dh = (self.compartments[a].level() - self.compartments[b].level()).abs();
+                let state = self.bulkheads[k].state;
+                if dh > limit && state != BulkheadState::Ruptured {
+                    self.bulkheads[k].state = BulkheadState::Ruptured;
+                    events.push(FloodEvent {
+                        time: self.time,
+                        kind: FloodEventKind::BulkheadRuptured,
+                        compartment: Some(b),
+                        detail: format!(
+                            "Переборка «{name}» сорвана: напор {dh:.2} м > предела {limit:.2} м. Каскад затопления."
+                        ),
+                    });
+                } else if dh > 0.7 * limit && state == BulkheadState::Intact {
+                    self.bulkheads[k].state = BulkheadState::Deformed;
+                    events.push(FloodEvent {
+                        time: self.time,
+                        kind: FloodEventKind::BulkheadDeformed,
+                        compartment: Some(b),
+                        detail: format!(
+                            "Переборка «{name}» деформирована: напор {dh:.2} м ({:.0}% предела), появилась течь.",
+                            dh / limit * 100.0
+                        ),
+                    });
+                }
+            }
+            self.time += h;
+        }
+
+        // 5. Инварианты и события заполнения.
+        for (i, c) in self.compartments.iter_mut().enumerate() {
+            c.water = c.water.clamp(0.0, c.volume());
+            if !c.full_reported && c.fill_fraction() >= 1.0 - 1e-6 {
+                c.full_reported = true;
+                events.push(FloodEvent {
+                    time: self.time,
+                    kind: FloodEventKind::CompartmentFull,
+                    compartment: Some(i),
+                    detail: format!("Отсек «{}» заполнен полностью: свободной поверхности нет, но потеряна плавучесть.", c.name),
+                });
+            }
+        }
+
+        // 6. Приток для консоли (м³/с).
+        if self.last_net_flow.len() != self.compartments.len() {
+            self.last_net_flow.resize(self.compartments.len(), 0.0);
+        }
+        for (i, c) in self.compartments.iter().enumerate() {
+            self.last_net_flow[i] = (c.water - start_water[i]) / dt;
+        }
+        events
+    }
+
+    /// Коэффициент урезания производительности насосов по энергобюджету.
+    fn pump_power_factor(&self) -> f64 {
+        let demand: f64 = self.pumps.iter().filter(|p| p.on).map(|p| p.power_w).sum();
+        if demand <= self.power_budget_w || demand <= 0.0 {
+            1.0
+        } else {
+            self.power_budget_w / demand
+        }
+    }
+
+    /// Прогон на `duration` секунд фиксированными шагами (для тестов и replay).
+    pub fn run(&mut self, duration: f64, dt: f64) -> Vec<FloodEvent> {
+        let steps = (duration / dt).round() as usize;
+        let mut all = Vec::new();
+        for _ in 0..steps {
+            all.extend(self.step(dt));
+        }
+        all
+    }
+
+    /// Суммарный дебит пробоин, м³/с (для консоли и «почему тонем»).
+    pub fn breach_inflow(&self) -> f64 {
+        self.openings
+            .iter()
+            .filter(|o| o.kind == OpeningKind::Breach)
+            .map(|o| {
+                let q = self.opening_flow(o);
+                match (o.a, o.b) {
+                    (Port::Sea, Port::Compartment(_)) => q,
+                    (Port::Compartment(_), Port::Sea) => -q,
+                    _ => 0.0,
+                }
+            })
+            .sum()
+    }
+}
+
+/// Оценка установившегося уровня по Торричелли для насоса (эталон для тестов):
+/// h = (Q/(Cd·A))²/(2g).
+pub fn steady_head_for_pump(q: f64, cd: f64, area: f64) -> f64 {
+    (q / (cd * area)).powi(2) / (2.0 * GRAVITY)
+}
+
+/// Аналитическое время опорожнения бака через донное отверстие (эталон):
+/// t = 2·A_бака·√h₀ / (Cd·A·√(2g)).
+pub fn analytic_drain_time(tank_area: f64, h0: f64, cd: f64, hole_area: f64) -> f64 {
+    2.0 * tank_area * h0.sqrt() / (cd * hole_area * (2.0 * GRAVITY).sqrt())
+}
+
+/// Аналитический уровень при сливе: h(t) = (√h₀ − k·t)², k = Cd·A·√(2g)/(2·A_бака).
+pub fn analytic_drain_level(tank_area: f64, h0: f64, cd: f64, hole_area: f64, t: f64) -> f64 {
+    let k = cd * hole_area * (2.0 * GRAVITY).sqrt() / (2.0 * tank_area);
+    (h0.sqrt() - k * t).max(0.0).powi(2)
+}
+
+/// Вспомогательное: полностью заполнить отсек (для сценариев/тестов).
+pub fn fill_compartment(c: &mut Compartment) {
+    c.water = c.volume();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flooding::{Bulkhead, Compartment, Opening, Pump};
+    use crate::P_ATM;
+
+    /// Эталон Торричелли: время опорожнения бака и профиль уровня h(t).
+    #[test]
+    fn torricelli_drain_matches_analytics() {
+        let (l, b, h0) = (4.0, 3.0, 2.0);
+        let (cd, area) = (0.7, 0.02);
+        let mut net = FloodingNetwork::new(0.0);
+        let tank =
+            net.add_compartment(Compartment::new("Танк", l, b, 0.0, 3.0).with_water(l * b * h0));
+        net.add_opening(
+            Opening::new(
+                "Донное отверстие",
+                Port::Compartment(tank),
+                Port::Sea,
+                area,
+                0.0,
+                OpeningKind::Valve,
+            )
+            .with_cd(cd),
+        );
+        let t_exp = analytic_drain_time(l * b, h0, cd, area);
+        let dt = 0.02;
+        // Профиль уровня в контрольные моменты.
+        for frac in [0.25, 0.5, 0.75] {
+            let target_t = t_exp * frac;
+            let steps = (target_t / dt).round() as usize;
+            let mut probe = net.clone();
+            probe.run(steps as f64 * dt, dt);
+            let h_num = probe.compartments[tank].level();
+            let h_exp = analytic_drain_level(l * b, h0, cd, area, steps as f64 * dt);
+            assert!(
+                (h_num - h_exp).abs() < 0.01 * h0,
+                "t={target_t:.2} h_num={h_num:.4} h_exp={h_exp:.4}"
+            );
+        }
+        // Полное опорожнение.
+        let mut t = 0.0;
+        while net.compartments[tank].water > 1e-4 && t < t_exp * 2.0 {
+            net.step(dt);
+            t += dt;
+        }
+        assert!((t - t_exp).abs() / t_exp < 0.01, "t={t} exp={t_exp}");
+    }
+
+    /// Два соединённых танка: уровни выравниваются, вода сохраняется.
+    #[test]
+    fn connected_tanks_equalize_and_conserve_water() {
+        let mut net = FloodingNetwork::new(0.0);
+        let a = net.add_compartment(Compartment::new("A", 4.0, 3.0, 0.0, 3.0).with_water(24.0));
+        let b = net.add_compartment(Compartment::new("B", 4.0, 3.0, 0.0, 3.0).with_water(0.0));
+        net.add_opening(Opening::new(
+            "Клапан",
+            Port::Compartment(a),
+            Port::Compartment(b),
+            0.05,
+            0.0,
+            OpeningKind::Valve,
+        ));
+        let total0 = net.total_water();
+        net.run(120.0, 0.05);
+        let la = net.compartments[a].level();
+        let lb = net.compartments[b].level();
+        assert!((la - lb).abs() < 1e-6, "la={la} lb={lb}");
+        assert!((la - 1.0).abs() < 1e-6, "ожидался уровень 1 м");
+        assert!((net.total_water() - total0).abs() < 1e-9);
+    }
+
+    /// Эталон: герметичный отсек заполняется лишь частично — воздушный карман
+    /// держит воду. Равновесие: z_вн + (p − p_atm)/(ρg) = z_моря.
+    #[test]
+    fn sealed_compartment_stops_at_air_cushion_equilibrium() {
+        let (l, b, height) = (4.0, 5.0, 3.0);
+        let sea = 3.0;
+        let mut net = FloodingNetwork::new(sea);
+        let c = net.add_compartment(Compartment::new("Герметичный", l, b, 0.0, height).sealed());
+        net.breach(c, 0.05, 0.0);
+        net.run(600.0, 0.05);
+        let w_num = net.compartments[c].water;
+
+        // Независимый эталон: бисекция по объёму воды.
+        let v = l * b * height;
+        let rho = net.rho;
+        let f = |w: f64| {
+            let level = w / (l * b);
+            let p = P_ATM * (v / (v - w)).powf(crate::AIR_GAMMA);
+            level + (p - P_ATM) / (rho * GRAVITY) - sea
+        };
+        let (mut lo, mut hi) = (0.0, v * 0.999);
+        for _ in 0..200 {
+            let m = 0.5 * (lo + hi);
+            if f(m) > 0.0 {
+                hi = m;
+            } else {
+                lo = m;
+            }
+        }
+        let w_exp = 0.5 * (lo + hi);
+        assert!(
+            (w_num - w_exp).abs() < 1e-3 * v,
+            "w_num={w_num} w_exp={w_exp}"
+        );
+        assert!(w_num < v * 0.5, "воздушный карман должен остановить воду");
+
+        // Открыли вентиляцию → отсек заполняется до ватерлинии.
+        net.add_opening(Opening::new(
+            "Вентиляция",
+            Port::Compartment(c),
+            Port::Sea,
+            0.05,
+            height,
+            OpeningKind::Vent,
+        ));
+        net.run(900.0, 0.05);
+        let level = net.compartments[c].level();
+        assert!((level - sea).abs() < 0.02, "level={level} sea={sea}");
+    }
+
+    /// Каскад: пробоина в A → напор растёт → переборка срывается → затопление B.
+    #[test]
+    fn bulkhead_rupture_produces_cascade() {
+        let mut net = FloodingNetwork::new(2.5);
+        let a = net.add_compartment(Compartment::new("Нос", 4.0, 6.0, 0.0, 3.0));
+        let b = net.add_compartment(Compartment::new("Средний", 6.0, 6.0, 0.0, 3.0));
+        net.add_bulkhead(Bulkhead::new("ПБ-1", a, b, 1.5, 0.0));
+        net.breach(a, 0.08, 0.0);
+        let events = net.run(400.0, 0.05);
+        assert!(events
+            .iter()
+            .any(|e| e.kind == FloodEventKind::BulkheadDeformed));
+        let rupture = events
+            .iter()
+            .find(|e| e.kind == FloodEventKind::BulkheadRuptured);
+        assert!(rupture.is_some(), "переборка должна сорваться");
+        assert!(
+            net.compartments[b].water > 1.0,
+            "отсек B должен затопляться"
+        );
+        // Времена событий монотонны.
+        for w in events.windows(2) {
+            assert!(w[1].time >= w[0].time);
+        }
+        // Напор на момент срыва превысил предел.
+        assert!(net.bulkheads[0].state == BulkheadState::Ruptured);
+    }
+
+    /// Насос держит уровень: установившийся НАПОР на пробоине
+    /// Δh = (Q_насос/(Cd·A))²/(2g), т.е. уровень в отсеке = z_моря − Δh.
+    #[test]
+    fn pump_holds_steady_level_matching_analytics() {
+        let (cd, area) = (0.7, 0.03);
+        let q_pump = 0.05;
+        let sea = 2.0;
+        let mut net = FloodingNetwork::new(sea);
+        let c = net.add_compartment(Compartment::new("Машинное", 6.0, 6.0, 0.0, 3.0));
+        net.breach(c, area, 0.0);
+        net.openings[0].cd = cd;
+        net.add_pump(Pump::new("Насос-1", c, Port::Sea, q_pump, 5_000.0));
+        net.set_pump_on("Насос-1", true);
+        // Постоянная времени системы ~7 мин, поэтому считаем 80 минут.
+        net.run(4800.0, 0.1);
+        let dh_exp = steady_head_for_pump(q_pump, cd, area);
+        let level_exp = sea - dh_exp;
+        let level_num = net.compartments[c].level();
+        assert!(
+            (level_num - level_exp).abs() < 0.02 * dh_exp,
+            "level_num={level_num} level_exp={level_exp}"
+        );
+        assert!(net.energy_j > 0.0);
+        // Приток компенсируется насосом: уровень больше не растёт.
+        assert!(
+            net.last_net_flow[c].abs() < 1e-3,
+            "q={}",
+            net.last_net_flow[c]
+        );
+    }
+
+    /// Энергобюджет режет производительность насосов.
+    #[test]
+    fn power_budget_limits_pumps() {
+        let mut net = FloodingNetwork::new(0.0);
+        let c = net.add_compartment(Compartment::new("A", 4.0, 4.0, 0.0, 3.0).with_water(32.0));
+        net.add_pump(Pump::new("P1", c, Port::Sea, 0.2, 20_000.0));
+        net.add_pump(Pump::new("P2", c, Port::Sea, 0.2, 20_000.0));
+        net.set_pump_on("P1", true);
+        net.set_pump_on("P2", true);
+        net.power_budget_w = 20_000.0; // половина потребности
+        net.step(1.0);
+        // Ожидаем 0.2 м³ вместо 0.4 м³ за секунду.
+        let removed = 32.0 - net.compartments[c].water;
+        assert!((removed - 0.2).abs() < 0.02, "removed={removed}");
+    }
+
+    /// Дверь закрыта → каскада нет (борьба за живучесть работает).
+    #[test]
+    fn closing_door_stops_spread() {
+        let mut net = FloodingNetwork::new(2.0);
+        let a = net.add_compartment(Compartment::new("A", 4.0, 6.0, 0.0, 3.0));
+        let b = net.add_compartment(Compartment::new("B", 4.0, 6.0, 0.0, 3.0));
+        net.add_opening(Opening::new(
+            "Дверь-1",
+            Port::Compartment(a),
+            Port::Compartment(b),
+            0.6,
+            0.0,
+            OpeningKind::Door,
+        ));
+        net.breach(a, 0.05, 0.0);
+        assert!(net.set_opening_open("Дверь-1", false));
+        net.run(300.0, 0.05);
+        assert!(net.compartments[b].water < 1e-9);
+        assert!(net.compartments[a].water > 1.0);
+        // Открыли обратно — вода пошла.
+        net.set_opening_open("Дверь-1", true);
+        net.run(300.0, 0.05);
+        assert!(net.compartments[b].water > 1.0);
+    }
+
+    /// Детерминизм: два одинаковых прогона дают бит-в-бит одинаковый результат.
+    #[test]
+    fn flooding_is_deterministic() {
+        let build = || {
+            let mut net = FloodingNetwork::new(2.0);
+            let a = net.add_compartment(Compartment::new("A", 4.0, 6.0, 0.0, 3.0));
+            let b = net.add_compartment(Compartment::new("B", 5.0, 6.0, 0.0, 3.0).sealed());
+            net.add_opening(Opening::new(
+                "Дверь",
+                Port::Compartment(a),
+                Port::Compartment(b),
+                0.3,
+                0.2,
+                OpeningKind::Door,
+            ));
+            net.add_bulkhead(Bulkhead::new("ПБ", a, b, 1.2, 0.0));
+            net.breach(a, 0.06, 0.0);
+            net
+        };
+        let mut x = build();
+        let mut y = build();
+        x.run(200.0, 1.0 / 30.0);
+        y.run(200.0, 1.0 / 30.0);
+        for (a, b) in x.compartments.iter().zip(&y.compartments) {
+            assert_eq!(a.water.to_bits(), b.water.to_bits());
+        }
+        assert_eq!(x.time.to_bits(), y.time.to_bits());
+    }
+
+    /// Инварианты: вода не отрицательна и не превышает объём отсека.
+    #[test]
+    fn water_stays_within_physical_bounds() {
+        let mut net = FloodingNetwork::new(5.0);
+        let a = net.add_compartment(Compartment::new("A", 3.0, 4.0, 0.0, 2.0));
+        let b = net.add_compartment(Compartment::new("B", 3.0, 4.0, 0.0, 2.0).sealed());
+        net.breach(a, 0.5, 0.0);
+        net.add_opening(Opening::new(
+            "Люк",
+            Port::Compartment(a),
+            Port::Compartment(b),
+            0.5,
+            0.0,
+            OpeningKind::Hatch,
+        ));
+        for _ in 0..2000 {
+            net.step(0.1);
+            for c in &net.compartments {
+                assert!(c.water >= 0.0 && c.water <= c.volume() + 1e-12);
+                assert!(c.level().is_finite());
+            }
+        }
+    }
+
+    /// Консоль: прогноз времени до заполнения и дебит пробоин.
+    #[test]
+    fn console_reports_inflow_and_time_to_full() {
+        let mut net = FloodingNetwork::new(2.0);
+        let c = net.add_compartment(Compartment::new("Нос", 4.0, 6.0, 0.0, 3.0));
+        net.breach(c, 0.05, 0.0);
+        net.step(0.1);
+        let st = &net.status()[c];
+        assert!(st.net_flow > 0.0);
+        assert!(net.breach_inflow() > 0.0);
+        let ttf = net.time_to_full(c).expect("должен заполняться");
+        assert!(ttf > 0.0 && ttf.is_finite());
+    }
+}
