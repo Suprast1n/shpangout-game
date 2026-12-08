@@ -1,0 +1,42 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/shipyard-core",
+    "crates/shipyard-cli",
+    "crates/shipyard-harness",
+]
+# gdext намеренно вне workspace: кодоген Godot не влезает в 1 ГБ RAM CI.
+# Сборка отдельной командой:
+#   cargo build --manifest-path crates/shipyard-gdext/Cargo.toml --release
+exclude = ["crates/shipyard-gdext"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+publish = false
+authors = ["Shpangout Team"]
+
+[workspace.dependencies]
+shipyard-core = { path = "crates/shipyard-core" }
+nalgebra = { version = "0.35", features = ["serde-serialize"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rayon = "1"
+
+# Детерминизм важнее пиковой скорости: плавающая точка не переставляется агрессивно.
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+
+# Слабые машины (Intel N100/8 ГБ и CI-контейнеры с 1 ГБ RAM): без отладочных
+# символов сборка ядра влезает в память. Локально можно вернуть debug = 2.
+[profile.dev]
+debug = 0
+opt-level = 0
+
+[profile.test]
+opt-level = 1
+debug = 0

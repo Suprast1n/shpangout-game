@@ -1,0 +1,95 @@
+# AGENTS.md — карта проекта для ИИ-агентов
+
+> Файл читается агентом ПЕРЕД любой правкой. Цель: не сканировать репозиторий.
+> Полный контекст продукта: `docs/CONTEXT.md` (база v1) + `docs/CONTEXT_SUPPLEMENTS.md` (v2–v11).
+
+## Текущий статус (одной строкой)
+
+**Фаза 0 закрыта**: Rust-ядро `shipyard-core` стоит (geometry / hydrostatics / structure / flooding / simulation), 102 юнит-теста зелёные, differential harness 31/31 сходится с аналитикой. **Фаза 2 — код готов**: gdext-мост `shipyard-gdext` + проект `shipyard-godot` написаны и проверены (`cargo check`, Godot 4.5 headless); сборка `.so` и финальная приёмка — на dev-машине >1 ГБ RAM (`tools/build_gdext.sh`).
+
+## Структура репозитория
+
+```
+AGENTS.md                     ← ты здесь
+README.md
+docs/
+  CONTEXT.md                  база проекта (паспорт, столпы, физика, стек, MVP, roadmap)
+  CONTEXT_SUPPLEMENTS.md      дополнения v2–v11 (реестр с приоритетами)
+  physics_notes.md            формулы, конвенции, границы применимости, упрощения
+  roadmap.md                  фазы 0–6 + v1.5/v2/v2.5/v3, критерии готовности
+  godot_integration.md        план gdext-моста и сцены с серой баржей
+  decisions/ADR-*.md          принятые решения (менять только новым ADR)
+tasks/                        task-пакеты для агента (готовые задания с приёмкой)
+tools/
+  bootstrap_rust.sh           установка тулчейна (песочница/CI)
+  check.sh                    fmt + clippy + test + harness одним запуском
+shipyard-core/                Rust-workspace
+  crates/shipyard-core/       физическое ядро (единственная «правда» о физике)
+    src/geometry/             Point2D, полигоны, клиппинг полуплоскостью, Frame, Hull
+    src/hydrostatics/         integrate.rs, mod.rs (WaterPlane/Hydrostatics), stability.rs
+    src/structure/            section.rs (тонкая стенка), beam.rs (балка, трещины, разрыв)
+    src/flooding/             mod.rs (граф), solver.rs (шаг, Торричелли, переборки, насосы)
+    src/simulation/           clock.rs, body.rs (6DOF), world.rs (судно+вода)
+    src/materials.rs          дерево/сталь/алюминий
+  crates/shipyard-cli/        консольный прототип (Фаза 0): barge|beam|flood|sim|json
+  crates/shipyard-harness/    differential harness: ядро против аналитических эталонов
+shipyard-godot/               проект Godot 4 (геймплей, редактор, UI, вода)
+```
+
+## Команды
+
+```bash
+# 0. Тулчейн (песочница сбрасывает /tmp — выполнять каждый раз после перезапуска)
+bash tools/bootstrap_rust.sh && eval "$(bash tools/bootstrap_rust.sh --env)"
+
+# 1. Тесты ядра (92 теста, ~1 с)
+cargo test -p shipyard-core                       # из shipyard-core/
+cargo test -p shipyard-core --features parallel   # проверка детерминизма rayon
+
+# 2. Differential harness (31 проверка против аналитики; код возврата 1 при провале)
+cargo run -p shipyard-harness
+
+# 3. Консольный прототип
+cargo run -p shipyard-cli -- all                  # barge | beam | flood | sim | json <file>
+
+# 4. Всё сразу
+bash tools/check.sh
+```
+
+Сборка: `-j1`, `debug = 0` в `[profile.dev]` — обязательно на машинах с 1 ГБ RAM
+(nalgebra → simba → wide не компилируется в двух потоках под таким лимитом).
+
+## Конвенции кода
+
+1. **Единицы**: СИ. м, м², м³, кг, Н, Н·м, Па, рад. Водоизмещение — сила (Н), масса — кг.
+2. **Оси** (ADR-0001): корабельная СК `X` в нос, `Y` на правый борт, `Z` вверх от основной
+   плоскости. В сечении `Point2D.x = Y`, `Point2D.y = Z`. Крен `+` = правый борт вниз,
+   дифферент `+` = нос вниз. Ориентация тела: `R = Rx(−heel)·Ry(trim)`.
+3. **Балка** (ADR-0002): `u = плавучесть − вес` (вверх +), `V = ∫u`, `M = ∫V`,
+   `M > 0` = провис/sagging, `M < 0` = перегиб/hogging. `σ_палуба = −M/Z_палуба`,
+   `σ_киль = +M/Z_киль`, растяжение положительно.
+4. **Детерминизм**: фиксированный шаг, никаких системных часов и `rand` без seed,
+   фиксированный порядок обхода коллекций, параллельный `map` + упорядоченный `reduce`.
+5. **Ошибки, не паники**: невалидный чертёж/отсутствие равновесия → `CoreError`
+   с человекочитаемой причиной (её покажет UI). `panic!`/`unwrap` — только в тестах.
+6. **Каждая формула — с тестом против эталона.** Новая физика без теста в harness не
+   принимается. Эталон пишется независимо (аналитика/ручной расчёт), а не «как вышло».
+7. Комментарии и сообщения об ошибках — по-русски. Имена типов/полей — по-английски.
+8. `unsafe` запрещён (`#![deny(unsafe_code)]` в ядре).
+
+## Что трогать НЕЛЬЗЯ без явного запроса человека
+
+- Дизайн-столпы (раздел 2 `docs/CONTEXT.md`) и скоуп MVP (раздел 7).
+- Решения, зафиксированные в `docs/decisions/ADR-*` — только через новый ADR.
+- Знаковые конвенции (п. 2–3 выше) — на них завязаны тесты и эпюры.
+- Приоритет работ: ничего из v2+ не реализуется до готовности вертикального среза MVP.
+- Не добавлять зависимости в `shipyard-core` без ADR (сейчас: nalgebra, serde, rayon*).
+- Не заводить `Bullet`, `Havok`, `PhysX` (v9: L2 = Rapier, L3 = godot-jolt).
+- Не заменять аналитическое волновое поле «данными из меша» (v5: физика ≠ визуал).
+
+## Как оформлять результат
+
+- Маленькие модули + тесты в том же файле (`#[cfg(test)] mod tests`).
+- Изменения физики → обновить `docs/physics_notes.md` и, при смене решения, добавить ADR.
+- Коммит после зелёных `cargo test` + `cargo run -p shipyard-harness`.
+- В ответе агенту-«Мозгу»: diff, а не целые файлы; список изменённых формул и допусков.
