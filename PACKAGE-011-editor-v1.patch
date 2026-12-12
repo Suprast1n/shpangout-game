@@ -1,0 +1,2229 @@
+From 768c65ff310a9471bcaa1b541b12dd809719aff0 Mon Sep 17 00:00:00 2001
+From: Shpangout Agent <agent@shpangout.dev>
+Date: Fri, 11 Dec 2026 22:29:00 +0000
+Subject: [PATCH] =?UTF-8?q?feat:=20=D0=9F=D0=90=D0=9A=D0=95=D0=A2=20011=20?=
+ =?UTF-8?q?=E2=80=94=20=D0=A4=D0=B0=D0=B7=D0=B0=203:=20=D1=80=D0=B5=D0=B4?=
+ =?UTF-8?q?=D0=B0=D0=BA=D1=82=D0=BE=D1=80=20=D0=BA=D0=BE=D1=80=D0=BF=D1=83?=
+ =?UTF-8?q?=D1=81=D0=BE=D0=B2=20v1=20+=20=D0=BF=D0=B0=D0=BD=D0=B5=D0=BB?=
+ =?UTF-8?q?=D1=8C=20=D0=B6=D0=B8=D0=B7=D0=BD=D0=B5=D1=81=D0=BF=D0=BE=D1=81?=
+ =?UTF-8?q?=D0=BE=D0=B1=D0=BD=D0=BE=D1=81=D1=82=D0=B8?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Ядро: geometry::presets (5 корпусов, симметрия mirror_starboard_half),
+hydrostatics::design_float — проектная проба (0.35·ρ·V, KG=D/2, трапеции),
+единый источник CLI json/presets и панели; CLI presets; 200 юнит-тестов.
+
+Мост: preset_names/preset_json/validate_blueprint/normalize_blueprint/
+design_hydro_report/design_waterline_report/mirror_section/edit_blueprint
+(правки и сериализация f64 — в ядре, GDScript JSON обрезает точность).
+
+Godot: scenes/editor.tscn — виды сечение/бок/полуширота на миллиметровке
+(blueprint-lite), снапы, симметрия, undo/redo, панель жизнеспособности
+(debounce 100 мс), save/load бит-в-бит, «Проба 60 с», «В симуляцию» (F11).
+Приёмка acceptance_phase3.tscn (×2 + diff в CI). harness 83/83, гейт зелёный.
+---
+ .github/workflows/ci.yml                      |   4 +
+ repo/AGENTS.md                                |   4 +-
+ repo/README.md                                |   6 +-
+ repo/docs/godot_integration.md                |  26 +
+ repo/docs/physics_notes.md                    |  29 +
+ repo/docs/roadmap.md                          |  29 +-
+ .../crates/shipyard-cli/src/main.rs           |  31 +-
+ .../crates/shipyard-core/src/geometry/mod.rs  |   2 +
+ .../shipyard-core/src/geometry/presets.rs     | 238 +++++++
+ .../shipyard-core/src/hydrostatics/mod.rs     |   2 +-
+ .../src/hydrostatics/stability.rs             |  53 ++
+ .../crates/shipyard-gdext/src/ship_body.rs    | 279 +++++++-
+ .../shipyard-godot/scenes/damage_control.tscn |   2 +-
+ repo/shipyard-godot/scenes/editor.tscn        |  12 +
+ repo/shipyard-godot/scripts/blueprint_view.gd | 282 +++++++++
+ .../scripts/blueprint_view.gd.uid             |   1 +
+ repo/shipyard-godot/scripts/damage_control.gd |  15 +-
+ repo/shipyard-godot/scripts/editor.gd         | 599 ++++++++++++++++++
+ repo/shipyard-godot/scripts/editor.gd.uid     |   1 +
+ .../tests/acceptance_phase3.tscn              |   6 +
+ .../tests/acceptance_phase3_scene.gd          | 181 ++++++
+ .../tests/acceptance_phase3_scene.gd.uid      |   1 +
+ repo/tasks/BOARD.md                           |  28 +
+ repo/tools/check.sh                           |   4 +-
+ repo/tools/diff_acceptance.py                 |   2 +-
+ 25 files changed, 1817 insertions(+), 20 deletions(-)
+ create mode 100644 repo/shipyard-core/crates/shipyard-core/src/geometry/presets.rs
+ create mode 100644 repo/shipyard-godot/scenes/editor.tscn
+ create mode 100644 repo/shipyard-godot/scripts/blueprint_view.gd
+ create mode 100644 repo/shipyard-godot/scripts/blueprint_view.gd.uid
+ create mode 100644 repo/shipyard-godot/scripts/editor.gd
+ create mode 100644 repo/shipyard-godot/scripts/editor.gd.uid
+ create mode 100644 repo/shipyard-godot/tests/acceptance_phase3.tscn
+ create mode 100644 repo/shipyard-godot/tests/acceptance_phase3_scene.gd
+ create mode 100644 repo/shipyard-godot/tests/acceptance_phase3_scene.gd.uid
+
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 586a3de..a90d39d 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -74,6 +74,10 @@ jobs:
+           godot --headless --path shipyard-godot res://tests/acceptance_phase5.tscn > p5run2.log 2>&1
+           cat p5run1.log
+           python3 tools/diff_acceptance.py p5run1.log p5run2.log
++          godot --headless --path shipyard-godot res://tests/acceptance_phase3.tscn > p3run1.log 2>&1
++          godot --headless --path shipyard-godot res://tests/acceptance_phase3.tscn > p3run2.log 2>&1
++          cat p3run1.log
++          python3 tools/diff_acceptance.py p3run1.log p3run2.log
+       - name: Логи приёмки
+         if: always()
+         uses: actions/upload-artifact@v4
+diff --git a/repo/AGENTS.md b/repo/AGENTS.md
+index 91e6ffa..8a7a0f6 100644
+--- a/repo/AGENTS.md
++++ b/repo/AGENTS.md
+@@ -5,7 +5,7 @@
+ 
+ ## Текущий статус (одной строкой)
+ 
+-**Фаза 0 закрыта**: Rust-ядро `shipyard-core` стоит (geometry / hydrostatics / structure / flooding / simulation / wave), **192 юнит-теста** зелёные, differential harness **83/83** сходится с аналитикой. **Фаза 2 закрыта** (`v0.2-phase2`, коммит `f06b649`): gdext-мост `shipyard-gdext` + проект `shipyard-godot`, приёмка PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, tick 7200, хеш `b17deaa8baf4ec81`, меш 264 вершины). **ПАКЕТ 002 — `WaveField` готов** (ядро): спектр PM/JONSWAP-lite → компоненты Герстнера, единый источник η для физики и шейдера, seed в реплее. **ПАКЕТ 003 — `ImpactField` готов** (ядро): энергия→радиус пробоя, детерминированный конус осколков, «время смерти» через очередь пробоев в `ShipWorld::tick_damage`; затопление топит судно (добавленный вес), лента попаданий в DTO; ADR-0007; регрессия хеша Фазы 2 защищена тестом. **ПАКЕТ 004 — связка балки с симуляцией, разлом, replay, «чёрный ящик» готов** (ядро): разлом при `σ > ultimate` → пробоина → затопление, replay покадрово, `BlackBox`; ADR-0008. **ПАКЕТ 005 — обломки (L1-динамика фрагментов) готов** (ядро): после разлома фрагменты живут как самостоятельные тела (своя плавучесть, затопление, осадка), сохранение массы/воды/импульса, replay через разлом; ADR-0009; контакты обломков (L2/Rapier) — v9. **ПАКЕТ 007 — приказы с задержкой готов** (ядро): `Order`/`queue_order`/`tick_orders`, двери/насосы исполняются через задержку (5/10 с), детерминизм и replay, события в «чёрном ящике»; ADR-0010. **ПАКЕТ 008 — пластырь готов** (ядро): `Order::PatchBreach`, `Opening.patch_factor`/`effective_area()`, приток × фактор (Торричелли), задержка 60 с, валидация kind/factor; ADR-0011. **ПАКЕТ 009 — Damage Control Console готов** (Фаза 4, код + контракт): мост `attach_flooding`/`queue_impact`/`make_breach`/`order_opening|pump|patch`/`flooding_report`, DTO `openings`/`pumps` в `FloodingSnapshot`, `FloodingNetwork::validate()`, консоль `scenes/damage_control.tscn` (основная сцена), граф `blueprints/barge_flooding.json`, приёмка `tests/acceptance_phase4.tscn` (scene-mode; запуск на машине >1 ГБ / CI), таймлайн защищён тестом ядра `phase4_dc_console_scenario_timeline`; ADR-0012; регрессии Фазы 2/003–008 защищены. **ПАКЕТ 010 — Фаза 5 в Godot готова** (код + контракт): мост `attach_structure`/`enable_breakup`/`structural_report`/`debris_report`/`debris_mesh`/`debris_transform`/`blackbox_report`/`causal_chain`/`gz_curve_report`/`replay_ticks|log|verify`, запись входов сессии (удары/тяга/приказы/груз/пробоина/море) и покадровые хеши, поправка свободных поверхностей в `hydro_report` (`gm_fluid_m`), панель прочности + окно «Почему это произошло?» с эпюрами M/V/GZ и рядами самописца, рендер обломков, демо разлома F10; приёмка `tests/acceptance_phase5.tscn` (×2 + diff, машина >1 ГБ / CI), сценарий защищён тестом ядра `phase5_breakup_scenario_simpson`; регрессии Фазы 2/003–009 защищены. **ПАКЕТ 001b — CI**: acceptance ×2 на ubuntu-latest (`.github/workflows/ci.yml` в корне git-репо, working-directory `repo/`). Доска пакетов — `tasks/BOARD.md`.
++**Фаза 0 закрыта**: Rust-ядро `shipyard-core` стоит (geometry / hydrostatics / structure / flooding / simulation / wave), **200 юнит-тестов** зелёные, differential harness **83/83** сходится с аналитикой. **Фаза 2 закрыта** (`v0.2-phase2`, коммит `f06b649`): gdext-мост `shipyard-gdext` + проект `shipyard-godot`, приёмка PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, tick 7200, хеш `b17deaa8baf4ec81`, меш 264 вершины). **ПАКЕТ 002 — `WaveField` готов** (ядро): спектр PM/JONSWAP-lite → компоненты Герстнера, единый источник η для физики и шейдера, seed в реплее. **ПАКЕТ 003 — `ImpactField` готов** (ядро): энергия→радиус пробоя, детерминированный конус осколков, «время смерти» через очередь пробоев в `ShipWorld::tick_damage`; затопление топит судно (добавленный вес), лента попаданий в DTO; ADR-0007; регрессия хеша Фазы 2 защищена тестом. **ПАКЕТ 004 — связка балки с симуляцией, разлом, replay, «чёрный ящик» готов** (ядро): разлом при `σ > ultimate` → пробоина → затопление, replay покадрово, `BlackBox`; ADR-0008. **ПАКЕТ 005 — обломки (L1-динамика фрагментов) готов** (ядро): после разлома фрагменты живут как самостоятельные тела (своя плавучесть, затопление, осадка), сохранение массы/воды/импульса, replay через разлом; ADR-0009; контакты обломков (L2/Rapier) — v9. **ПАКЕТ 007 — приказы с задержкой готов** (ядро): `Order`/`queue_order`/`tick_orders`, двери/насосы исполняются через задержку (5/10 с), детерминизм и replay, события в «чёрном ящике»; ADR-0010. **ПАКЕТ 008 — пластырь готов** (ядро): `Order::PatchBreach`, `Opening.patch_factor`/`effective_area()`, приток × фактор (Торричелли), задержка 60 с, валидация kind/factor; ADR-0011. **ПАКЕТ 009 — Damage Control Console готов** (Фаза 4, код + контракт): мост `attach_flooding`/`queue_impact`/`make_breach`/`order_opening|pump|patch`/`flooding_report`, DTO `openings`/`pumps` в `FloodingSnapshot`, `FloodingNetwork::validate()`, консоль `scenes/damage_control.tscn` (основная сцена), граф `blueprints/barge_flooding.json`, приёмка `tests/acceptance_phase4.tscn` (scene-mode; запуск на машине >1 ГБ / CI), таймлайн защищён тестом ядра `phase4_dc_console_scenario_timeline`; ADR-0012; регрессии Фазы 2/003–008 защищены. **ПАКЕТ 010 — Фаза 5 в Godot готова** (код + контракт): мост `attach_structure`/`enable_breakup`/`structural_report`/`debris_report`/`debris_mesh`/`debris_transform`/`blackbox_report`/`causal_chain`/`gz_curve_report`/`replay_ticks|log|verify`, запись входов сессии (удары/тяга/приказы/груз/пробоина/море) и покадровые хеши, поправка свободных поверхностей в `hydro_report` (`gm_fluid_m`), панель прочности + окно «Почему это произошло?» с эпюрами M/V/GZ и рядами самописца, рендер обломков, демо разлома F10; приёмка `tests/acceptance_phase5.tscn` (×2 + diff, машина >1 ГБ / CI), сценарий защищён тестом ядра `phase5_breakup_scenario_simpson`; регрессии Фазы 2/003–009 защищены. **ПАКЕТ 011 — редактор v1 готов** (Фаза 3, код + контракт): `geometry::presets` — 5 корпусов (баржа/понтон/траулер/катер/шлюпка, симметрия `mirror_starboard_half`), `hydrostatics::design_float` — проектная проба (масса 0.35·ρ·V, KG = D/2, трапеции; единый источник CLI `json`/`presets` и панели жизнеспособности), мост `preset_names`/`preset_json`/`validate_blueprint`/`normalize_blueprint`/`design_hydro_report`/`design_waterline_report`/`mirror_section`/`edit_blueprint`, редактор `scenes/editor.tscn` (виды сечение/бок/полуширота на миллиметровке blueprint-lite, снапы, симметрия, undo/redo, панель жизнеспособности с debounce 100 мс, save/load бит-в-бит, «Проба 60 с», передача чертежа в симуляцию, F11); приёмка `tests/acceptance_phase3.tscn` (×2 + diff, машина >1 ГБ / CI); регрессии Фазы 2/003–010 защищены. **ПАКЕТ 001b — CI**: acceptance ×2 на ubuntu-latest (`.github/workflows/ci.yml` в корне git-репо, working-directory `repo/`). Доска пакетов — `tasks/BOARD.md`.
+ 
+ ## Структура репозитория
+ 
+@@ -56,7 +56,7 @@ shipyard-godot/               проект Godot 4 (геймплей, редак
+ # 0. Тулчейн (песочница сбрасывает /tmp — выполнять каждый раз после перезапуска)
+ bash tools/bootstrap_rust.sh && eval "$(bash tools/bootstrap_rust.sh --env)"
+ 
+-# 1. Тесты ядра (192 теста, ~1 с)
++# 1. Тесты ядра (200 тестов, ~1 с)
+ cargo test -p shipyard-core                       # из shipyard-core/
+ cargo test -p shipyard-core --features parallel   # проверка детерминизма rayon
+ 
+diff --git a/repo/README.md b/repo/README.md
+index 2f4fde2..9ddcd39 100644
+--- a/repo/README.md
++++ b/repo/README.md
+@@ -12,7 +12,7 @@
+ ## Статус
+ 
+ **Фаза 0 закрыта.** Движконезависимое ядро на Rust стоит и верифицировано:
+-192 юнит-теста, differential harness 83/83 против аналитических эталонов.
++200 юнит-тестов, differential harness 83/83 против аналитических эталонов.
+ **Фаза 2 закрыта** (`v0.2-phase2`): gdext-мост в Godot 4 и серая баржа на воде, приёмка
+ PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, детерминированный хеш). **ПАКЕТ 002**:
+ волновое поле `WaveField` (спектр PM/JONSWAP-lite → Герстнер) — единый источник η для
+@@ -21,7 +21,7 @@ PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, детерминир
+ лента попаданий в HUD; ADR-0007, регрессия хеша Фазы 2 защищена тестом. **ПАКЕТ 004**: балка связана с шагом симуляции — разлом при `σ > ultimate` → пробоина →
+ затопление, replay покадрово и «чёрный ящик»; ADR-0008. **ПАКЕТ 005**: обломки — после разлома
+ фрагменты живут как самостоятельные тела (своя плавучесть, затопление, осадка), сохранение
+-массы/воды/импульса, replay через разлом; ADR-0009; контакты обломков (L2/Rapier) — v9. **ПАКЕТ 007**: приказы с задержкой — борьба за живучесть (двери/насосы исполняются через 5/10 с), детерминированы и воспроизводимы через replay; ADR-0010. **ПАКЕТ 008**: пластырь — заделка пробоин с задержкой ~60 с, приток снижается пропорционально фактору (Торричелли); ADR-0011. **ПАКЕТ 009**: Damage Control Console (Фаза 4) — мост получил API затопления/ударов/приказов (`attach_flooding`, `queue_impact`, `order_*`, `flooding_report`), в Godot появилась консоль борьбы за живучесть (отсеки/уровни/дебиты/прогноз, двери/насосы/пластыри/контрзатопление с задержками, журнал); DTO-контракт расширен openings/pumps, граф валидируется; ADR-0012; приёмка Фазы 4 — `tests/acceptance_phase4.tscn` (на машине >1 ГБ / CI). **ПАКЕТ 010 — Фаза 5 в Godot готова** (код + контракт): мост `attach_structure`/`enable_breakup`/`structural_report`/`debris_report`/`debris_mesh`/`debris_transform`/`blackbox_report`/`causal_chain`/`gz_curve_report`/`replay_ticks|log|verify`, запись входов сессии (удары/тяга/приказы/груз/пробоина/море) и покадровые хеши, поправка свободных поверхностей в `hydro_report` (`gm_fluid_m`), панель прочности + окно «Почему это произошло?» с эпюрами M/V/GZ и рядами самописца, рендер обломков, демо разлома F10; приёмка `tests/acceptance_phase5.tscn` (×2 + diff, машина >1 ГБ / CI), сценарий защищён тестом ядра `phase5_breakup_scenario_simpson`; регрессии Фазы 2/003–009 защищены. **ПАКЕТ 001b**:
++массы/воды/импульса, replay через разлом; ADR-0009; контакты обломков (L2/Rapier) — v9. **ПАКЕТ 007**: приказы с задержкой — борьба за живучесть (двери/насосы исполняются через 5/10 с), детерминированы и воспроизводимы через replay; ADR-0010. **ПАКЕТ 008**: пластырь — заделка пробоин с задержкой ~60 с, приток снижается пропорционально фактору (Торричелли); ADR-0011. **ПАКЕТ 009**: Damage Control Console (Фаза 4) — мост получил API затопления/ударов/приказов (`attach_flooding`, `queue_impact`, `order_*`, `flooding_report`), в Godot появилась консоль борьбы за живучесть (отсеки/уровни/дебиты/прогноз, двери/насосы/пластыри/контрзатопление с задержками, журнал); DTO-контракт расширен openings/pumps, граф валидируется; ADR-0012; приёмка Фазы 4 — `tests/acceptance_phase4.tscn` (на машине >1 ГБ / CI). **ПАКЕТ 010 — Фаза 5 в Godot готова** (код + контракт): мост `attach_structure`/`enable_breakup`/`structural_report`/`debris_report`/`debris_mesh`/`debris_transform`/`blackbox_report`/`causal_chain`/`gz_curve_report`/`replay_ticks|log|verify`, запись входов сессии (удары/тяга/приказы/груз/пробоина/море) и покадровые хеши, поправка свободных поверхностей в `hydro_report` (`gm_fluid_m`), панель прочности + окно «Почему это произошло?» с эпюрами M/V/GZ и рядами самописца, рендер обломков, демо разлома F10; приёмка `tests/acceptance_phase5.tscn` (×2 + diff, машина >1 ГБ / CI), сценарий защищён тестом ядра `phase5_breakup_scenario_simpson`; регрессии Фазы 2/003–009 защищены. **ПАКЕТ 011 — редактор v1 готов** (Фаза 3, код + контракт): `geometry::presets` — 5 корпусов (баржа/понтон/траулер/катер/шлюпка, симметрия `mirror_starboard_half`), `hydrostatics::design_float` — проектная проба (масса 0.35·ρ·V, KG = D/2, трапеции; единый источник CLI `json`/`presets` и панели жизнеспособности), мост `preset_names`/`preset_json`/`validate_blueprint`/`normalize_blueprint`/`design_hydro_report`/`design_waterline_report`/`mirror_section`/`edit_blueprint`, редактор `scenes/editor.tscn` (виды сечение/бок/полуширота на миллиметровке blueprint-lite, снапы, симметрия, undo/redo, панель жизнеспособности с debounce 100 мс, save/load бит-в-бит, «Проба 60 с», передача чертежа в симуляцию, F11); приёмка `tests/acceptance_phase3.tscn` (×2 + diff, машина >1 ГБ / CI); регрессии Фазы 2/003–010 защищены. **ПАКЕТ 001b**:
+ CI гоняет acceptance дважды и сверяет детерминизм.
+ Доска пакетов — `tasks/BOARD.md`. Сборка `.so` — на машине >1 ГБ RAM: `bash tools/build_gdext.sh`.
+ 
+@@ -55,7 +55,7 @@ bash tools/check.sh --quick                                                    #
+ bash tools/bootstrap_rust.sh && eval "$(bash tools/bootstrap_rust.sh --env)"
+ cd shipyard-core
+ 
+-cargo test -j1                                   # 192 теста
++cargo test -j1                                   # 200 тестов
+ cargo run -j1 -p shipyard-harness                # таблица «численно vs эталон»
+ cargo run -j1 -p shipyard-cli -- barge           # гидростатика, GM, крен от груза, кривая GZ
+ cargo run -j1 -p shipyard-cli -- beam            # эпюры V/M, σ, hogging на волне
+diff --git a/repo/docs/godot_integration.md b/repo/docs/godot_integration.md
+index 8d20c7a..d0b3efe 100644
+--- a/repo/docs/godot_integration.md
++++ b/repo/docs/godot_integration.md
+@@ -274,3 +274,29 @@ bash tools/build_gdext.sh
+ godot --headless --path shipyard-godot --import
+ godot --headless --path shipyard-godot res://tests/acceptance_phase4.tscn
+ ```
++
++## 10. Фаза 3: редактор корпусов (ПАКЕТ 011)
++
++Отдельная сцена `res://scenes/editor.tscn` (запуск: `godot --path shipyard-godot
++res://scenes/editor.tscn`, из greybox — F11). GDScript не считает физику:
++редактирует JSON чертежа, рисует его и читает DTO ядра через `ShipSim`.
++
++- **Виды** (`scripts/blueprint_view.gd`): «Сечение» (корпусной план), «Бок»
++  (профиль), «Полуширота» — на миллиметровке в скине blueprint-lite: фон `#F5F5F0`,
++  сетка `#E0E0E0`/`#B0B0B0`, шпангоуты `#C41E3A` 1.5px, ватерлиния синим пунктиром.
++- **Правки**: перетаскивание точек сечения со снапом 0.1/0.25/0.5/1.0 м; симметрия —
++  зеркальная пара точки (семантика `mirror_starboard_half`); станция/обшивка/шов
++  выбранного шпангоута; добавление/удаление шпангоута; undo/redo — снимки
++  канонического JSON (cap 100). Правки применяет `edit_blueprint` в Rust (GDScript
++  не пересериализует f64 — `JSON.stringify` обрезает точность до ~14 цифр).
++- **Панель жизнеспособности**: водоизмещение/осадка/KG/KB/BM/GM с барами и список
++  предупреждений из `design_hydro_report` (`HydroSnapshot`, конвенция CLI: масса
++  0.35·ρ·V, KG = D/2, трапеции — `hydrostatics::design_float`); debounce 100 мс.
++- **Save/load**: `normalize_blueprint` (канонический `Hull::to_json`) — файлы
++  сохраняются и загружаются бит-в-бит; `validate_blueprint` — ошибки ядра на русском.
++- **«Проба 60 с»**: `load_blueprint` + `advance_ticks(7200)` на проектную массу/KG —
++  осадка/GM/хеш живого мира (Simpson + демпфирование greybox).
++- **«В симуляцию»**: канонический JSON + проектная масса/KG пишутся в
++  `user://editor_handoff.json` (одноразово), сцена переключается на
++  `scenes/damage_control.tscn`, которая подхватывает чертёж при старте.
++- Приёмка: `res://tests/acceptance_phase3.tscn` (headless, ×2 + diff в CI).
+diff --git a/repo/docs/physics_notes.md b/repo/docs/physics_notes.md
+index 79e1fb6..f13ece7 100644
+--- a/repo/docs/physics_notes.md
++++ b/repo/docs/physics_notes.md
+@@ -515,6 +515,7 @@ Q = Cd · (A · patch_factor) · √(2g·Δh)   ⇒   Q_patched / Q_open = facto
+ | пластырь: приток × фактор (Торричелли), задержка 60 с, полная заделка/снятие, валидация, идемпотентность, детерминизм, replay, DTO | `simulation/orders.rs`, `flooding/solver.rs` |
+ | валидация графа (индексы/размеры/фактор), DTO отверстий/насосов, таймлайн консоли (дверь 5 с / насос 10 с / клапан 90 с) | `flooding/mod.rs`, `export.rs`, `simulation/world.rs` |
+ | Герстнер: детерминизм seed, η-эталон до 1e-12, нормали, H_s=4√m0, hogging/sagging | `wave/mod.rs`, `wave/spectrum.rs`, `wave/tests.rs` |
++| проектная проба: T = 0.35·D и GM баржи, красное предупреждение узкого корпуса; пресеты: валидность/симметрия/объём коробки/проба/round-trip | `hydrostatics/stability.rs`, `geometry/presets.rs` |
+ | мост Фазы 5: сценарий разлома на Simpson (слабая зона, 4 обломка, вода через срезы), DTO GZ/самописца/обломков, поправка свободных поверхностей в hydro_snapshot, replay всех входов моста | `simulation/world.rs`, `simulation/replay.rs`, `export.rs` |
+ | сводная таблица «численно vs эталон» (83 проверки) | `crates/shipyard-harness` |
+ 
+@@ -544,3 +545,31 @@ Q = Cd · (A · patch_factor) · √(2g·Δh)   ⇒   Q_patched / Q_open = facto
+ - **serde_json `float_roundtrip`**: побитовый round-trip f64 в JSON. Без него быстрый
+   парсер serde_json теряет 1 ulp на длинных десятичных — replay-лог и DTO-контракты
+   должны читаться байт-в-байт (проверено тестами round-trip).
++
++## 17. Проектная проба и пресеты (Фаза 3, ПАКЕТ 011)
++
++Новой физики нет — конвенция проектирования и конструкторы геометрии.
++
++- **Проектная проба** `hydrostatics::design_float`: типовые допущения о загрузке на
++  этапе проектирования — масса = 35 % полного замкнутого объёма (ρ = 1025 кг/м³),
++  KG = D/2, правило трапеций. Единый источник для CLI `json`/`presets` и панели
++  жизнеспособности редактора (`design_hydro_report`), поэтому предупреждения панели
++  совпадают с CLI бит-в-бит. Эталон: баржа 20×6×3 → T = 0.35·D = 1.05 м,
++  GM = KB + BM − KG = 0.525 + 360/126 − 1.5 = 1.882143 м (трапеции точны на коробке).
++- **Пресеты** `geometry::presets`: 5 корпусов, все сечения симметричны и собираются
++  `mirror_starboard_half` из правой половины. Прямоугольные («Баржа», «Понтон») —
++  эталон V = L·B·D; «Траулер»/«Катер»/«Шлюпка» — параметрическая полуширина b/2·f(t)
++  и профиль скулы; каждый проверен валидацией, симметрией, положительной площадью и
++  проектной пробой (0 < T < D, GM > 0).
++- **Канонический JSON**: `normalize_blueprint` = `Hull::from_json` → `validate` →
++  `to_json`; save/load редактора пишет каноническую форму — round-trip бит-в-бит
++  (с `float_roundtrip` из ПАКЕТА 010). Правки применяет `edit_blueprint` в Rust:
++  GDScript `JSON.stringify` обрезает f64 до ~14 значащих цифр, поэтому координаты
++  никогда не пересериализуются в GDScript — ядро принимает команду правки и само
++  возвращает канонический JSON (снап к сетке даёт короткие десятичные, точные в JSON).
++- **Симметрия правки**: редактор двигает точку правой половины и зеркальную пару
++  (x, y) → (−x, y); точка на ДП движется только вертикально. Семантика та же, что у
++  `mirror_starboard_half` (пресеты и `mirror_section` используют функцию ядра).
++- **Вид «Полуширота»**: `design_waterline_report` клиппит сечения проектной
++  ватерлинией (`submerged_sections`, `WaterPlane::from_heel_trim`) и отдаёт полушироты
++  хорд по станциям — та же геометрия, что кормит гидростатику.
+diff --git a/repo/docs/roadmap.md b/repo/docs/roadmap.md
+index de21d1b..1f1dc1f 100644
+--- a/repo/docs/roadmap.md
++++ b/repo/docs/roadmap.md
+@@ -13,7 +13,7 @@
+ | 2. Godot: серый меш, плавучесть, 6DOF, вода | ✅ **закрыта** (`v0.2-phase2`, `f06b649`) | приёмка PASS (Windows/Godot 4.5): осадка 1.000 м, GM 2.0, tick 7200, хеш `b17deaa8baf4ec81`, меш 264 вершины; канон — scene-mode `tests/acceptance_phase2.tscn`, загрузка GDExtension через `.godot/extension_list.cfg` (ADR-0006) |
+ | 2b. Волновое поле `WaveField` (ПАКЕТ 002) | ✅ ядро готово | спектр PM/JONSWAP-lite → компоненты Герстнера; η/нормали/орбитальные скорости/юниформы; единый источник для физики и шейдера; seed в реплее; CI acceptance ×2 (ПАКЕТ 001b) |
+ | 2c. Удар/пробой `ImpactField` (ПАКЕТ 003) | ✅ ядро готово | энергия→радиус пробоя, детерминированный конус осколков, «время смерти» (очередь пробоев в `ShipWorld::tick_damage`); затопление топит судно; лента попаданий в DTO; ADR-0007; harness 42/42, 133 теста; регрессия хеша Фазы 2 защищена |
+-| 3. Редактор v1 + панель жизнеспособности | ⬜ | |
++| 3. Редактор v1 + панель жизнеспособности | ✅ код готов (ПАКЕТ 011), приёмка на dev-машине/CI | 2D-виды на миллиметровке (blueprint-lite), снапы/симметрия/undo/redo, 5 пресетов, панель жизнеспособности (debounce 100 мс), save/load бит-в-бит; проектная проба `design_float` = конвенция CLI |
+ | 4. Затопление в игре, пробоины, консоль | ✅ код готов (ПАКЕТЫ 003, 007–009), приёмка на dev-машине/CI | Damage Control Console: отсеки/уровни/дебиты/прогноз, двери/насосы/пластыри/контрзатопление с задержками, журнал; поправка свободных поверхностей в `hydro_report` (ПАКЕТ 010); каскад через срыв переборки в игре — Фаза 6 |
+ | 5. Балка, разлом, обломки, «чёрный ящик», replay | 🔨 ядро готово (ПАКЕТЫ 004–005), мост + UI готовы (ПАКЕТ 010), приёмка на dev-машине/CI | балка связана с шагом, разлом при `σ > ultimate` → пробоина → затопление, replay покадрово, `BlackBox`; L1-динамика обломков; в Godot: панель прочности, эпюры M/V/GZ, «Почему это произошло?», рендер обломков, replay-сверка сессии; ADR-0008/0009; контакты обломков (L2/Rapier) — v9 |
+ | 6. Вертикальный срез, полировка, демо | ⬜ | |
+@@ -113,6 +113,33 @@ acceptance — сборка gdext, Godot 4.5 headless, `extension_list.cfg` + `-
+ Критерии: чертеж сохраняется и загружается бит-в-бит; предупреждения совпадают с CLI;
+ редактирование шпангоута пересчитывает панель < 50 мс на 12 шпангоутах.
+ 
++### Код готов — ПАКЕТ 011
++
++- Ядро: `geometry::presets` — 5 пресетов («Баржа», «Понтон», «Рыболовный траулер»,
++  «Катер», «Шлюпка»), сечения собираются `mirror_starboard_half`; аналитика
++  прямоугольных пресетов (V = L·B·D) и проектная проба каждого — в юнит-тестах.
++  `hydrostatics::design_float` — проектная проба: масса = 0.35·ρ·V, KG = D/2,
++  трапеции (конвенция CLI `json`); CLI `presets` печатает пробу и предупреждения.
++- Мост: `preset_names`/`preset_json`/`validate_blueprint`/`normalize_blueprint`
++  (канонический `Hull::to_json` — save/load бит-в-бит)/`design_hydro_report`
++  (`HydroSnapshot` с предупреждениями как в CLI)/`design_waterline_report`
++  (полушироты ВЛ по станциям)/`mirror_section`/`edit_blueprint` (правки применяет
++  ядро, сериализация f64 не покидает Rust — точность бит-в-бит). Мир не строят,
++  replay не трогают.
++- Godot: `scenes/editor.tscn` + `scripts/editor.gd` + `scripts/blueprint_view.gd`:
++  виды «Сечение»/«Бок»/«Полуширота» на миллиметровке (фон `#F5F5F0`, сетка
++  `#E0E0E0`/`#B0B0B0`, шпангоуты `#C41E3A` 1.5px, ВЛ синим пунктиром), снап 0.1–1.0 м,
++  симметрия (зеркальная пара точки), undo/redo (снимки JSON, cap 100), правка
++  станции/обшивки/шва, ±шпангоут, панель жизнеспособности (водоизмещение/осадка/
++  KG/KB/BM/GM с барами + предупреждения, debounce 100 мс), save/load, «Проба 60 с»
++  (живой мир: осадка/GM/хеш), «В симуляцию» (передача чертежа в greybox; F11 обратно).
++- Приёмка `tests/acceptance_phase3.tscn` (×2 + diff в CI): пресеты, аналитика баржи
++  (T = 1.05 м, GM = 1.882143 м), красное предупреждение узкого корпуса, снап+симметрия,
++  undo/redo бит-в-бит, панель < 50 мс на 12 шпангоутах, save/load бит-в-бит,
++  проба 60 с (tick 7200), негативные проверки, детерминизм (5 чекпоинтов).
++- Числа: **200 юнит-тестов**, harness **83/83**. Критерии Фазы 3 закрыты кодом;
++  вживую — на машине >1 ГБ / CI.
++
+ ## Фаза 4: затопление в игре (код готов — ПАКЕТ 009)
+ 
+ - ✅ Пробоина от рифа/камня по п. 4.7 (энергия удара → площадь/форма) — ядро 003,
+diff --git a/repo/shipyard-core/crates/shipyard-cli/src/main.rs b/repo/shipyard-core/crates/shipyard-cli/src/main.rs
+index e194444..20c2651 100644
+--- a/repo/shipyard-core/crates/shipyard-cli/src/main.rs
++++ b/repo/shipyard-core/crates/shipyard-cli/src/main.rs
+@@ -6,8 +6,8 @@ use shipyard_core::flooding::{
+     Bulkhead, Compartment, FloodingNetwork, Opening, OpeningKind, Port, Pump,
+ };
+ use shipyard_core::hydrostatics::{
+-    self, compute, gz_curve, solve_float, stability_warnings, FloatState, Hydrostatics,
+-    IntegrationRule, MassProperties, SeaSurface, WaterPlane,
++    self, compute, design_float, gz_curve, solve_float, stability_warnings, FloatState,
++    Hydrostatics, IntegrationRule, MassProperties, SeaSurface, WaterPlane,
+ };
+ use shipyard_core::simulation::{Damping, ShipWorld};
+ use shipyard_core::structure::{BeamModel, PointLoad};
+@@ -33,6 +33,7 @@ fn main() {
+             flood();
+             sim();
+         }
++        "presets" => presets(),
+         "json" => {
+             let path = std::env::args()
+                 .nth(2)
+@@ -40,7 +41,7 @@ fn main() {
+             from_json(&path);
+         }
+         other => {
+-            eprintln!("Неизвестная команда: {other}. Доступно: barge | beam | flood | sim | all | json <file>");
++            eprintln!("Неизвестная команда: {other}. Доступно: barge | beam | flood | sim | all | json <file> | presets");
+             std::process::exit(2);
+         }
+     }
+@@ -285,17 +286,33 @@ fn sim() {
+ fn from_json(path: &str) {
+     let text = std::fs::read_to_string(path).expect("не удалось прочитать чертёж");
+     let hull = Hull::from_json(&text).expect("невалидный JSON чертежа");
+-    hull.validate().expect("чертёж не прошёл проверку");
++    // Проектная проба — единый источник с панелью жизнеспособности редактора
++    // (design_float): масса 0.35·ρ·V, KG = D/2, трапеции. Предупреждения совпадают.
++    let (st, mp) = design_float(&hull).expect("проектная проба чертежа");
+     header(&format!(
+         "ЧЕРТЁЖ: {} ({} шпангоутов)",
+         hull.name,
+         hull.frames.len()
+     ));
+-    let mass = RHO_SEAWATER * hull.enclosed_volume() * 0.35;
+-    let mp = MassProperties::new(mass, hull.depth() * 0.5);
+-    let st = solve_float(&hull, &mp, RHO_SEAWATER, RULE).unwrap();
+     print_hydro(&st, &mp);
+     for w in stability_warnings(&hull, &st.hydro, &mp, 0.0) {
+         println!("  [{:?}] {}", w.level, w.message);
+     }
+ }
++
++/// Пресеты редактора (Фаза 3): проектная проба каждого + предупреждения.
++fn presets() {
++    for name in shipyard_core::geometry::preset_names() {
++        let hull = shipyard_core::geometry::preset(name).expect("пресет должен существовать");
++        let (st, mp) = design_float(&hull).expect("проектная проба пресета");
++        header(&format!(
++            "ПРЕСЕТ: {} ({} шпангоутов)",
++            hull.name,
++            hull.frames.len()
++        ));
++        print_hydro(&st, &mp);
++        for w in stability_warnings(&hull, &st.hydro, &mp, 0.0) {
++            println!("  [{:?}] {}", w.level, w.message);
++        }
++    }
++}
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/geometry/mod.rs b/repo/shipyard-core/crates/shipyard-core/src/geometry/mod.rs
+index 2f63aa0..63dda7a 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/geometry/mod.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/geometry/mod.rs
+@@ -7,6 +7,7 @@ mod hull;
+ mod loft;
+ mod point;
+ mod polygon;
++mod presets;
+ 
+ pub use clip::{chord_eps, clip_half_plane, waterline_chords, HalfPlane};
+ pub use hull::{CompartmentId, Frame, Hull};
+@@ -16,6 +17,7 @@ pub use polygon::{
+     area, bounds, centroid, mirror_starboard_half, perimeter, second_moments, section_properties,
+     signed_area, Bounds, SecondMoments, SectionProperties,
+ };
++pub use presets::{preset, preset_names};
+ 
+ #[cfg(test)]
+ mod tests {
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/geometry/presets.rs b/repo/shipyard-core/crates/shipyard-core/src/geometry/presets.rs
+new file mode 100644
+index 0000000..126b6bf
+--- /dev/null
++++ b/repo/shipyard-core/crates/shipyard-core/src/geometry/presets.rs
+@@ -0,0 +1,238 @@
++//! Пресеты корпусов (Фаза 3, редактор v1): 3–5 готовых корпусов для старта
++//! проектирования (v8: «пресеты» — единственный режим мульти-парадигмы MVP).
++//!
++//! Все пресеты симметричны относительно ДП: сечение собирается из правой
++//! половины [`mirror_starboard_half`] — той же функцией ядра пользуется редактор.
++//! Физики здесь нет: только конструкторы геометрии, проверяемые аналитикой.
++
++use super::{mirror_starboard_half, Frame, Hull, Point2D};
++use crate::materials::Material;
++
++/// Имена пресетов в порядке показа в редакторе.
++pub fn preset_names() -> Vec<&'static str> {
++    vec!["Баржа", "Понтон", "Рыболовный траулер", "Катер", "Шлюпка"]
++}
++
++/// Пресет по имени; неизвестное имя → `None` (UI покажет ошибку, не паника).
++pub fn preset(name: &str) -> Option<Hull> {
++    match name {
++        "Баржа" => Some(box_hull(
++            "Баржа",
++            20.0,
++            6.0,
++            3.0,
++            11,
++            0.010,
++            Material::STEEL,
++        )),
++        "Понтон" => Some(box_hull(
++            "Понтон",
++            12.0,
++            8.0,
++            1.2,
++            7,
++            0.006,
++            Material::STEEL,
++        )),
++        "Рыболовный траулер" => Some(trawler()),
++        "Катер" => Some(motorboat()),
++        "Шлюпка" => Some(rowboat()),
++        _ => None,
++    }
++}
++
++/// Прямоугольный корпус (баржа/понтон) — эталон аналитики: V = L·B·D.
++fn box_hull(name: &str, l: f64, b: f64, d: f64, n: usize, plate: f64, mat: Material) -> Hull {
++    let mut h = Hull::barge(name, l, b, d, n);
++    for f in &mut h.frames {
++        f.plate_thickness = plate;
++        f.material = mat.clone();
++    }
++    h
++}
++
++/// Размеры и материал пресета (параметры конструктора `tapered`).
++struct Spec {
++    name: &'static str,
++    l: f64,
++    b: f64,
++    d: f64,
++    n: usize,
++    plate: f64,
++    mat: Material,
++}
++
++/// Общий конструктор: stations равномерно от −L/2 до +L/2, полуширина b/2·f(t),
++/// сечение — зеркальная половина `half_shape(полуширина, высота борта)`.
++fn tapered(
++    spec: Spec,
++    f: impl Fn(f64) -> f64,
++    half_shape: impl Fn(f64, f64) -> Vec<Point2D>,
++) -> Hull {
++    let frames = (0..spec.n)
++        .map(|i| {
++            let t = i as f64 / (spec.n - 1) as f64;
++            let x = -spec.l / 2.0 + spec.l * t;
++            let half = half_shape(spec.b / 2.0 * f(t), spec.d);
++            Frame::new(x, mirror_starboard_half(&half))
++                .with_thickness(spec.plate)
++                .with_material(spec.mat.clone())
++        })
++        .collect();
++    Hull::new(spec.name, frames)
++}
++
++/// Траулер 24×7×3.5: округлые обводы, широкий кормовой подзор, острые носовые
++/// обводы (полнота носовой оконечности 0.06).
++fn trawler() -> Hull {
++    tapered(
++        Spec {
++            name: "Рыболовный траулер",
++            l: 24.0,
++            b: 7.0,
++            d: 3.5,
++            n: 13,
++            plate: 0.008,
++            mat: Material::STEEL,
++        },
++        |t| {
++            if t <= 0.6 {
++                0.7 + 0.3 * (std::f64::consts::PI * t / 1.2).sin()
++            } else {
++                1.0 - 0.94 * ((t - 0.6) / 0.4).powf(1.5)
++            }
++        },
++        |bh, d| {
++            vec![
++                Point2D::new(0.0, 0.0),
++                Point2D::new(0.55 * bh, 0.02 * d),
++                Point2D::new(0.85 * bh, 0.18 * d),
++                Point2D::new(bh, 0.55 * d),
++                Point2D::new(bh, d),
++            ]
++        },
++    )
++}
++
++/// Катер 10×3.2×1.6: V-образное днище (килеватость 15°), широкий транец,
++/// острые носовые обводы. Алюминий.
++fn motorboat() -> Hull {
++    let tan15 = 15.0_f64.to_radians().tan();
++    tapered(
++        Spec {
++            name: "Катер",
++            l: 10.0,
++            b: 3.2,
++            d: 1.6,
++            n: 11,
++            plate: 0.006,
++            mat: Material::ALUMINUM,
++        },
++        |t| 1.0 - 0.9 * (((t - 0.35) / 0.65).max(0.0)).powf(1.2),
++        move |bh, d| {
++            vec![
++                Point2D::new(0.0, 0.0),
++                Point2D::new(bh, bh * tan15),
++                Point2D::new(bh, d),
++            ]
++        },
++    )
++}
++
++/// Шлюпка 6×2.2×1.0: двухоконечная (оба конца острые), округлые обводы, дерево.
++fn rowboat() -> Hull {
++    tapered(
++        Spec {
++            name: "Шлюпка",
++            l: 6.0,
++            b: 2.2,
++            d: 1.0,
++            n: 9,
++            plate: 0.020,
++            mat: Material::WOOD,
++        },
++        |t| 0.15 + 0.85 * (std::f64::consts::PI * t).sin(),
++        |bh, d| {
++            vec![
++                Point2D::new(0.0, 0.0),
++                Point2D::new(0.6 * bh, 0.1 * d),
++                Point2D::new(0.9 * bh, 0.35 * d),
++                Point2D::new(bh, 0.7 * d),
++                Point2D::new(bh, d),
++            ]
++        },
++    )
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::hydrostatics::{design_float, stability_warnings};
++
++    /// Все пресеты существуют, валидны, симметричны и имеют положительную площадь.
++    #[test]
++    fn presets_all_valid_symmetric_positive_area() {
++        let names = preset_names();
++        assert_eq!(names.len(), 5);
++        for name in &names {
++            let h = preset(name).unwrap_or_else(|| panic!("пресет {name}"));
++            h.validate().unwrap_or_else(|e| panic!("{name}: {e}"));
++            assert!(h.frames.len() >= 2);
++            for f in &h.frames {
++                let a = super::super::area(&f.section);
++                assert!(a > 0.0, "{name}: площадь сечения {} <= 0", f.station);
++                for p in &f.section {
++                    assert!(
++                        f.section
++                            .iter()
++                            .any(|q| (q.x + p.x).abs() < 1e-9 && (q.y - p.y).abs() < 1e-9),
++                        "{name}: сечение не симметрично в ({}, {})",
++                        p.x,
++                        p.y
++                    );
++                }
++            }
++        }
++    }
++
++    /// Эталон: объём прямоугольных пресетов = L·B·D (трапеции точны на коробке).
++    #[test]
++    fn presets_box_volumes_match_analytics() {
++        let b = preset("Баржа").unwrap();
++        assert!((b.enclosed_volume() - 20.0 * 6.0 * 3.0).abs() < 1e-9);
++        let p = preset("Понтон").unwrap();
++        assert!((p.enclosed_volume() - 12.0 * 8.0 * 1.2).abs() < 1e-9);
++    }
++
++    /// Каждый пресет плавает в проектной пробе: 0 < T < D, GM > 0, предупреждения
++    /// человекочитаемы (панель жизнеспособности покажет их без доработки).
++    #[test]
++    fn presets_float_in_design_probe() {
++        for name in preset_names() {
++            let h = preset(name).unwrap();
++            let (st, mp) = design_float(&h).unwrap_or_else(|e| panic!("{name}: {e}"));
++            let t = st.draft_midship();
++            assert!(t > 0.0 && t < h.depth(), "{name}: осадка {t} вне (0, D)");
++            assert!(st.gm > 0.0, "{name}: GM = {} <= 0", st.gm);
++            let w = stability_warnings(&h, &st.hydro, &mp, 0.0);
++            assert!(w.iter().any(|x| x.code == "gm_ok"), "{name}: нет gm_ok");
++        }
++    }
++
++    /// JSON пресетов проходит round-trip без потерь (save/load редактора).
++    #[test]
++    fn presets_json_roundtrip_is_lossless() {
++        for name in preset_names() {
++            let h = preset(name).unwrap();
++            let back = Hull::from_json(&h.to_json().unwrap()).unwrap();
++            assert_eq!(h, back, "{name}: round-trip");
++        }
++    }
++
++    /// Неизвестное имя → None, а не паника.
++    #[test]
++    fn preset_unknown_returns_none() {
++        assert!(preset("Титаник").is_none());
++        assert!(preset("").is_none());
++    }
++}
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/hydrostatics/mod.rs b/repo/shipyard-core/crates/shipyard-core/src/hydrostatics/mod.rs
+index 8509a26..5b2e3f0 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/hydrostatics/mod.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/hydrostatics/mod.rs
+@@ -14,7 +14,7 @@ mod stability;
+ 
+ pub use integrate::{cumulative, first_moment, integrate, IntegrationRule};
+ pub use stability::{
+-    equilibrium_residual, free_surface_correction, gm_fluid, gz, gz_curve,
++    design_float, equilibrium_residual, free_surface_correction, gm_fluid, gz, gz_curve,
+     rect_free_surface_inertia, solve_float, solve_heel, solve_sinkage, solve_trim,
+     stability_warnings, FloatState, MassProperties, Warning, WarningLevel,
+ };
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/hydrostatics/stability.rs b/repo/shipyard-core/crates/shipyard-core/src/hydrostatics/stability.rs
+index 3c797a6..dcfdd5a 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/hydrostatics/stability.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/hydrostatics/stability.rs
+@@ -316,6 +316,20 @@ pub struct Warning {
+     pub message: String,
+ }
+ 
++/// Проектная проба (Фаза 3: редактор и CLI `json`/`presets`).
++///
++/// Типовые допущения о загрузке на этапе проектирования: масса = 35 % полного
++/// замкнутого объёма корпуса (морская вода), KG = D/2, правило трапеций —
++/// ровно как в CLI, поэтому предупреждения панели совпадают с CLI бит-в-бит.
++/// Это конвенция проектирования, не новая физика: равновесие считает `solve_float`.
++pub fn design_float(hull: &Hull) -> Result<(FloatState, MassProperties)> {
++    hull.validate()?;
++    let mass = crate::RHO_SEAWATER * hull.enclosed_volume() * 0.35;
++    let mp = MassProperties::new(mass, hull.depth() * 0.5);
++    let st = solve_float(hull, &mp, crate::RHO_SEAWATER, IntegrationRule::Trapezoid)?;
++    Ok((st, mp))
++}
++
+ /// Диагностика остойчивости для панели жизнеспособности.
+ pub fn stability_warnings(
+     hull: &Hull,
+@@ -663,4 +677,43 @@ mod tests {
+         let w2 = stability_warnings(&h, &hydro, &mp, fs);
+         assert!(w2.iter().any(|x| x.code == "free_surface"));
+     }
++
++    /// Эталон: баржа 20×6×3 — проектная осадка 0.35·D = 1.05 м (трапеции точны
++    /// на прямоугольнике), GM = KB + BM − KG = 0.525 + 360/126 − 1.5.
++    #[test]
++    fn design_float_barge_matches_analytics() {
++        let h = Hull::barge("Баржа", 20.0, 6.0, 3.0, 11);
++        let (st, mp) = design_float(&h).unwrap();
++        let mass = crate::RHO_SEAWATER * 360.0 * 0.35;
++        assert!((mp.mass - mass).abs() < 1e-9);
++        assert!((mp.kg - 1.5).abs() < 1e-12);
++        assert!(
++            (st.draft_midship() - 1.05).abs() < 1e-9,
++            "T={}",
++            st.draft_midship()
++        );
++        let gm = 0.525 + 360.0 / 126.0 - 1.5;
++        assert!((st.gm - gm).abs() < 1e-9, "GM={} ожидали {gm}", st.gm);
++        let w = stability_warnings(&h, &st.hydro, &mp, 0.0);
++        assert!(w.iter().any(|x| x.code == "gm_ok"));
++    }
++
++    /// Узкий корпус: GM < 0 → красное предупреждение, как в CLI.
++    #[test]
++    fn design_float_narrow_hull_warns_negative_gm() {
++        let h = Hull::barge("Узкий", 10.0, 0.5, 3.0, 5);
++        let (st, mp) = design_float(&h).unwrap();
++        assert!(st.gm < 0.0);
++        let w = stability_warnings(&h, &st.hydro, &mp, 0.0);
++        assert!(w
++            .iter()
++            .any(|x| x.level == WarningLevel::Red && x.code == "gm_negative"));
++    }
++
++    /// Невалидный чертёж проектная проба отвергает (не паникует).
++    #[test]
++    fn design_float_rejects_invalid_blueprint() {
++        let h = Hull::new("пусто", vec![]);
++        assert!(design_float(&h).is_err());
++    }
+ }
+diff --git a/repo/shipyard-core/crates/shipyard-gdext/src/ship_body.rs b/repo/shipyard-core/crates/shipyard-gdext/src/ship_body.rs
+index 3de35da..a9de688 100644
+--- a/repo/shipyard-core/crates/shipyard-gdext/src/ship_body.rs
++++ b/repo/shipyard-core/crates/shipyard-gdext/src/ship_body.rs
+@@ -7,7 +7,8 @@
+ //! Z вверх)` → Godot `(x = X, y = Z, z = −Y)`. Это единственное место конверсии.
+ 
+ use godot::builtin::{
+-    Array, PackedFloat32Array, PackedFloat64Array, PackedInt32Array, PackedVector3Array, Variant,
++    Array, PackedFloat32Array, PackedFloat64Array, PackedInt32Array, PackedStringArray,
++    PackedVector3Array, Variant,
+ };
+ use godot::classes::{ArrayMesh, Node3D};
+ use godot::prelude::*;
+@@ -830,6 +831,275 @@ impl ShipSim {
+         }
+     }
+ 
++    // ==================== Редактор (Фаза 3, ПАКЕТ 011) ====================
++    // Статические помощники проектирования: мир не строят, запись replay не
++    // трогают. Физика/геометрия — только ядро; GDScript рисует и редактирует JSON.
++
++    /// Имена пресетов корпусов для меню редактора.
++    #[func]
++    fn preset_names(&self) -> PackedStringArray {
++        let mut a = PackedStringArray::new();
++        for n in shipyard_core::geometry::preset_names() {
++            a.push(n);
++        }
++        a
++    }
++
++    /// JSON пресета (канонический `Hull::to_json`). Неизвестное имя → "" + last_error.
++    #[func]
++    fn preset_json(&mut self, name: GString) -> GString {
++        self.last_error.clear();
++        let Some(h) = shipyard_core::geometry::preset(&name.to_string()) else {
++            self.last_error = format!("неизвестный пресет: {name}");
++            return GString::new();
++        };
++        match h.to_json() {
++            Ok(j) => GString::from(j.as_str()),
++            Err(e) => {
++                self.last_error = format!("JSON пресета: {e}");
++                GString::new()
++            }
++        }
++    }
++
++    /// Проверка чертежа валидацией ядра. Ошибка — в `last_error()` на русском.
++    #[func]
++    fn validate_blueprint(&mut self, json: GString) -> bool {
++        self.last_error.clear();
++        match Self::parse_hull(&json.to_string()) {
++            Ok(_) => true,
++            Err(e) => {
++                self.last_error = e;
++                false
++            }
++        }
++    }
++
++    /// Канонический JSON чертежа (`Hull::to_json`): save/load бит-в-бит.
++    /// Ошибка → "" + last_error.
++    #[func]
++    fn normalize_blueprint(&mut self, json: GString) -> GString {
++        self.last_error.clear();
++        let hull = match Self::parse_hull(&json.to_string()) {
++            Ok(h) => h,
++            Err(e) => {
++                self.last_error = e;
++                return GString::new();
++            }
++        };
++        match hull.to_json() {
++            Ok(j) => GString::from(j.as_str()),
++            Err(e) => {
++                self.last_error = format!("JSON чертежа: {e}");
++                GString::new()
++            }
++        }
++    }
++
++    /// Проектная проба — конвенция CLI `json`/`presets`: масса 0.35·ρ·V, KG = D/2,
++    /// трапеции (`hydrostatics::design_float`). JSON `HydroSnapshot` с
++    /// предупреждениями, идентичными CLI. Ошибка → "{}" + last_error.
++    #[func]
++    fn design_hydro_report(&mut self, json: GString) -> GString {
++        self.last_error.clear();
++        let hull = match Self::parse_hull(&json.to_string()) {
++            Ok(h) => h,
++            Err(e) => {
++                self.last_error = e;
++                return "{}".into();
++            }
++        };
++        match shipyard_core::hydrostatics::design_float(&hull) {
++            Ok((st, mp)) => {
++                let snap = export::hydro_snapshot(&hull, &mp, &st, 0.0, RHO_SEAWATER);
++                GString::from(export::to_json(&snap).as_str())
++            }
++            Err(e) => {
++                self.last_error = format!("проектная проба: {e}");
++                "{}".into()
++            }
++        }
++    }
++
++    /// Полушироты ватерлинии проектной осадки по станциям (вид «Полуширота»):
++    /// клиппинг сечений ядром на проектной ватерлинии. JSON
++    /// `[{"station_m": …, "half_breadth_m": …}]`; ошибка → "[]" + last_error.
++    #[func]
++    fn design_waterline_report(&mut self, json: GString) -> GString {
++        self.last_error.clear();
++        let hull = match Self::parse_hull(&json.to_string()) {
++            Ok(h) => h,
++            Err(e) => {
++                self.last_error = e;
++                return "[]".into();
++            }
++        };
++        let (st, _) = match shipyard_core::hydrostatics::design_float(&hull) {
++            Ok(v) => v,
++            Err(e) => {
++                self.last_error = format!("проектная проба: {e}");
++                return "[]".into();
++            }
++        };
++        let plane = WaterPlane::from_heel_trim(st.sinkage, st.heel, st.trim);
++        match shipyard_core::hydrostatics::submerged_sections(&hull, &plane, &SeaSurface::Calm) {
++            Ok(sections) => {
++                let rows: Vec<serde_json::Value> = sections
++                    .iter()
++                    .map(|s| {
++                        let hb = s
++                            .chords
++                            .iter()
++                            .flat_map(|(a, b)| [a.x.abs(), b.x.abs()])
++                            .fold(0.0, f64::max);
++                        serde_json::json!({"station_m": s.station, "half_breadth_m": hb})
++                    })
++                    .collect();
++                GString::from(serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into()).as_str())
++            }
++            Err(e) => {
++                self.last_error = format!("ватерлиния: {e}");
++                "[]".into()
++            }
++        }
++    }
++
++    /// Правка чертежа (Фаза 3): применяет правку к разобранному Hull и возвращает
++    /// канонический JSON (`Hull::to_json`). Сериализация f64 остаётся в ядре —
++    /// GDScript не пересериализует координаты (точность бит-в-бит).
++    /// edit: `{"kind":"point","frame":i,"point":j,"x":f,"y":f,"symmetry":bool}`
++    /// | `{"kind":"frame_params","frame":i,"station":f,"plate":f,"weld":f}` (поля опциональны)
++    /// | `{"kind":"add_frame","frame":i}` (дубль между i и i+1)
++    /// | `{"kind":"remove_frame","frame":i}`. Ошибка → "" + last_error.
++    #[func]
++    fn edit_blueprint(&mut self, json: GString, edit_json: GString) -> GString {
++        self.last_error.clear();
++        let mut hull = match Self::parse_hull(&json.to_string()) {
++            Ok(h) => h,
++            Err(e) => {
++                self.last_error = e;
++                return GString::new();
++            }
++        };
++        let edit: serde_json::Value = match serde_json::from_str(&edit_json.to_string()) {
++            Ok(v) => v,
++            Err(e) => {
++                self.last_error = format!("JSON правки: {e}");
++                return GString::new();
++            }
++        };
++        let fi = edit.get("frame").and_then(|v| v.as_i64()).unwrap_or(-1);
++        if fi < 0 || fi as usize >= hull.frames.len() {
++            self.last_error = "индекс шпангоута вне диапазона".to_string();
++            return GString::new();
++        }
++        let fi = fi as usize;
++        let kind = edit.get("kind").and_then(|v| v.as_str()).unwrap_or("");
++        match kind {
++            "point" => {
++                let pi = edit.get("point").and_then(|v| v.as_i64()).unwrap_or(-1);
++                if pi < 0 || pi as usize >= hull.frames[fi].section.len() {
++                    self.last_error = "индекс точки вне диапазона".to_string();
++                    return GString::new();
++                }
++                let pi = pi as usize;
++                let x = edit.get("x").and_then(|v| v.as_f64()).unwrap_or(f64::NAN);
++                let y = edit.get("y").and_then(|v| v.as_f64()).unwrap_or(f64::NAN);
++                if !x.is_finite() || !y.is_finite() {
++                    self.last_error = "координаты точки должны быть конечны".to_string();
++                    return GString::new();
++                }
++                let old = hull.frames[fi].section[pi];
++                let sym = edit.get("symmetry").and_then(|v| v.as_bool()).unwrap_or(false);
++                // Точка на ДП при симметрии движется только вертикально.
++                let nx = if sym && old.x.abs() < 1e-9 { 0.0 } else { x };
++                hull.frames[fi].section[pi] = Point2D::new(nx, y);
++                if sym && old.x.abs() > 1e-9 {
++                    if let Some(q) = hull.frames[fi]
++                        .section
++                        .iter_mut()
++                        .enumerate()
++                        .find(|(j, p)| {
++                            *j != pi && (p.x + old.x).abs() < 1e-6 && (p.y - old.y).abs() < 1e-6
++                        })
++                        .map(|(_, p)| p)
++                    {
++                        *q = Point2D::new(-nx, y);
++                    }
++                }
++            }
++            "frame_params" => {
++                if let Some(st) = edit.get("station").and_then(|v| v.as_f64()) {
++                    if !st.is_finite() {
++                        self.last_error = "станция должна быть конечна".to_string();
++                        return GString::new();
++                    }
++                    hull.frames[fi].station = st;
++                }
++                if let Some(t) = edit.get("plate").and_then(|v| v.as_f64()) {
++                    hull.frames[fi].plate_thickness = t;
++                }
++                if let Some(w) = edit.get("weld").and_then(|v| v.as_f64()) {
++                    hull.frames[fi].weld_quality = w;
++                }
++                hull.frames.sort_by(|a, b| a.station.total_cmp(&b.station));
++            }
++            "add_frame" => {
++                let mut f = hull.frames[fi].clone();
++                f.station = if fi + 1 < hull.frames.len() {
++                    (hull.frames[fi].station + hull.frames[fi + 1].station) * 0.5
++                } else {
++                    f.station + 1.0
++                };
++                hull.frames.push(f);
++                hull.frames.sort_by(|a, b| a.station.total_cmp(&b.station));
++            }
++            "remove_frame" => {
++                if hull.frames.len() <= 2 {
++                    self.last_error = "нужно минимум 2 шпангоута".to_string();
++                    return GString::new();
++                }
++                hull.frames.remove(fi);
++            }
++            _ => {
++                self.last_error = format!("неизвестный вид правки: {kind}");
++                return GString::new();
++            }
++        }
++        if let Err(e) = hull.validate() {
++            self.last_error = format!("Чертёж: {e}");
++            return GString::new();
++        }
++        match hull.to_json() {
++            Ok(j) => GString::from(j.as_str()),
++            Err(e) => {
++                self.last_error = format!("JSON чертежа: {e}");
++                GString::new()
++            }
++        }
++    }
++
++    /// Симметрия редактора: правая половина сечения (JSON `[{"x","y"}]`, от ДП
++    /// внизу) → замкнутый симметричный контур ядром (`mirror_starboard_half`).
++    /// Ошибка → "[]" + last_error.
++    #[func]
++    fn mirror_section(&mut self, half_json: GString) -> GString {
++        self.last_error.clear();
++        let half: Vec<Point2D> = match serde_json::from_str(&half_json.to_string()) {
++            Ok(v) => v,
++            Err(e) => {
++                self.last_error = format!("JSON половины сечения: {e}");
++                return "[]".into();
++            }
++        };
++        if half.iter().any(|p| !p.is_finite()) {
++            self.last_error = "контур шпангоута содержит NaN/inf".to_string();
++            return "[]".into();
++        }
++        let full = shipyard_core::geometry::mirror_starboard_half(&half);
++        GString::from(serde_json::to_string(&full).unwrap_or_else(|_| "[]".into()).as_str())
++    }
++
+     #[func]
+     fn last_error(&self) -> GString {
+         GString::from(self.last_error.as_str())
+@@ -859,6 +1129,13 @@ impl ShipSim {
+         self.replay_inputs.push(ScheduledInput { tick, input });
+     }
+ 
++    /// Разбор чертежа для статических отчётов редактора (мир не строится).
++    fn parse_hull(json: &str) -> std::result::Result<Hull, String> {
++        let hull = Hull::from_json(json).map_err(|e| format!("JSON чертежа: {e}"))?;
++        hull.validate().map_err(|e| format!("Чертёж: {e}"))?;
++        Ok(hull)
++    }
++
+     /// Сборка мира из рецепта: единый путь для живой загрузки и replay-пересборки
+     /// (ПАКЕТ 010). Демпфирование — игровая настройка greybox-сцены, не физика ядра.
+     fn build_world(r: &WorldRecipe) -> std::result::Result<ShipWorld, String> {
+diff --git a/repo/shipyard-godot/scenes/damage_control.tscn b/repo/shipyard-godot/scenes/damage_control.tscn
+index 1f90998..fcabd62 100644
+--- a/repo/shipyard-godot/scenes/damage_control.tscn
++++ b/repo/shipyard-godot/scenes/damage_control.tscn
+@@ -99,7 +99,7 @@ text = "W/S — тяга · A/D — руль
+ F1 — штиль · F2 — волна · F3 — груз
+ F4 — консоль · F5 — удар · F6 — пробоина
+ F7 — прочность · F8 — чёрный ящик
+-F9 — replay · F10 — разлом (демо)
++F9 — replay · F10 — разлом (демо) · F11 — редактор
+ ЛКМ — орбита · колесо — зум"
+ 
+ [node name="DCC" type="PanelContainer" parent="HUD"]
+diff --git a/repo/shipyard-godot/scenes/editor.tscn b/repo/shipyard-godot/scenes/editor.tscn
+new file mode 100644
+index 0000000..76049cc
+--- /dev/null
++++ b/repo/shipyard-godot/scenes/editor.tscn
+@@ -0,0 +1,12 @@
++[gd_scene load_steps=2 format=3]
++
++[ext_resource type="Script" path="res://scripts/editor.gd" id="1_ed"]
++
++[node name="Editor" type="Control"]
++layout_mode = 3
++anchors_preset = 15
++anchor_right = 1.0
++anchor_bottom = 1.0
++grow_horizontal = 2
++grow_vertical = 2
++script = ExtResource("1_ed")
+diff --git a/repo/shipyard-godot/scripts/blueprint_view.gd b/repo/shipyard-godot/scripts/blueprint_view.gd
+new file mode 100644
+index 0000000..41e325d
+--- /dev/null
++++ b/repo/shipyard-godot/scripts/blueprint_view.gd
+@@ -0,0 +1,282 @@
++extends Control
++## ПАКЕТ 011 (Фаза 3): 2D-вид чертежа на миллиметровке, скин blueprint-lite (v6/v7).
++## GDScript только рисует JSON чертежа и передаёт правки мыши в редактор:
++## вся геометрия/физика — в ядре (тонкий мост, AGENTS.md).
++## Виды: «Сечение» (корпусной план), «Бок» (профиль), «Полуширота».
++
++signal edit_started()                       ## начало перетаскивания точки (undo-снимок)
++signal edit_finished()                      ## конец перетаскивания
++signal point_dragged(frame_idx: int, point_idx: int, pos: Vector2)  ## мировые coords сечения
++signal frame_clicked(frame_idx: int)        ## выбор шпангоута кликом
++
++enum Mode { BODY, PROFILE, HALF_BREADTH }
++
++const BG := Color("#F5F5F0")
++const GRID_MINOR := Color("#E0E0E0")
++const GRID_MAJOR := Color("#B0B0B0")
++const FRAME_COLOR := Color("#C41E3A")
++const FRAME_FAINT := Color(0.77, 0.12, 0.23, 0.35)
++const WATER_COLOR := Color("#1E5AA8")
++const INK := Color("#333333")
++
++var mode: int = Mode.BODY
++var hull: Dictionary = {}                 ## разобранный JSON чертежа
++var selected_frame: int = 0
++var design_draft: float = 0.0             ## проектная осадка из design_hydro_report
++var waterline: Array = []                 ## [{station_m, half_breadth_m}]
++var snap_step: float = 0.25               ## м (снап точек)
++var symmetry: bool = true
++
++var _scale: float = 20.0                  ## px/м
++var _origin: Vector2 = Vector2.ZERO       ## экранные координаты мирового (0,0)
++var _dragging := false
++var _drag_point: int = -1
++
++
++func _ready() -> void:
++	mouse_filter = Control.MOUSE_FILTER_STOP
++	custom_minimum_size = Vector2(320, 240)
++
++
++func _draw() -> void:
++	draw_rect(Rect2(Vector2.ZERO, size), BG)
++	var frames: Array = hull.get("frames", [])
++	if frames.is_empty():
++		draw_string(ThemeDB.fallback_font, Vector2(16, 32), "Чертёж не загружен",
++			HORIZONTAL_ALIGNMENT_LEFT, -1, 14, INK)
++		return
++	_fit(frames)
++	_draw_grid()
++	match mode:
++		Mode.BODY:
++			_draw_body(frames)
++		Mode.PROFILE:
++			_draw_profile(frames)
++		Mode.HALF_BREADTH:
++			_draw_half_breadth(frames)
++	var titles := ["Сечение (корпусной план)", "Бок (профиль)", "Полуширота"]
++	draw_string(ThemeDB.fallback_font, Vector2(12, 20), titles[mode],
++		HORIZONTAL_ALIGNMENT_LEFT, -1, 14, INK)
++	draw_string(ThemeDB.fallback_font, Vector2(12, size.y - 10),
++		"ЛКМ: выбрать шпангоут, тянуть точку · снап %g м · сетка в метрах" % snap_step,
++		HORIZONTAL_ALIGNMENT_LEFT, -1, 11, INK)
++
++
++## Масштаб/центр по границам вида (кэшируются для перевода мыши в мир).
++func _fit(frames: Array) -> void:
++	var xmin := INF
++	var xmax := -INF
++	var ymin := INF
++	var ymax := -INF
++	if mode == Mode.BODY:
++		for f in frames:
++			for p in f.section:
++				xmin = minf(xmin, p.x)
++				xmax = maxf(xmax, p.x)
++				ymin = minf(ymin, p.y)
++				ymax = maxf(ymax, p.y)
++	else:
++		for f in frames:
++			xmin = minf(xmin, f.station)
++			xmax = maxf(xmax, f.station)
++			for p in f.section:
++				if mode == Mode.PROFILE:
++					ymin = minf(ymin, p.y)
++					ymax = maxf(ymax, p.y)
++				else:
++					ymax = maxf(ymax, absf(p.x))
++		if mode == Mode.HALF_BREADTH:
++			ymin = 0.0
++	if not is_finite(xmin):
++		return
++	xmin -= 0.75
++	xmax += 0.75
++	ymin -= 0.5
++	ymax += 0.75
++	var margin := 36.0
++	var w := maxf(size.x - 2.0 * margin, 1.0)
++	var h := maxf(size.y - 2.0 * margin, 1.0)
++	_scale = minf(w / maxf(xmax - xmin, 1e-6), h / maxf(ymax - ymin, 1e-6))
++	var cx := (xmin + xmax) * 0.5
++	var cy := (ymin + ymax) * 0.5
++	_origin = Vector2(size.x * 0.5 - cx * _scale, size.y * 0.5 + cy * _scale)
++
++
++func _to_screen(p: Vector2) -> Vector2:
++	return _origin + Vector2(p.x, -p.y) * _scale
++
++
++func _to_world(s: Vector2) -> Vector2:
++	return Vector2((s.x - _origin.x) / _scale, (_origin.y - s.y) / _scale)
++
++
++func _draw_grid() -> void:
++	# Миллиметровка: мелкий шаг подбирается так, чтобы клетка была ≥ 8 px.
++	var minor := 0.1
++	for s in [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0]:
++		minor = s
++		if s * _scale >= 8.0:
++			break
++	var major := minor * 5.0
++	var tl := _to_world(Vector2.ZERO)
++	var br := _to_world(size)
++	var x0 := floorf(tl.x / minor) * minor
++	var x1 := ceilf(br.x / minor) * minor
++	var y0 := floorf(br.y / minor) * minor
++	var y1 := ceilf(tl.y / minor) * minor
++	var x := x0
++	while x <= x1:
++		var is_major := absf(x / major - roundf(x / major)) < 1e-6
++		var a := _to_screen(Vector2(x, y0))
++		var b := _to_screen(Vector2(x, y1))
++		draw_line(a, b, GRID_MAJOR if is_major else GRID_MINOR, 1.0)
++		if is_major:
++			draw_string(ThemeDB.fallback_font, Vector2(a.x + 2, size.y - 24), "%g" % x,
++				HORIZONTAL_ALIGNMENT_LEFT, -1, 9, GRID_MAJOR.darkened(0.3))
++		x += minor
++	var y := y0
++	while y <= y1:
++		var is_major := absf(y / major - roundf(y / major)) < 1e-6
++		var a := _to_screen(Vector2(x0, y))
++		var b := _to_screen(Vector2(x1, y))
++		draw_line(a, b, GRID_MAJOR if is_major else GRID_MINOR, 1.0)
++		if is_major:
++			draw_string(ThemeDB.fallback_font, Vector2(4, a.y - 2), "%g" % y,
++				HORIZONTAL_ALIGNMENT_LEFT, -1, 9, GRID_MAJOR.darkened(0.3))
++		y += minor
++
++
++func _polyline_world(pts: Array, color: Color, width: float, closed: bool) -> void:
++	var n := pts.size()
++	if n < 2:
++		return
++	for i in range(n - 1):
++		draw_line(_to_screen(_v2(pts[i])), _to_screen(_v2(pts[i + 1])), color, width)
++	if closed:
++		draw_line(_to_screen(_v2(pts[n - 1])), _to_screen(_v2(pts[0])), color, width)
++
++
++func _v2(p: Dictionary) -> Vector2:
++	return Vector2(p.x, p.y)
++
++
++func _dashed_world(a: Vector2, b: Vector2, color: Color) -> void:
++	var sa := _to_screen(a)
++	var sb := _to_screen(b)
++	var total := sa.distance_to(sb)
++	if total < 1.0:
++		return
++	var dir := (sb - sa) / total
++	var t := 0.0
++	while t < total:
++		var t2 := minf(t + 8.0, total)
++		draw_line(sa + dir * t, sa + dir * t2, color, 1.5)
++		t = t2 + 6.0
++
++
++func _draw_body(frames: Array) -> void:
++	for i in range(frames.size()):
++		if i == selected_frame:
++			continue
++		_polyline_world(frames[i].section, FRAME_FAINT, 1.0, true)
++	var f: Dictionary = frames[clampi(selected_frame, 0, frames.size() - 1)]
++	_polyline_world(f.section, FRAME_COLOR, 1.5, true)
++	# Ручки точек: при симметрии редактируется правая половина (x ≥ 0).
++	for pi in range(f.section.size()):
++		var p: Dictionary = f.section[pi]
++		if symmetry and p.x < -1e-9:
++			continue
++		var s := _to_screen(_v2(p))
++		draw_circle(s, 4.0, Color.WHITE)
++		draw_arc(s, 4.0, 0.0, TAU, 16, FRAME_COLOR, 1.5)
++	if design_draft > 0.0:
++		var tl := _to_world(Vector2.ZERO)
++		var br := _to_world(size)
++		_dashed_world(Vector2(tl.x, design_draft), Vector2(br.x, design_draft), WATER_COLOR)
++		draw_string(ThemeDB.fallback_font, _to_screen(Vector2(br.x - 1.2, design_draft)) + Vector2(0, -4),
++			"ВЛ %.2f м" % design_draft, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, WATER_COLOR)
++
++
++func _draw_profile(frames: Array) -> void:
++	var keel: Array = []
++	var deck: Array = []
++	for f in frames:
++		var zmin := INF
++		var zmax := -INF
++		for p in f.section:
++			zmin = minf(zmin, p.y)
++			zmax = maxf(zmax, p.y)
++		keel.append({"x": f.station, "y": zmin})
++		deck.append({"x": f.station, "y": zmax})
++		var a := _to_screen(Vector2(f.station, zmin))
++		var b := _to_screen(Vector2(f.station, zmax))
++		draw_line(a, b, FRAME_FAINT, 1.0)
++	_polyline_world(keel, FRAME_COLOR, 1.5, false)
++	_polyline_world(deck, FRAME_COLOR, 1.5, false)
++	if design_draft > 0.0:
++		var tl := _to_world(Vector2.ZERO)
++		var br := _to_world(size)
++		_dashed_world(Vector2(tl.x, design_draft), Vector2(br.x, design_draft), WATER_COLOR)
++		draw_string(ThemeDB.fallback_font, _to_screen(Vector2(br.x - 1.2, design_draft)) + Vector2(0, -4),
++			"ВЛ %.2f м" % design_draft, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, WATER_COLOR)
++
++
++func _draw_half_breadth(frames: Array) -> void:
++	var edge: Array = []
++	for f in frames:
++		var hb := 0.0
++		for p in f.section:
++			hb = maxf(hb, absf(p.x))
++		edge.append({"x": f.station, "y": hb})
++	_polyline_world(edge, FRAME_COLOR, 1.5, false)
++	if waterline.size() >= 2:
++		var wl: Array = []
++		for w in waterline:
++			wl.append({"x": w.station_m, "y": w.half_breadth_m})
++		_polyline_world(wl, WATER_COLOR, 1.5, false)
++	var tl := _to_world(Vector2.ZERO)
++	var br := _to_world(size)
++	_dashed_world(Vector2(tl.x, 0.0), Vector2(br.x, 0.0), INK)
++	draw_string(ThemeDB.fallback_font, _to_screen(Vector2(br.x - 1.6, 0.0)) + Vector2(0, 14),
++		"ДП", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, INK)
++
++
++func _gui_input(event: InputEvent) -> void:
++	var frames: Array = hull.get("frames", [])
++	if frames.is_empty():
++		return
++	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
++		if event.pressed:
++			_press(event.position, frames)
++		elif _dragging:
++			_dragging = false
++			_drag_point = -1
++			edit_finished.emit()
++	elif event is InputEventMouseMotion and _dragging:
++		point_dragged.emit(selected_frame, _drag_point, _to_world(event.position))
++
++
++func _press(pos: Vector2, frames: Array) -> void:
++	if mode == Mode.BODY:
++		var f: Dictionary = frames[clampi(selected_frame, 0, frames.size() - 1)]
++		for pi in range(f.section.size()):
++			var p: Dictionary = f.section[pi]
++			if symmetry and p.x < -1e-9:
++				continue
++			if _to_screen(_v2(p)).distance_to(pos) <= 8.0:
++				_dragging = true
++				_drag_point = pi
++				edit_started.emit()
++				return
++	# Клик мимо ручки — выбор ближайшего шпангоута.
++	var best := -1
++	var best_d := 24.0
++	for i in range(frames.size()):
++		for p in frames[i].section:
++			var wp := Vector2(p.x, p.y) if mode == Mode.BODY else Vector2(frames[i].station, p.y)
++			var d := _to_screen(wp).distance_to(pos)
++			if d < best_d:
++				best_d = d
++				best = i
++	if best >= 0:
++		frame_clicked.emit(best)
+diff --git a/repo/shipyard-godot/scripts/blueprint_view.gd.uid b/repo/shipyard-godot/scripts/blueprint_view.gd.uid
+new file mode 100644
+index 0000000..f4baf3f
+--- /dev/null
++++ b/repo/shipyard-godot/scripts/blueprint_view.gd.uid
+@@ -0,0 +1 @@
++uid://b5iyqpfr3cal5
+diff --git a/repo/shipyard-godot/scripts/damage_control.gd b/repo/shipyard-godot/scripts/damage_control.gd
+index f375f69..37b6c43 100644
+--- a/repo/shipyard-godot/scripts/damage_control.gd
++++ b/repo/shipyard-godot/scripts/damage_control.gd
+@@ -45,7 +45,18 @@ const KIND_RU := {
+ func _ready() -> void:
+ 	$Sun.rotation_degrees = Vector3(-55, 35, 0)
+ 	var json := FileAccess.get_file_as_string("res://blueprints/barge.json")
+-	if not ship.load_blueprint(json, 123000.0, 1.5):
++	var mass := 123000.0
++	var kg := 1.5
++	# ПАКЕТ 011 (Фаза 3): чертёж из редактора («В симуляцию», F11) — проектная
++	# масса/KG. Файл-передача одноразовый; без него сцена живёт как прежде.
++	if FileAccess.file_exists("user://editor_handoff.json"):
++		var hj = JSON.parse_string(FileAccess.get_file_as_string("user://editor_handoff.json"))
++		DirAccess.remove_absolute("user://editor_handoff.json")
++		if typeof(hj) == TYPE_DICTIONARY and hj.has("blueprint"):
++			json = hj.blueprint
++			mass = float(hj.get("mass_kg", mass))
++			kg = float(hj.get("kg", kg))
++	if not ship.load_blueprint(json, mass, kg):
+ 		push_error("Чертёж не загружен: " + ship.last_error())
+ 		return
+ 	hull.mesh = ship.build_mesh(24)
+@@ -115,6 +126,8 @@ func _unhandled_input(event: InputEvent) -> void:
+ 				_run_replay_verify()
+ 			KEY_F10:
+ 				_load_weak_demo()
++			KEY_F11:
++				get_tree().change_scene_to_file("res://scenes/editor.tscn")
+ 
+ func _sync_ocean() -> void:
+ 	var p: PackedFloat64Array = ship.wave_params()
+diff --git a/repo/shipyard-godot/scripts/editor.gd b/repo/shipyard-godot/scripts/editor.gd
+new file mode 100644
+index 0000000..e57f304
+--- /dev/null
++++ b/repo/shipyard-godot/scripts/editor.gd
+@@ -0,0 +1,599 @@
++extends Control
++## ПАКЕТ 011 (Фаза 3): редактор корпусов v1 + панель жизнеспособности.
++##
++## Принцип (AGENTS.md): GDScript не считает физику и не сериализует f64 —
++## правки уходят в ядро (`edit_blueprint`), обратно приходит канонический JSON
++## (`Hull::to_json`, побитовая точность). Рабочая копия `hull` — разбор канона
++## для рисования; `canonical` всегда синхронен с ней. Панель жизнеспособности
++## читает DTO `design_hydro_report` (конвенция CLI: 0.35·ρ·V, KG = D/2, трапеции),
++## debounce 100 мс; undo/redo — снимки канонического JSON.
++
++const ViewScript := preload("res://scripts/blueprint_view.gd")
++const HANDOFF_PATH := "user://editor_handoff.json"
++const UNDO_CAP := 100
++
++var ship = null                    ## ShipSim: статические отчёты + «Проба» (вне дерева)
++var hull: Dictionary = {}          ## разобранный канонический JSON (для рисования)
++var canonical: String = ""         ## канонический JSON (Hull::to_json) текущего состояния
++var undo_stack: Array = []
++var redo_stack: Array = []
++var selected_frame: int = 0
++var snap_step: float = 0.25
++var symmetry: bool = true
++var design: Dictionary = {}        ## последний design_hydro_report
++
++var _view: Control = null
++var _status: Label = null
++var _probe_label: Label = null
++var _refresh_timer: Timer = null
++var _metrics: Dictionary = {}      ## имя -> {label, bar}
++var _warnings_box: VBoxContainer = null
++var _frame_spin: SpinBox = null
++var _station_spin: SpinBox = null
++var _plate_spin: SpinBox = null
++var _weld_spin: SpinBox = null
++var _preset_menu: OptionButton = null
++
++const LEVEL_COLORS := {
++	"green": Color("#2E7D32"), "yellow": Color("#F9A825"), "orange": Color("#EF6C00"),
++	"red": Color("#C62828"), "info": Color("#1565C0"),
++}
++
++
++func _ready() -> void:
++	ship = ClassDB.instantiate("ShipSim")
++	_build_ui()
++	if ship == null:
++		_status.text = "GDExtension не загружен: редактор недоступен (соберите shipyard-gdext)"
++		return
++	_refresh_timer = Timer.new()
++	_refresh_timer.wait_time = 0.1   # debounce 100 мс (критерий Фазы 3)
++	_refresh_timer.one_shot = true
++	_refresh_timer.timeout.connect(refresh_panel)
++	add_child(_refresh_timer)
++	for n in ship.preset_names():
++		_preset_menu.add_item(n)
++	load_preset("Баржа")
++
++
++func _exit_tree() -> void:
++	if ship != null:
++		ship.free()
++		ship = null
++
++
++# ---------------- UI ----------------
++
++func _build_ui() -> void:
++	var margin := MarginContainer.new()
++	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
++	for side in ["left", "right", "top", "bottom"]:
++		margin.add_theme_constant_override("margin_" + side, 8)
++	add_child(margin)
++	var root := VBoxContainer.new()
++	root.add_theme_constant_override("separation", 6)
++	margin.add_child(root)
++
++	var bar := HBoxContainer.new()
++	bar.add_theme_constant_override("separation", 6)
++	root.add_child(bar)
++	_preset_menu = OptionButton.new()
++	_preset_menu.item_selected.connect(func(i: int): load_preset(_preset_menu.get_item_text(i)))
++	bar.add_child(_preset_menu)
++	bar.add_child(VSeparator.new())
++	var group := ButtonGroup.new()
++	for m in ["Сечение", "Бок", "Полуширота"]:
++		var b := Button.new()
++		b.text = m
++		b.toggle_mode = true
++		b.button_group = group
++		b.pressed.connect(func(): _set_mode(["Сечение", "Бок", "Полуширота"].find(m)))
++		bar.add_child(b)
++		if m == "Сечение":
++			b.button_pressed = true
++	bar.add_child(VSeparator.new())
++	var snap_menu := OptionButton.new()
++	for s in ["0.1", "0.25", "0.5", "1.0"]:
++		snap_menu.add_item("снап " + s + " м")
++	snap_menu.select(1)
++	snap_menu.item_selected.connect(func(i: int): set_snap([0.1, 0.25, 0.5, 1.0][i]))
++	bar.add_child(snap_menu)
++	var sym := CheckButton.new()
++	sym.text = "Симметрия"
++	sym.button_pressed = true
++	sym.toggled.connect(func(on: bool): symmetry = on; _view.symmetry = on; _view.queue_redraw())
++	bar.add_child(sym)
++	bar.add_child(VSeparator.new())
++	var undo_b := Button.new()
++	undo_b.text = "↶ Отмена"
++	undo_b.pressed.connect(undo)
++	bar.add_child(undo_b)
++	var redo_b := Button.new()
++	redo_b.text = "↷ Повтор"
++	redo_b.pressed.connect(redo)
++	bar.add_child(redo_b)
++	bar.add_child(VSeparator.new())
++	var save_b := Button.new()
++	save_b.text = "Сохранить…"
++	save_b.pressed.connect(_save_dialog)
++	bar.add_child(save_b)
++	var load_b := Button.new()
++	load_b.text = "Открыть…"
++	load_b.pressed.connect(_load_dialog)
++	bar.add_child(load_b)
++	var probe_b := Button.new()
++	probe_b.text = "Проба 60 с"
++	probe_b.pressed.connect(func(): run_probe(60.0))
++	bar.add_child(probe_b)
++	var sim_b := Button.new()
++	sim_b.text = "В симуляцию →"
++	sim_b.pressed.connect(handoff_to_simulation)
++	bar.add_child(sim_b)
++
++	var frow := HBoxContainer.new()
++	frow.add_theme_constant_override("separation", 6)
++	root.add_child(frow)
++	frow.add_child(_lbl("Шпангоут:"))
++	_frame_spin = SpinBox.new()
++	_frame_spin.min_value = 0
++	_frame_spin.max_value = 0
++	_frame_spin.value_changed.connect(func(v: float): select_frame(int(v)))
++	frow.add_child(_frame_spin)
++	frow.add_child(_lbl("Станция X, м:"))
++	_station_spin = SpinBox.new()
++	_station_spin.min_value = -200.0
++	_station_spin.max_value = 200.0
++	_station_spin.step = 0.25
++	_station_spin.value_changed.connect(_on_station)
++	frow.add_child(_station_spin)
++	frow.add_child(_lbl("Обшивка, м:"))
++	_plate_spin = SpinBox.new()
++	_plate_spin.min_value = 0.001
++	_plate_spin.max_value = 0.2
++	_plate_spin.step = 0.001
++	_plate_spin.value_changed.connect(_on_plate)
++	frow.add_child(_plate_spin)
++	frow.add_child(_lbl("Шов 0..1:"))
++	_weld_spin = SpinBox.new()
++	_weld_spin.min_value = 0.0
++	_weld_spin.max_value = 1.0
++	_weld_spin.step = 0.05
++	_weld_spin.value_changed.connect(_on_weld)
++	frow.add_child(_weld_spin)
++	var add_b := Button.new()
++	add_b.text = "+ шпангоут"
++	add_b.pressed.connect(add_frame)
++	frow.add_child(add_b)
++	var del_b := Button.new()
++	del_b.text = "− шпангоут"
++	del_b.pressed.connect(remove_frame)
++	frow.add_child(del_b)
++
++	var split := HSplitContainer.new()
++	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
++	split.split_offset = 700
++	root.add_child(split)
++	_view = ViewScript.new()
++	_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
++	_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
++	_view.edit_started.connect(begin_edit)
++	_view.point_dragged.connect(func(fi: int, pi: int, pos: Vector2): move_point(fi, pi, pos, false))
++	_view.frame_clicked.connect(select_frame)
++	split.add_child(_view)
++
++	var panel := PanelContainer.new()
++	panel.custom_minimum_size = Vector2(340, 0)
++	split.add_child(panel)
++	var pv := VBoxContainer.new()
++	pv.add_theme_constant_override("separation", 4)
++	panel.add_child(pv)
++	pv.add_child(_lbl("ЖИЗНЕСПОСОБНОСТЬ (проектная проба: 0.35·ρ·V, KG = D/2)"))
++	for m in ["displacement", "draft", "kg", "kb", "bm", "gm"]:
++		var row := VBoxContainer.new()
++		var l := Label.new()
++		l.add_theme_font_size_override("font_size", 12)
++		row.add_child(l)
++		var pbar := ProgressBar.new()
++		pbar.custom_minimum_size = Vector2(0, 10)
++		pbar.show_percentage = false
++		row.add_child(pbar)
++		pv.add_child(row)
++		_metrics[m] = {"label": l, "bar": pbar}
++	pv.add_child(HSeparator.new())
++	pv.add_child(_lbl("Предупреждения:"))
++	_warnings_box = VBoxContainer.new()
++	_warnings_box.add_theme_constant_override("separation", 2)
++	pv.add_child(_warnings_box)
++	pv.add_child(HSeparator.new())
++	_probe_label = Label.new()
++	_probe_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
++	_probe_label.add_theme_font_size_override("font_size", 12)
++	_probe_label.text = "Проба: не запускалась"
++	pv.add_child(_probe_label)
++
++	_status = Label.new()
++	_status.add_theme_font_size_override("font_size", 12)
++	root.add_child(_status)
++
++
++func _lbl(text: String) -> Label:
++	var l := Label.new()
++	l.text = text
++	l.add_theme_font_size_override("font_size", 12)
++	return l
++
++
++func _set_mode(m: int) -> void:
++	_view.mode = m
++	_view.queue_redraw()
++
++
++# ---------------- загрузка / канонический JSON ----------------
++
++func load_preset(name: String) -> bool:
++	if ship == null:
++		return false
++	var pj: String = ship.preset_json(name)
++	if pj == "":
++		_status.text = "Пресет: " + ship.last_error()
++		return false
++	return load_json(pj)
++
++
++func load_json(json: String) -> bool:
++	if ship == null:
++		return false
++	if not ship.validate_blueprint(json):
++		_status.text = "Чертёж: " + ship.last_error()
++		return false
++	canonical = ship.normalize_blueprint(json)
++	if canonical == "":
++		_status.text = "Чертёж: " + ship.last_error()
++		return false
++	hull = JSON.parse_string(canonical)
++	undo_stack.clear()
++	redo_stack.clear()
++	selected_frame = hull.frames.size() >> 1
++	_sync_frame_ui()
++	refresh_panel()
++	_status.text = "Чертёж «%s»: %d шпангоутов" % [hull.get("name", "?"), hull.frames.size()]
++	return true
++
++
++func current_json() -> String:
++	return canonical
++
++
++func _depth() -> float:
++	var d := 0.0
++	for f in hull.get("frames", []):
++		for p in f.section:
++			d = maxf(d, p.y)
++	return d
++
++
++# ---------------- правки (сериализация f64 — в ядре) ----------------
++
++func select_frame(i: int) -> void:
++	var n: int = hull.get("frames", []).size()
++	if n == 0:
++		return
++	selected_frame = clampi(i, 0, n - 1)
++	_view.selected_frame = selected_frame
++	_sync_frame_ui()
++	_view.queue_redraw()
++
++
++func set_snap(step: float) -> void:
++	snap_step = step
++	_view.snap_step = step
++	_view.queue_redraw()
++
++
++func begin_edit() -> void:
++	_push_undo()
++
++
++## Правка точки сечения: снап к сетке (UI), симметрия — зеркальная пара
++## (семантика mirror_starboard_half ядра). push_snapshot=false — непрерывное
++## перетаскивание (снимок undo уже сделан в begin_edit).
++func move_point(fi: int, pi: int, pos: Vector2, push_snapshot: bool = true) -> bool:
++	if ship == null:
++		return false
++	var frames: Array = hull.get("frames", [])
++	if fi < 0 or fi >= frames.size():
++		return false
++	var sec: Array = frames[fi].section
++	if pi < 0 or pi >= sec.size():
++		return false
++	var old := Vector2(sec[pi].x, sec[pi].y)
++	var np := Vector2(roundf(pos.x / snap_step) * snap_step, roundf(pos.y / snap_step) * snap_step)
++	if symmetry:
++		if absf(old.x) < 1e-9:
++			np.x = 0.0   # точка на ДП движется только вертикально
++		else:
++			np.x = maxf(np.x, 0.0)
++	if push_snapshot:
++		_push_undo()
++	var edit := {
++		"kind": "point", "frame": fi, "point": pi,
++		"x": np.x, "y": np.y, "symmetry": symmetry,
++	}
++	return _apply_edit(edit)
++
++
++func _on_station(v: float) -> void:
++	if hull.get("frames", []).is_empty():
++		return
++	_push_undo()
++	if _apply_edit({"kind": "frame_params", "frame": selected_frame, "station": v}):
++		# Сохраняем выбранный шпангоут после сортировки по станции.
++		for i in range(hull.frames.size()):
++			if absf(hull.frames[i].station - v) < 1e-9:
++				selected_frame = i
++				break
++		_sync_frame_ui()
++		_view.selected_frame = selected_frame
++		_view.queue_redraw()
++
++
++func _on_plate(v: float) -> void:
++	if hull.get("frames", []).is_empty():
++		return
++	_push_undo()
++	_apply_edit({"kind": "frame_params", "frame": selected_frame, "plate": v})
++
++
++func _on_weld(v: float) -> void:
++	if hull.get("frames", []).is_empty():
++		return
++	_push_undo()
++	_apply_edit({"kind": "frame_params", "frame": selected_frame, "weld": v})
++
++
++func add_frame() -> bool:
++	var frames: Array = hull.get("frames", [])
++	if frames.is_empty():
++		return false
++	var next_x: float = frames[selected_frame].station + 1.0
++	if selected_frame + 1 < frames.size():
++		next_x = (frames[selected_frame].station + frames[selected_frame + 1].station) * 0.5
++	_push_undo()
++	if not _apply_edit({"kind": "add_frame", "frame": selected_frame}):
++		return false
++	for i in range(hull.frames.size()):
++		if absf(hull.frames[i].station - next_x) < 1e-9:
++			selected_frame = i
++			break
++	_sync_frame_ui()
++	_view.selected_frame = selected_frame
++	_view.queue_redraw()
++	return true
++
++
++func remove_frame() -> bool:
++	if hull.get("frames", []).size() <= 2:
++		_status.text = "Нужно минимум 2 шпангоута"
++		return false
++	_push_undo()
++	return _apply_edit({"kind": "remove_frame", "frame": selected_frame})
++
++
++## Правка уходит в ядро: канонический JSON — единственный источник истины.
++func _apply_edit(edit: Dictionary) -> bool:
++	var res: String = ship.edit_blueprint(canonical, JSON.stringify(edit))
++	if res == "":
++		_status.text = "Правка: " + ship.last_error()
++		return false
++	canonical = res
++	hull = JSON.parse_string(canonical)
++	selected_frame = clampi(selected_frame, 0, hull.frames.size() - 1)
++	_sync_frame_ui()
++	_view.hull = hull
++	_view.selected_frame = selected_frame
++	_view.queue_redraw()
++	_refresh_timer.start(0.1)   # debounce 100 мс
++	return true
++
++
++func _sync_frame_ui() -> void:
++	var frames: Array = hull.get("frames", [])
++	_frame_spin.max_value = maxi(frames.size() - 1, 0)
++	_frame_spin.set_value_no_signal(selected_frame)
++	if frames.is_empty():
++		return
++	var f: Dictionary = frames[selected_frame]
++	_station_spin.set_value_no_signal(f.station)
++	_plate_spin.set_value_no_signal(f.plate_thickness)
++	_weld_spin.set_value_no_signal(f.weld_quality)
++
++
++# ---------------- undo/redo (снимки канонического JSON) ----------------
++
++func _push_undo() -> void:
++	undo_stack.append(canonical)
++	if undo_stack.size() > UNDO_CAP:
++		undo_stack.pop_front()
++	redo_stack.clear()
++
++
++func undo() -> bool:
++	if undo_stack.is_empty():
++		return false
++	redo_stack.append(canonical)
++	canonical = undo_stack.pop_back()
++	_restore()
++	return true
++
++
++func redo() -> bool:
++	if redo_stack.is_empty():
++		return false
++	undo_stack.append(canonical)
++	canonical = redo_stack.pop_back()
++	_restore()
++	return true
++
++
++func _restore() -> void:
++	hull = JSON.parse_string(canonical)
++	selected_frame = clampi(selected_frame, 0, hull.frames.size() - 1)
++	_sync_frame_ui()
++	_view.hull = hull
++	_view.selected_frame = selected_frame
++	_view.queue_redraw()
++	refresh_panel()
++
++
++# ---------------- панель жизнеспособности ----------------
++
++## Синхронный пересчёт панели (DTO ядра). Возвращает design_hydro_report.
++func refresh_panel() -> Dictionary:
++	if ship == null or canonical == "":
++		return {}
++	var rep = JSON.parse_string(ship.design_hydro_report(canonical))
++	if typeof(rep) != TYPE_DICTIONARY or rep.is_empty():
++		_status.text = "Проектная проба: " + ship.last_error()
++		return {}
++	design = rep
++	var wl = JSON.parse_string(ship.design_waterline_report(canonical))
++	_view.waterline = wl if typeof(wl) == TYPE_ARRAY else []
++	_view.design_draft = design.draft_m
++	_view.hull = hull
++	_view.queue_redraw()
++	var depth := _depth()
++	var kg := depth * 0.5
++	var reserve: float = design.get("reserve_buoyancy_pct", 0.0)
++	var full_t: float = design.displacement_t / maxf(0.05, 1.0 - reserve / 100.0)
++	_set_metric("displacement", "Водоизмещение %.2f т" % design.displacement_t,
++		design.displacement_t / full_t, Color("#1565C0"))
++	_set_metric("draft", "Осадка %.3f м" % design.draft_m, design.draft_m / maxf(depth, 1e-6),
++		Color("#1565C0"))
++	_set_metric("kg", "KG %.3f м (D/2)" % kg, kg / maxf(depth, 1e-6), Color("#6A1B9A"))
++	_set_metric("kb", "KB %.3f м" % design.kb_m, design.kb_m / maxf(depth, 1e-6), Color("#00838F"))
++	_set_metric("bm", "BM %.3f м" % design.bm_t_m, design.bm_t_m / maxf(5.0, design.bm_t_m),
++		Color("#00838F"))
++	var gm: float = design.gm_m
++	var gm_color: Color = LEVEL_COLORS["green"]
++	if gm < 0.0:
++		gm_color = LEVEL_COLORS["red"]
++	elif gm < 0.15:
++		gm_color = LEVEL_COLORS["orange"]
++	elif gm < 0.30:
++		gm_color = LEVEL_COLORS["yellow"]
++	_set_metric("gm", "GM %.3f м" % gm, gm / maxf(3.0, gm), gm_color)
++	for c in _warnings_box.get_children():
++		c.queue_free()
++	for w in design.get("warnings", []):
++		var l := Label.new()
++		l.text = "• " + w.message
++		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
++		l.add_theme_font_size_override("font_size", 11)
++		l.add_theme_color_override("font_color", LEVEL_COLORS.get(w.level, Color.GRAY))
++		_warnings_box.add_child(l)
++	return design
++
++
++func _set_metric(key: String, text: String, frac: float, color: Color) -> void:
++	var m: Dictionary = _metrics[key]
++	m.label.text = text
++	m.bar.max_value = 1.0
++	m.bar.value = clampf(frac, 0.0, 1.0)
++	m.bar.modulate = color
++
++
++# ---------------- save/load ----------------
++
++func save_to(path: String) -> bool:
++	if canonical == "":
++		_status.text = "Сохранение отклонено: чертёж невалиден"
++		return false
++	var f := FileAccess.open(path, FileAccess.WRITE)
++	if f == null:
++		_status.text = "Не удалось открыть %s для записи" % path
++		return false
++	f.store_string(canonical)
++	f.close()
++	_status.text = "Сохранено: %s (%d байт)" % [path, canonical.to_utf8_buffer().size()]
++	return true
++
++
++func load_from(path: String) -> bool:
++	if not FileAccess.file_exists(path):
++		_status.text = "Файл не найден: %s" % path
++		return false
++	return load_json(FileAccess.get_file_as_string(path))
++
++
++func _save_dialog() -> void:
++	var d := FileDialog.new()
++	d.file_mode = FileDialog.FILE_MODE_SAVE_FILE
++	d.access = FileDialog.ACCESS_FILESYSTEM
++	d.filters = PackedStringArray(["*.json ; Чертежи JSON"])
++	d.current_path = "user://blueprint.json"
++	d.file_selected.connect(func(path: String): save_to(path); d.queue_free())
++	d.canceled.connect(func(): d.queue_free())
++	add_child(d)
++	d.popup_centered(Vector2i(720, 480))
++
++
++func _load_dialog() -> void:
++	var d := FileDialog.new()
++	d.file_mode = FileDialog.FILE_MODE_OPEN_FILE
++	d.access = FileDialog.ACCESS_FILESYSTEM
++	d.filters = PackedStringArray(["*.json ; Чертежи JSON"])
++	d.file_selected.connect(func(path: String): load_from(path); d.queue_free())
++	d.canceled.connect(func(): d.queue_free())
++	add_child(d)
++	d.popup_centered(Vector2i(720, 480))
++
++
++# ---------------- проба и передача в симуляцию ----------------
++
++## «Проба 60 с»: динамический прогон чертежа в живом мире (Simpson, демпфирование
++## greybox) — осадка/GM/хеш после N тиков. Мир статических отчётов не затрагивает.
++func run_probe(seconds: float) -> Dictionary:
++	if ship == null:
++		return {"ok": false}
++	if design.is_empty():
++		refresh_panel()
++	if design.is_empty() or canonical == "":
++		_probe_label.text = "Проба: чертёж невалиден"
++		return {"ok": false}
++	var mass: float = design.displacement_t * 1000.0
++	var kg := _depth() * 0.5
++	if not ship.load_blueprint(canonical, mass, kg):
++		_probe_label.text = "Проба: " + ship.last_error()
++		return {"ok": false}
++	var ticks := int(round(seconds * 120.0))
++	ship.advance_ticks(ticks)
++	var hydro = JSON.parse_string(ship.hydro_report())
++	var state = JSON.parse_string(ship.state_report())
++	var res := {
++		"ok": true, "draft": hydro.draft_m, "gm": hydro.gm_m,
++		"tick": state.tick, "hash": state.state_hash,
++	}
++	_probe_label.text = "Проба %.0f с: осадка %.3f м · GM %.3f м · tick %d · hash %s" % [
++		seconds, res.draft, res.gm, res.tick, res.hash]
++	return res
++
++
++## Передача чертежа в greybox-сцену: проектная масса/KG + канонический JSON.
++func handoff_to_simulation() -> void:
++	if design.is_empty():
++		refresh_panel()
++	if canonical == "" or design.is_empty():
++		_status.text = "В симуляцию: чертёж невалиден"
++		return
++	var payload := {
++		"blueprint": canonical,
++		"mass_kg": design.displacement_t * 1000.0,
++		"kg": _depth() * 0.5,
++	}
++	var f := FileAccess.open(HANDOFF_PATH, FileAccess.WRITE)
++	if f == null:
++		_status.text = "Не удалось записать %s" % HANDOFF_PATH
++		return
++	f.store_string(JSON.stringify(payload))
++	f.close()
++	get_tree().change_scene_to_file("res://scenes/damage_control.tscn")
+diff --git a/repo/shipyard-godot/scripts/editor.gd.uid b/repo/shipyard-godot/scripts/editor.gd.uid
+new file mode 100644
+index 0000000..63627b8
+--- /dev/null
++++ b/repo/shipyard-godot/scripts/editor.gd.uid
+@@ -0,0 +1 @@
++uid://ds0iq0pean6s0
+diff --git a/repo/shipyard-godot/tests/acceptance_phase3.tscn b/repo/shipyard-godot/tests/acceptance_phase3.tscn
+new file mode 100644
+index 0000000..60c4c21
+--- /dev/null
++++ b/repo/shipyard-godot/tests/acceptance_phase3.tscn
+@@ -0,0 +1,6 @@
++[gd_scene load_steps=2 format=3]
++
++[ext_resource type="Script" path="res://tests/acceptance_phase3_scene.gd" id="1_acc3"]
++
++[node name="Acceptance" type="Node"]
++script = ExtResource("1_acc3")
+diff --git a/repo/shipyard-godot/tests/acceptance_phase3_scene.gd b/repo/shipyard-godot/tests/acceptance_phase3_scene.gd
+new file mode 100644
+index 0000000..70570ca
+--- /dev/null
++++ b/repo/shipyard-godot/tests/acceptance_phase3_scene.gd
+@@ -0,0 +1,181 @@
++extends Node
++## ПАКЕТ 011 (Фаза 3): приёмка редактора корпусов через gdext-мост.
++## Канон — scene-mode (ADR-0006): godot --headless --path shipyard-godot
++##   res://tests/acceptance_phase3.tscn
++## Пресеты → проектная проба (аналитика баржи, предупреждения как в CLI) →
++## правка со снапом/симметрией → undo/redo → панель < 50 мс на 12 шпангоутах →
++## save/load бит-в-бит → проба 60 с → негативные проверки.
++## Детерминизм: два полных прогона → идентичные чекпоинты.
++
++const EditorScene := preload("res://scenes/editor.tscn")
++
++
++func _ready() -> void:
++	var ship = ClassDB.instantiate("ShipSim")
++	if ship == null:
++		printerr("FAIL: ShipSim not found - GDExtension not loaded")
++		get_tree().quit(1)
++		return
++	var r1 := run_scenario(ship, true)
++	var r2 := run_scenario(ship, false)
++	var ok: bool = r1.ok and r2.ok
++	ok = ok and expect(r1.checkpoints == r2.checkpoints, "детерминизм: чекпоинты различаются")
++	if r1.checkpoints == r2.checkpoints:
++		print("determinism: %d checkpoints identical" % r1.checkpoints.size())
++	ship.free()
++	print("ACCEPTANCE PHASE 3: ", "PASS" if ok else "FAIL")
++	get_tree().quit(0 if ok else 1)
++
++
++func expect(cond: bool, msg: String) -> bool:
++	if not cond:
++		printerr("FAIL: " + msg)
++	return cond
++
++
++func near(a: float, b: float, tol: float) -> bool:
++	return absf(a - b) <= tol
++
++
++func run_scenario(ship, verbose: bool) -> Dictionary:
++	var ok := true
++
++	# ---------- пресеты: 5 корпусов, все валидны и плавают ----------
++	var names = ship.preset_names()
++	ok = ok and expect(names.size() == 5, "пресетов = 5")
++	for n in names:
++		var pn: String = ship.preset_json(n)
++		ok = ok and expect(pn != "" and ship.validate_blueprint(pn), "пресет " + n)
++		var dn = JSON.parse_string(ship.design_hydro_report(pn))
++		ok = ok and expect(typeof(dn) == TYPE_DICTIONARY and dn.draft_m > 0.0,
++			"проектная проба пресета " + n)
++
++	# ---------- аналитика баржи 20×6×3: T = 0.35·D, GM = KB + BM − KG ----------
++	var pj: String = ship.preset_json("Баржа")
++	var d = JSON.parse_string(ship.design_hydro_report(pj))
++	ok = ok and expect(near(d.draft_m, 1.05, 1e-6), "осадка баржи = 1.05 (факт %.6f)" % d.draft_m)
++	var gm_exact := 0.525 + 360.0 / 126.0 - 1.5
++	ok = ok and expect(near(d.gm_m, gm_exact, 1e-6), "GM баржи = %.9f (факт %.9f)" % [gm_exact, d.gm_m])
++	ok = ok and expect(near(d.displacement_t, 129.15, 1e-6), "водоизмещение = 129.15 т")
++	var gm_ok := false
++	for w in d.warnings:
++		if w.code == "gm_ok" and w.level == "green":
++			gm_ok = true
++	ok = ok and expect(gm_ok, "баржа: предупреждение gm_ok (green)")
++	if verbose:
++		print("P3: presets = %d, barge draft = %.4f m, GM = %.6f m, disp = %.2f t" % [
++			names.size(), d.draft_m, d.gm_m, d.displacement_t])
++
++	# ---------- узкий корпус: GM < 0 → красное предупреждение (конвенция CLI) ----------
++	var nh = JSON.parse_string(pj)
++	nh.name = "Узкий"
++	nh.frames = nh.frames.slice(0, 5)
++	for f in nh.frames:
++		for p in f.section:
++			p.x *= 0.5 / 6.0   # ширина 6 → 0.5 м
++	var nd = JSON.parse_string(ship.design_hydro_report(JSON.stringify(nh)))
++	var red := false
++	for w in nd.warnings:
++		if w.code == "gm_negative" and w.level == "red":
++			red = true
++	ok = ok and expect(red, "узкий корпус: gm_negative (red)")
++	if verbose:
++		print("P3: narrow hull GM = %.3f m -> gm_negative red" % nd.gm_m)
++
++	# ---------- канонический JSON: normalize(preset) == preset ----------
++	ok = ok and expect(ship.normalize_blueprint(pj) == pj, "normalize(preset) == preset (бит-в-бит)")
++
++	# ---------- редактор: правка со снапом и симметрией, undo/redo ----------
++	var ed = EditorScene.instantiate()
++	add_child(ed)
++	ok = ok and expect(ed.load_preset("Баржа"), "editor.load_preset")
++	ok = ok and expect(ed.current_json() == pj, "editor canonical == preset JSON")
++	ed.set_snap(0.25)
++	ed.select_frame(5)   # мидель, 11 шпангоутов баржи
++	# Сечение баржи: [(-3,0), (3,0), (3,3), (-3,3)] — точка 1 = правая скула (3,0).
++	ok = ok and expect(ed.move_point(5, 1, Vector2(3.13, 0.0)), "move_point")
++	var eh = JSON.parse_string(ed.current_json())
++	var sec: Array = eh.frames[5].section
++	var found_r := false
++	var found_l := false
++	var snapped := true
++	for p in sec:
++		if near(p.x, 3.25, 1e-9) and near(p.y, 0.0, 1e-9):
++			found_r = true
++		if near(p.x, -3.25, 1e-9) and near(p.y, 0.0, 1e-9):
++			found_l = true
++		if absf(p.x / 0.25 - roundf(p.x / 0.25)) > 1e-6 or absf(p.y / 0.25 - roundf(p.y / 0.25)) > 1e-6:
++			snapped = false
++	ok = ok and expect(found_r and found_l, "снап 0.25 + зеркальная пара (симметрия)")
++	ok = ok and expect(snapped, "все координаты кратны шагу снапа")
++	var edited_json: String = ed.current_json()
++	ok = ok and expect(ed.undo() and ed.current_json() == pj, "undo возвращает точный JSON")
++	ok = ok and expect(ed.redo() and ed.current_json() == edited_json, "redo возвращает правку")
++	if verbose:
++		print("P3: edit snap+symmetry ok, undo/redo bit-exact")
++
++	# ---------- 12 шпангоутов: панель жизнеспособности < 50 мс ----------
++	ok = ok and expect(ed.add_frame(), "add_frame")
++	ok = ok and expect(JSON.parse_string(ed.current_json()).frames.size() == 12, "12 шпангоутов")
++	var t0 := Time.get_ticks_usec()
++	var dd = ed.refresh_panel()
++	var ms := (Time.get_ticks_usec() - t0) / 1000.0
++	ok = ok and expect(typeof(dd) == TYPE_DICTIONARY and not dd.is_empty(), "панель пересчитана")
++	ok = ok and expect(ms < 50.0, "панель < 50 мс на 12 шпангоутах (факт %.1f мс)" % ms)
++	if verbose:
++		print("P3: panel 12 frames recomputed (< 50 ms)")
++		print("timing: panel = %.1f ms" % ms)
++
++	# ---------- save/load бит-в-бит ----------
++	var path := "user://p3_acceptance.json"
++	ok = ok and expect(ed.save_to(path), "save_to")
++	var bytes1 := FileAccess.get_file_as_string(path)
++	ok = ok and expect(ed.load_from(path), "load_from")
++	ok = ok and expect(ed.save_to(path), "save_to повторно")
++	var bytes2 := FileAccess.get_file_as_string(path)
++	ok = ok and expect(bytes1 == bytes2 and bytes1 == ed.current_json(), "save/load бит-в-бит")
++	DirAccess.remove_absolute(path)
++	if verbose:
++		print("P3: save/load bit-exact (%d bytes)" % bytes1.to_utf8_buffer().size())
++
++	# ---------- проба 60 с: живой мир держит аналитическую осадку ----------
++	ok = ok and expect(ed.load_preset("Баржа"), "перезагрузка пресета для пробы")
++	var pr = ed.run_probe(60.0)
++	ok = ok and expect(pr.ok and pr.tick == 7200, "проба: tick 7200")
++	ok = ok and expect(near(pr.draft, 1.05, 0.01), "проба: осадка 1.05 ± 1 см (факт %.4f)" % pr.draft)
++	if verbose:
++		print("P3: probe draft = %.4f m, GM = %.4f m, tick = %d, hash = %s" % [
++			pr.draft, pr.gm, pr.tick, pr.hash])
++
++	# ---------- негативные проверки (CoreError, не паника) ----------
++	ok = ok and expect(not ship.validate_blueprint("{битый json"), "битый JSON отвергнут")
++	ok = ok and expect(ship.last_error() != "", "last_error заполнен")
++	ok = ok and expect(ship.design_hydro_report("{битый") == "{}", "design report = {} при ошибке")
++	ok = ok and expect(ship.design_waterline_report("{битый") == "[]", "waterline = [] при ошибке")
++	ok = ok and expect(ship.preset_json("Титаник") == "", "неизвестный пресет -> пустая строка")
++	ok = ok and expect(ship.mirror_section("не json") == "[]", "mirror_section: ошибка -> []")
++	var half := [
++		{"x": 0.0, "y": 0.0}, {"x": 3.0, "y": 0.0},
++		{"x": 3.0, "y": 3.0}, {"x": 0.0, "y": 3.0},
++	]
++	var full = JSON.parse_string(ship.mirror_section(JSON.stringify(half)))
++	var sym := true
++	for p in full:
++		var has := false
++		for q in full:
++			if near(q.x, -p.x, 1e-9) and near(q.y, p.y, 1e-9):
++				has = true
++		if not has:
++			sym = false
++	ok = ok and expect(sym and full.size() >= 4, "mirror_section: контур симметричен")
++	ok = ok and expect(not ed.move_point(99, 0, Vector2.ZERO), "move_point вне диапазона -> false")
++	if verbose:
++		print("P3: negatives passed")
++
++	var checkpoints := [
++		pj.hash(), edited_json.hash(), JSON.stringify(dd).hash(),
++		str(pr.hash).hash(), bytes1.hash(),
++	]
++	remove_child(ed)
++	ed.free()
++	return {"ok": ok, "checkpoints": checkpoints}
+diff --git a/repo/shipyard-godot/tests/acceptance_phase3_scene.gd.uid b/repo/shipyard-godot/tests/acceptance_phase3_scene.gd.uid
+new file mode 100644
+index 0000000..976b7fa
+--- /dev/null
++++ b/repo/shipyard-godot/tests/acceptance_phase3_scene.gd.uid
+@@ -0,0 +1 @@
++uid://bjexgquxkxyrx
+diff --git a/repo/tasks/BOARD.md b/repo/tasks/BOARD.md
+index 6ff5d50..077961c 100644
+--- a/repo/tasks/BOARD.md
++++ b/repo/tasks/BOARD.md
+@@ -18,6 +18,9 @@
+ | **ПАКЕТ 006** (`PACKET-006`) | Нормализация: fmt + clippy + docs-порча | ✅ готов | `cargo fmt --all` по всему workspace; clippy `--workspace --all-targets -D warnings` чист (range-loop ×3, print_literal ×1, документированный allow neg_cmp); усечены дубль-хвосты README/AGENTS (невалидный UTF-8 устранён). Полный `check.sh` зелёный; поведение физики не изменилось (153 теста, 64/64, золотые хеши те же) |
+ | **ПАКЕТ 007** (`PACKET-007`) | Борьба за живучесть: приказы с задержкой (L1) | ✅ ядро готово | `simulation/orders.rs` (`Order`, `queue_order`, `tick_orders`), `ReplayInput::Order`, события `kind="order"` в «чёрном ящике», DTO; ADR-0010; harness 73/73, 163 юнит-теста. Задержки дверь 5 с / насос 10 с (CONTEXT §4.8). Регрессии Фазы 2/003–006 защищены (гейт-блок хеша пуст без приказов) |
+ | **ПАКЕТ 008** (`PACKET-008`) | Пластырь: заделка пробоин с задержкой (L1) | ✅ ядро готово | `Order::PatchBreach { index, factor }`, `Opening.patch_factor`/`effective_area()`, приток × фактор (Торричелли); задержка 60 с (CONTEXT §4.8); ADR-0011; harness 83/83, 175 юнит-теста. Валидация kind==Breach/factor∈[0,1]. Регрессии Фазы 2/003–007 защищены (patch_factor=1.0 по умолчанию) |
++| **ПАКЕТ 009** (`PACKET-009`) | Damage Control Console (Фаза 4) | ✅ код готов | мост `attach_flooding`/`queue_impact`/`make_breach`/`order_*`/`flooding_report`, консоль, граф `barge_flooding.json`, приёмка `acceptance_phase4.tscn`; ADR-0012; 184 теста, harness 83/83 |
++| **ПАКЕТ 010** (`PACKET-010`) | Фаза 5 в Godot: прочность/разлом/обломки/«чёрный ящик»/replay | ✅ код готов | мост `attach_structure`/`enable_breakup`/отчёты/replay-запись и сверка, свободные поверхности в `hydro_report`, панель прочности + эпюры M/V/GZ + «Почему это произошло?», рендер обломков, F10; приёмка `acceptance_phase5.tscn` (×2 + diff); 192 теста, harness 83/83 |
++| **ПАКЕТ 011** (`PACKET-011`) | Редактор v1 + панель жизнеспособности (Фаза 3) | ✅ код готов | `geometry::presets` (5 корпусов), `design_float` (конвенция CLI), мост `preset_*`/`validate`/`normalize`/`design_hydro_report`/`design_waterline_report`/`mirror_section`, `scenes/editor.tscn` (миллиметровка, снапы, симметрия, undo/redo, debounce 100 мс, save/load бит-в-бит, «Проба 60 с», F11); приёмка `acceptance_phase3.tscn` (×2 + diff); 200 тестов, harness 83/83 |
+ 
+ ## Ключевые значения приёмки Фазы 2 (эталон для регрессии)
+ 
+@@ -146,6 +149,31 @@
+   (дверь/насос/клапан), негативные проверки, детерминизм (7 чекпоинтов, tick 21600).
+ - Числа: **184 юнит-теста**, harness **83/83**. ADR-0012, `docs/godot_integration.md` §9.
+ 
++## Редактор v1 (ПАКЕТ 011) — что проверено
++
++- Ядро: `design_float` — проектная проба (масса 0.35·ρ·V, KG = D/2, трапеции):
++  баржа 20×6×3 → T = 1.05 м, GM = 0.525 + 360/126 − 1.5 = 1.882143 м (аналитика,
++  1e-9); узкий корпус → GM < 0 → красное `gm_negative`; невалидный чертёж → ошибка.
++  `presets`: 5 корпусов валидны, симметричны (`mirror_starboard_half`), площадь > 0,
++  объём коробки = L·B·D (1e-9), проектная проба каждого (0 < T < D, GM > 0, `gm_ok`),
++  JSON round-trip без потерь; неизвестное имя → None.
++- CLI: `json` переведён на `design_float` (вывод не изменился), новая команда
++  `presets` (проба + предупреждения каждого пресета); smoke `check.sh` включает её.
++- Мост: `preset_names`/`preset_json`/`validate_blueprint`/`normalize_blueprint`/
++  `design_hydro_report`/`design_waterline_report`/`mirror_section`/`edit_blueprint`
++  (правки применяет ядро — GDScript не пересериализует f64) — статические,
++  мир не строят, запись replay не трогают; ошибки → ""/"{}"/"[]" + `last_error()`
++  на русском (не паника). `cargo check` + clippy gdext `-D warnings` чистые.
++- GDScript редактора/вида/приёмки парсится Godot 4.5 headless (`--check-only`),
++  `--import` проходит, `.uid` закоммичены. F11 в greybox открывает редактор;
++  «В симуляцию» передаёт чертёж через одноразовый `user://editor_handoff.json`.
++- Регрессии: золотой хеш Фазы 2 `b17deaa8baf4ec81` и хеши 003–010 не изменились;
++  harness 83/83; **200 юнит-тестов** (однопоточно + parallel); полный `check.sh` зелёный.
++- Godot-приёмка Фазы 3 (`acceptance_phase3.tscn`, ×2 + diff) — на машине >1 ГБ / CI:
++  пресеты, аналитика баржи, предупреждение узкого корпуса, снап+симметрия, undo/redo
++  бит-в-бит, панель < 50 мс на 12 шпангоутах, save/load бит-в-бит, проба 60 с
++  (tick 7200, осадка 1.05 ± 1 см), негативные проверки, детерминизм (5 чекпоинтов).
++
+ ## Технические долги (вне рамок текущих пакетов)
+ 
+ - ✅ **Закрыт ПАКЕТОМ 006**: предсуществующий fmt/clippy-долг всего крейта нормализован
+diff --git a/repo/tools/check.sh b/repo/tools/check.sh
+index 5051de4..2c61845 100644
+--- a/repo/tools/check.sh
++++ b/repo/tools/check.sh
+@@ -54,8 +54,8 @@ step "differential harness"
+ cargo run -j1 -q -p shipyard-harness && ok "harness" || fail "harness"
+ 
+ if [[ $QUICK -eq 0 ]]; then
+-  step "CLI smoke: barge | beam | flood | sim"
+-  for cmd in barge beam flood sim; do
++  step "CLI smoke: barge | beam | flood | sim | presets"
++  for cmd in barge beam flood sim presets; do
+     cargo run -j1 -q -p shipyard-cli -- "$cmd" >/dev/null || fail "cli $cmd"
+   done
+   ok "cli"
+diff --git a/repo/tools/diff_acceptance.py b/repo/tools/diff_acceptance.py
+index 11ad204..33db85b 100644
+--- a/repo/tools/diff_acceptance.py
++++ b/repo/tools/diff_acceptance.py
+@@ -14,7 +14,7 @@ import sys
+ 
+ # Значимые строки приёмки Фаз 2, 4 и 5 (детерминированный вывод).
+ KEEP = re.compile(
+-    r"^(draft|hash|tick|GM|mesh|outward|A:|B:|C:|determinism|ACCEPTANCE)"
++    r"^(draft|hash|tick|GM|mesh|outward|A:|B:|C:|P3:|determinism|ACCEPTANCE)"
+ )
+ VOLATILE = re.compile(r"(Godot Engine|OpenGL|Vulkan|WARNING|at: |ERROR)")
+ 
+-- 
+2.39.5
+

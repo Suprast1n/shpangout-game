@@ -1,0 +1,2966 @@
+From f52df0c370eea617afb39c18057a98dda85f3a91 Mon Sep 17 00:00:00 2001
+From: Shpangout Agent <agent@shpangout.dev>
+Date: Fri, 11 Dec 2026 22:07:31 +0000
+Subject: [PATCH] =?UTF-8?q?feat:=20=D0=9F=D0=90=D0=9A=D0=95=D0=A2=20010=20?=
+ =?UTF-8?q?=E2=80=94=20=D0=A4=D0=B0=D0=B7=D0=B0=205=20=D0=B2=20Godot:=20?=
+ =?UTF-8?q?=D0=BF=D1=80=D0=BE=D1=87=D0=BD=D0=BE=D1=81=D1=82=D1=8C,=20?=
+ =?UTF-8?q?=D1=80=D0=B0=D0=B7=D0=BB=D0=BE=D0=BC,=20=D0=BE=D0=B1=D0=BB?=
+ =?UTF-8?q?=D0=BE=D0=BC=D0=BA=D0=B8,=20=C2=AB=D1=87=D1=91=D1=80=D0=BD?=
+ =?UTF-8?q?=D1=8B=D0=B9=20=D1=8F=D1=89=D0=B8=D0=BA=C2=BB,=20replay?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Мост ShipSim (тонкий, физики нет):
+- attach_structure(cargo_json) / enable_breakup / has_structure / breakup_enabled /
+  is_broken / debris_count; structural_report (BeamSnapshot), debris_report (DebrisDto[]),
+  debris_mesh(i)/debris_transform(i) — лофт под-корпуса и трансформ фрагмента.
+- blackbox_report / causal_chain / set_blackbox_stride; самописец пишет каждый шаг
+  (stride 1 по умолчанию, 12 = 10 Гц в интерактивной сцене).
+- gz_curve_report(max_deg, step_deg) — кривая GZ текущей массы (hydrostatics::gz).
+- replay-сессия: входы (удары/тяга/приказы/груз/пробоина/море/спектр) пишутся на текущем
+  тике, state_hash — после каждого шага; replay_verify() пересобирает мир из рецепта
+  (build_world — единый путь с load_blueprint) и покадрово сверяет хеши; replay_log().
+- hydro_report: поправка свободных поверхностей графа в gm_fluid_m /
+  free_surface_loss_gm_m (сырой gm_m не меняется — регрессия Фазы 2).
+
+Ядро (аддитивно, без новой физики):
+- ReplayInput::ShiftCargo / MakeBreach / Sea / WaveSpectrum / ClearWaveField + тесты
+  (покрытие всех входов моста, ловля изменённого сдвига груза, совместимость старых логов).
+- export: GzCurveDto + gz_curve_snapshot, BlackBoxReportDto + blackbox_report,
+  debris_dtos (общий путь с ship_state); тесты round-trip и совпадения с hydrostatics::gz.
+- serde_json float_roundtrip: побитовый round-trip f64 (контракт replay-логов/DTO).
+- Сценарный тест phase5_breakup_scenario_simpson: разлом на Simpson (конвенции моста),
+  концевой груз 0.7·m → max_u≈1.84>1.6, 4 обломка только в слабой зоне, вода через срезы,
+  детерминизм. На трапециях момент от концевых грузов больше (h/2 против h/3).
+
+Godot:
+- Панель прочности (F7): использование/критическая станция/трещины/разрывы/explain.
+- Окно «Почему это произошло?» (F8): цепочка причин + ряды самописца (осадка/GM/вода/
+  прочность); эпюры M/V и кривая GZ (scripts/plot.gd — только рисование DTO).
+- Replay-сверка (F9), демо разлома (F10): barge_weak.json (21 станция, середина 1 мм/
+  шов 0.3) + концевой груз 2×86.1 т → обломки рендерятся мешами фрагментов.
+- blueprints: barge_weak.json, barge_cargo.json (2×15 т), barge_cargo_end.json (2×86.1 т).
+- tests/acceptance_phase5.tscn: часть A (разлом→обломки→вода→самописец/эпюры/GZ),
+  часть B (GM свободных поверхностей + replay 7800 тиков, 6 входов), негативные
+  проверки, детерминизм ×2; .uid сгенерированы Godot 4.5 --import.
+
+CI: приёмка Фазы 5 ×2 + diff (diff_acceptance.py: значимые строки C:).
+Docs: roadmap/AGENTS/README/physics_notes §16 обновлены.
+
+Верификация: bash tools/check.sh зелёный — fmt + clippy -D warnings + 192 теста
+(single и parallel) + harness 83/83 + CLI; gdext cargo check + clippy 0 warnings;
+GDScript консоли/графиков/приёмки парсится Godot 4.5 headless (--check-only,
+sanity на битом скрипте). Godot-приёмка Фазы 5 — на машине >1 ГБ / CI (.so в 1 ГБ
+контейнере OOM, как Фазы 2/4).
+---
+ .github/workflows/ci.yml                      |  10 +-
+ repo/AGENTS.md                                |   4 +-
+ repo/README.md                                |   6 +-
+ repo/docs/physics_notes.md                    |  28 +
+ repo/docs/roadmap.md                          |  32 +-
+ repo/shipyard-core/Cargo.toml                 |   3 +-
+ .../crates/shipyard-core/src/export.rs        | 299 +++++++-
+ .../shipyard-core/src/simulation/replay.rs    | 138 ++++
+ .../shipyard-core/src/simulation/world.rs     |  77 ++
+ .../crates/shipyard-gdext/src/ship_body.rs    | 587 ++++++++++++----
+ .../blueprints/barge_cargo.json               |  10 +
+ .../blueprints/barge_cargo_end.json           |  10 +
+ .../shipyard-godot/blueprints/barge_weak.json | 656 ++++++++++++++++++
+ .../shipyard-godot/scenes/damage_control.tscn |   2 +
+ repo/shipyard-godot/scripts/damage_control.gd | 241 +++++++
+ repo/shipyard-godot/scripts/plot.gd           |  91 +++
+ repo/shipyard-godot/scripts/plot.gd.uid       |   1 +
+ .../tests/acceptance_phase5.tscn              |   6 +
+ .../tests/acceptance_phase5_scene.gd          | 198 ++++++
+ .../tests/acceptance_phase5_scene.gd.uid      |   1 +
+ repo/tools/diff_acceptance.py                 |   4 +-
+ 21 files changed, 2237 insertions(+), 167 deletions(-)
+ create mode 100644 repo/shipyard-godot/blueprints/barge_cargo.json
+ create mode 100644 repo/shipyard-godot/blueprints/barge_cargo_end.json
+ create mode 100644 repo/shipyard-godot/blueprints/barge_weak.json
+ create mode 100644 repo/shipyard-godot/scripts/plot.gd
+ create mode 100644 repo/shipyard-godot/scripts/plot.gd.uid
+ create mode 100644 repo/shipyard-godot/tests/acceptance_phase5.tscn
+ create mode 100644 repo/shipyard-godot/tests/acceptance_phase5_scene.gd
+ create mode 100644 repo/shipyard-godot/tests/acceptance_phase5_scene.gd.uid
+
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index cee8fe4..586a3de 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -1,4 +1,4 @@
+-# CI «Шпангоут» (ПАКЕТ 001b восстановлен + ПАКЕТ 009: приёмка Фазы 4).
++# CI «Шпангоут» (ПАКЕТ 001b восстановлен + ПАКЕТ 009: приёмка Фазы 4 + ПАКЕТ 010: Фаза 5).
+ # Канонический проект лежит в repo/ (см. AGENTS.md); корень git-репо содержит
+ # исторические upload-снимки — CI работает только с repo/.
+ name: CI
+@@ -36,7 +36,7 @@ jobs:
+         run: cargo run -p shipyard-harness
+ 
+   acceptance:
+-    name: Godot-приёмка Фаз 2 и 4 (×2 + diff)
++    name: Godot-приёмка Фаз 2, 4 и 5 (×2 + diff)
+     runs-on: ubuntu-latest
+     defaults:
+       run:
+@@ -68,6 +68,12 @@ jobs:
+           godot --headless --path shipyard-godot res://tests/acceptance_phase4.tscn > p4run2.log 2>&1
+           cat p4run1.log
+           python3 tools/diff_acceptance.py p4run1.log p4run2.log
++      - name: Приёмка Фазы 5 ×2 + diff (ПАКЕТ 010)
++        run: |
++          godot --headless --path shipyard-godot res://tests/acceptance_phase5.tscn > p5run1.log 2>&1
++          godot --headless --path shipyard-godot res://tests/acceptance_phase5.tscn > p5run2.log 2>&1
++          cat p5run1.log
++          python3 tools/diff_acceptance.py p5run1.log p5run2.log
+       - name: Логи приёмки
+         if: always()
+         uses: actions/upload-artifact@v4
+diff --git a/repo/AGENTS.md b/repo/AGENTS.md
+index 2065326..91e6ffa 100644
+--- a/repo/AGENTS.md
++++ b/repo/AGENTS.md
+@@ -5,7 +5,7 @@
+ 
+ ## Текущий статус (одной строкой)
+ 
+-**Фаза 0 закрыта**: Rust-ядро `shipyard-core` стоит (geometry / hydrostatics / structure / flooding / simulation / wave), **184 юнит-теста** зелёные, differential harness **83/83** сходится с аналитикой. **Фаза 2 закрыта** (`v0.2-phase2`, коммит `f06b649`): gdext-мост `shipyard-gdext` + проект `shipyard-godot`, приёмка PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, tick 7200, хеш `b17deaa8baf4ec81`, меш 264 вершины). **ПАКЕТ 002 — `WaveField` готов** (ядро): спектр PM/JONSWAP-lite → компоненты Герстнера, единый источник η для физики и шейдера, seed в реплее. **ПАКЕТ 003 — `ImpactField` готов** (ядро): энергия→радиус пробоя, детерминированный конус осколков, «время смерти» через очередь пробоев в `ShipWorld::tick_damage`; затопление топит судно (добавленный вес), лента попаданий в DTO; ADR-0007; регрессия хеша Фазы 2 защищена тестом. **ПАКЕТ 004 — связка балки с симуляцией, разлом, replay, «чёрный ящик» готов** (ядро): разлом при `σ > ultimate` → пробоина → затопление, replay покадрово, `BlackBox`; ADR-0008. **ПАКЕТ 005 — обломки (L1-динамика фрагментов) готов** (ядро): после разлома фрагменты живут как самостоятельные тела (своя плавучесть, затопление, осадка), сохранение массы/воды/импульса, replay через разлом; ADR-0009; контакты обломков (L2/Rapier) — v9. **ПАКЕТ 007 — приказы с задержкой готов** (ядро): `Order`/`queue_order`/`tick_orders`, двери/насосы исполняются через задержку (5/10 с), детерминизм и replay, события в «чёрном ящике»; ADR-0010. **ПАКЕТ 008 — пластырь готов** (ядро): `Order::PatchBreach`, `Opening.patch_factor`/`effective_area()`, приток × фактор (Торричелли), задержка 60 с, валидация kind/factor; ADR-0011. **ПАКЕТ 009 — Damage Control Console готов** (Фаза 4, код + контракт): мост `attach_flooding`/`queue_impact`/`make_breach`/`order_opening|pump|patch`/`flooding_report`, DTO `openings`/`pumps` в `FloodingSnapshot`, `FloodingNetwork::validate()`, консоль `scenes/damage_control.tscn` (основная сцена), граф `blueprints/barge_flooding.json`, приёмка `tests/acceptance_phase4.tscn` (scene-mode; запуск на машине >1 ГБ / CI), таймлайн защищён тестом ядра `phase4_dc_console_scenario_timeline`; ADR-0012; регрессии Фазы 2/003–008 защищены. **ПАКЕТ 001b — CI**: acceptance ×2 на ubuntu-latest (`.github/workflows/ci.yml` в корне git-репо, working-directory `repo/`). Доска пакетов — `tasks/BOARD.md`.
++**Фаза 0 закрыта**: Rust-ядро `shipyard-core` стоит (geometry / hydrostatics / structure / flooding / simulation / wave), **192 юнит-теста** зелёные, differential harness **83/83** сходится с аналитикой. **Фаза 2 закрыта** (`v0.2-phase2`, коммит `f06b649`): gdext-мост `shipyard-gdext` + проект `shipyard-godot`, приёмка PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, tick 7200, хеш `b17deaa8baf4ec81`, меш 264 вершины). **ПАКЕТ 002 — `WaveField` готов** (ядро): спектр PM/JONSWAP-lite → компоненты Герстнера, единый источник η для физики и шейдера, seed в реплее. **ПАКЕТ 003 — `ImpactField` готов** (ядро): энергия→радиус пробоя, детерминированный конус осколков, «время смерти» через очередь пробоев в `ShipWorld::tick_damage`; затопление топит судно (добавленный вес), лента попаданий в DTO; ADR-0007; регрессия хеша Фазы 2 защищена тестом. **ПАКЕТ 004 — связка балки с симуляцией, разлом, replay, «чёрный ящик» готов** (ядро): разлом при `σ > ultimate` → пробоина → затопление, replay покадрово, `BlackBox`; ADR-0008. **ПАКЕТ 005 — обломки (L1-динамика фрагментов) готов** (ядро): после разлома фрагменты живут как самостоятельные тела (своя плавучесть, затопление, осадка), сохранение массы/воды/импульса, replay через разлом; ADR-0009; контакты обломков (L2/Rapier) — v9. **ПАКЕТ 007 — приказы с задержкой готов** (ядро): `Order`/`queue_order`/`tick_orders`, двери/насосы исполняются через задержку (5/10 с), детерминизм и replay, события в «чёрном ящике»; ADR-0010. **ПАКЕТ 008 — пластырь готов** (ядро): `Order::PatchBreach`, `Opening.patch_factor`/`effective_area()`, приток × фактор (Торричелли), задержка 60 с, валидация kind/factor; ADR-0011. **ПАКЕТ 009 — Damage Control Console готов** (Фаза 4, код + контракт): мост `attach_flooding`/`queue_impact`/`make_breach`/`order_opening|pump|patch`/`flooding_report`, DTO `openings`/`pumps` в `FloodingSnapshot`, `FloodingNetwork::validate()`, консоль `scenes/damage_control.tscn` (основная сцена), граф `blueprints/barge_flooding.json`, приёмка `tests/acceptance_phase4.tscn` (scene-mode; запуск на машине >1 ГБ / CI), таймлайн защищён тестом ядра `phase4_dc_console_scenario_timeline`; ADR-0012; регрессии Фазы 2/003–008 защищены. **ПАКЕТ 010 — Фаза 5 в Godot готова** (код + контракт): мост `attach_structure`/`enable_breakup`/`structural_report`/`debris_report`/`debris_mesh`/`debris_transform`/`blackbox_report`/`causal_chain`/`gz_curve_report`/`replay_ticks|log|verify`, запись входов сессии (удары/тяга/приказы/груз/пробоина/море) и покадровые хеши, поправка свободных поверхностей в `hydro_report` (`gm_fluid_m`), панель прочности + окно «Почему это произошло?» с эпюрами M/V/GZ и рядами самописца, рендер обломков, демо разлома F10; приёмка `tests/acceptance_phase5.tscn` (×2 + diff, машина >1 ГБ / CI), сценарий защищён тестом ядра `phase5_breakup_scenario_simpson`; регрессии Фазы 2/003–009 защищены. **ПАКЕТ 001b — CI**: acceptance ×2 на ubuntu-latest (`.github/workflows/ci.yml` в корне git-репо, working-directory `repo/`). Доска пакетов — `tasks/BOARD.md`.
+ 
+ ## Структура репозитория
+ 
+@@ -56,7 +56,7 @@ shipyard-godot/               проект Godot 4 (геймплей, редак
+ # 0. Тулчейн (песочница сбрасывает /tmp — выполнять каждый раз после перезапуска)
+ bash tools/bootstrap_rust.sh && eval "$(bash tools/bootstrap_rust.sh --env)"
+ 
+-# 1. Тесты ядра (184 теста, ~1 с)
++# 1. Тесты ядра (192 теста, ~1 с)
+ cargo test -p shipyard-core                       # из shipyard-core/
+ cargo test -p shipyard-core --features parallel   # проверка детерминизма rayon
+ 
+diff --git a/repo/README.md b/repo/README.md
+index 301920c..2f4fde2 100644
+--- a/repo/README.md
++++ b/repo/README.md
+@@ -12,7 +12,7 @@
+ ## Статус
+ 
+ **Фаза 0 закрыта.** Движконезависимое ядро на Rust стоит и верифицировано:
+-184 юнит-теста, differential harness 83/83 против аналитических эталонов.
++192 юнит-теста, differential harness 83/83 против аналитических эталонов.
+ **Фаза 2 закрыта** (`v0.2-phase2`): gdext-мост в Godot 4 и серая баржа на воде, приёмка
+ PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, детерминированный хеш). **ПАКЕТ 002**:
+ волновое поле `WaveField` (спектр PM/JONSWAP-lite → Герстнер) — единый источник η для
+@@ -21,7 +21,7 @@ PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, детерминир
+ лента попаданий в HUD; ADR-0007, регрессия хеша Фазы 2 защищена тестом. **ПАКЕТ 004**: балка связана с шагом симуляции — разлом при `σ > ultimate` → пробоина →
+ затопление, replay покадрово и «чёрный ящик»; ADR-0008. **ПАКЕТ 005**: обломки — после разлома
+ фрагменты живут как самостоятельные тела (своя плавучесть, затопление, осадка), сохранение
+-массы/воды/импульса, replay через разлом; ADR-0009; контакты обломков (L2/Rapier) — v9. **ПАКЕТ 007**: приказы с задержкой — борьба за живучесть (двери/насосы исполняются через 5/10 с), детерминированы и воспроизводимы через replay; ADR-0010. **ПАКЕТ 008**: пластырь — заделка пробоин с задержкой ~60 с, приток снижается пропорционально фактору (Торричелли); ADR-0011. **ПАКЕТ 009**: Damage Control Console (Фаза 4) — мост получил API затопления/ударов/приказов (`attach_flooding`, `queue_impact`, `order_*`, `flooding_report`), в Godot появилась консоль борьбы за живучесть (отсеки/уровни/дебиты/прогноз, двери/насосы/пластыри/контрзатопление с задержками, журнал); DTO-контракт расширен openings/pumps, граф валидируется; ADR-0012; приёмка Фазы 4 — `tests/acceptance_phase4.tscn` (на машине >1 ГБ / CI). **ПАКЕТ 001b**:
++массы/воды/импульса, replay через разлом; ADR-0009; контакты обломков (L2/Rapier) — v9. **ПАКЕТ 007**: приказы с задержкой — борьба за живучесть (двери/насосы исполняются через 5/10 с), детерминированы и воспроизводимы через replay; ADR-0010. **ПАКЕТ 008**: пластырь — заделка пробоин с задержкой ~60 с, приток снижается пропорционально фактору (Торричелли); ADR-0011. **ПАКЕТ 009**: Damage Control Console (Фаза 4) — мост получил API затопления/ударов/приказов (`attach_flooding`, `queue_impact`, `order_*`, `flooding_report`), в Godot появилась консоль борьбы за живучесть (отсеки/уровни/дебиты/прогноз, двери/насосы/пластыри/контрзатопление с задержками, журнал); DTO-контракт расширен openings/pumps, граф валидируется; ADR-0012; приёмка Фазы 4 — `tests/acceptance_phase4.tscn` (на машине >1 ГБ / CI). **ПАКЕТ 010 — Фаза 5 в Godot готова** (код + контракт): мост `attach_structure`/`enable_breakup`/`structural_report`/`debris_report`/`debris_mesh`/`debris_transform`/`blackbox_report`/`causal_chain`/`gz_curve_report`/`replay_ticks|log|verify`, запись входов сессии (удары/тяга/приказы/груз/пробоина/море) и покадровые хеши, поправка свободных поверхностей в `hydro_report` (`gm_fluid_m`), панель прочности + окно «Почему это произошло?» с эпюрами M/V/GZ и рядами самописца, рендер обломков, демо разлома F10; приёмка `tests/acceptance_phase5.tscn` (×2 + diff, машина >1 ГБ / CI), сценарий защищён тестом ядра `phase5_breakup_scenario_simpson`; регрессии Фазы 2/003–009 защищены. **ПАКЕТ 001b**:
+ CI гоняет acceptance дважды и сверяет детерминизм.
+ Доска пакетов — `tasks/BOARD.md`. Сборка `.so` — на машине >1 ГБ RAM: `bash tools/build_gdext.sh`.
+ 
+@@ -55,7 +55,7 @@ bash tools/check.sh --quick                                                    #
+ bash tools/bootstrap_rust.sh && eval "$(bash tools/bootstrap_rust.sh --env)"
+ cd shipyard-core
+ 
+-cargo test -j1                                   # 184 теста
++cargo test -j1                                   # 192 теста
+ cargo run -j1 -p shipyard-harness                # таблица «численно vs эталон»
+ cargo run -j1 -p shipyard-cli -- barge           # гидростатика, GM, крен от груза, кривая GZ
+ cargo run -j1 -p shipyard-cli -- beam            # эпюры V/M, σ, hogging на волне
+diff --git a/repo/docs/physics_notes.md b/repo/docs/physics_notes.md
+index 44c85e3..79e1fb6 100644
+--- a/repo/docs/physics_notes.md
++++ b/repo/docs/physics_notes.md
+@@ -515,4 +515,32 @@ Q = Cd · (A · patch_factor) · √(2g·Δh)   ⇒   Q_patched / Q_open = facto
+ | пластырь: приток × фактор (Торричелли), задержка 60 с, полная заделка/снятие, валидация, идемпотентность, детерминизм, replay, DTO | `simulation/orders.rs`, `flooding/solver.rs` |
+ | валидация графа (индексы/размеры/фактор), DTO отверстий/насосов, таймлайн консоли (дверь 5 с / насос 10 с / клапан 90 с) | `flooding/mod.rs`, `export.rs`, `simulation/world.rs` |
+ | Герстнер: детерминизм seed, η-эталон до 1e-12, нормали, H_s=4√m0, hogging/sagging | `wave/mod.rs`, `wave/spectrum.rs`, `wave/tests.rs` |
++| мост Фазы 5: сценарий разлома на Simpson (слабая зона, 4 обломка, вода через срезы), DTO GZ/самописца/обломков, поправка свободных поверхностей в hydro_snapshot, replay всех входов моста | `simulation/world.rs`, `simulation/replay.rs`, `export.rs` |
+ | сводная таблица «численно vs эталон» (83 проверки) | `crates/shipyard-harness` |
++
++## 16. Мост Фазы 5: отчёты и replay (ПАКЕТ 010)
++
++Новой физики нет — только контракт и запись входов.
++
++- **Свободные поверхности в `hydro_report`**: мост передаёт в `export::hydro_snapshot`
++  сумму моментов свободных поверхностей графа `Σi` (м⁴) вместо 0. Поэтому
++  `gm_fluid_m = GM − Σi/V` и `free_surface_loss_gm_m = Σi/V` совпадают с консолью
++  (`flooding_report`). Сырой `gm_m` не меняется — регрессия Фазы 2 (GM 2.0) цела.
++- **Кривая GZ** (`gz_curve_report`): углы 0..max_deg (≤180°) с шагом ≥0.5°, дифферент 0,
++  текущая масса (включая сдвинутый груз). Значения — тот же `hydrostatics::gz`, что в
++  harness (wall-sided эталон). Углы без равновесия обрывают кривую; закат — первый
++  неположительный GZ после положительной области (по точкам, без интерполяции).
++- **Replay входов моста**: `ReplayInput` расширен `ShiftCargo`/`MakeBreach`/`Sea`/
++  `WaveSpectrum`/`ClearWaveField` — ровно те вызовы, которые меняют мир из Godot.
++  Тяга/руль записываются только при смене значений. Вход фиксируется на текущем тике K
++  и подаётся ДО шага K — та же семантика, что `replay::record`. Пересборка мира для
++  сверки идёт тем же конструктором (`build_world`): чертёж → равновесие (Simpson) →
++  игровое демпфирование → граф → балка → разлом. `attach_*` после начала симуляции
++  не воспроизводятся рецептом — сверка честно покажет расхождение.
++- **Чувствительность к правилу интегрирования**: момент от концевых точечных грузов на
++  Simpson меньше, чем на трапециях (вес концов h/3 против h/2). Сценарий разлома моста
++  использует груз 0.7·m на концах (max_u ≈ 1.84 > 1.6 = ultimate/yield); на трапециях разлом
++  происходил бы уже при 0.5·m. Это численное свойство квадратур, не физика.
++- **serde_json `float_roundtrip`**: побитовый round-trip f64 в JSON. Без него быстрый
++  парсер serde_json теряет 1 ulp на длинных десятичных — replay-лог и DTO-контракты
++  должны читаться байт-в-байт (проверено тестами round-trip).
+diff --git a/repo/docs/roadmap.md b/repo/docs/roadmap.md
+index 5c3b85d..de21d1b 100644
+--- a/repo/docs/roadmap.md
++++ b/repo/docs/roadmap.md
+@@ -14,8 +14,8 @@
+ | 2b. Волновое поле `WaveField` (ПАКЕТ 002) | ✅ ядро готово | спектр PM/JONSWAP-lite → компоненты Герстнера; η/нормали/орбитальные скорости/юниформы; единый источник для физики и шейдера; seed в реплее; CI acceptance ×2 (ПАКЕТ 001b) |
+ | 2c. Удар/пробой `ImpactField` (ПАКЕТ 003) | ✅ ядро готово | энергия→радиус пробоя, детерминированный конус осколков, «время смерти» (очередь пробоев в `ShipWorld::tick_damage`); затопление топит судно; лента попаданий в DTO; ADR-0007; harness 42/42, 133 теста; регрессия хеша Фазы 2 защищена |
+ | 3. Редактор v1 + панель жизнеспособности | ⬜ | |
+-| 4. Затопление в игре, пробоины, консоль | 🔨 ядро пробоя + приказы + пластырь готовы (ПАКЕТЫ 003, 007, 008) | граф + `ImpactField` + приказы с задержкой + пластырь готовы; нужна интеграция в Damage Control Console |
+-| 5. Балка, разлом, обломки, «чёрный ящик», replay | 🔨 ядро разлома/replay/«чёрного ящика»/обломков готово (ПАКЕТЫ 004–005) | балка связана с шагом, разлом при `σ > ultimate` → пробоина → затопление, replay покадрово, `BlackBox`; L1-динамика обломков: фрагменты — самостоятельные тела (своя плавучесть/затопление/осадка), сохранение массы/воды/импульса, replay через разлом; ADR-0008/0009; контакты обломков (L2/Rapier) — v9 |
++| 4. Затопление в игре, пробоины, консоль | ✅ код готов (ПАКЕТЫ 003, 007–009), приёмка на dev-машине/CI | Damage Control Console: отсеки/уровни/дебиты/прогноз, двери/насосы/пластыри/контрзатопление с задержками, журнал; поправка свободных поверхностей в `hydro_report` (ПАКЕТ 010); каскад через срыв переборки в игре — Фаза 6 |
++| 5. Балка, разлом, обломки, «чёрный ящик», replay | 🔨 ядро готово (ПАКЕТЫ 004–005), мост + UI готовы (ПАКЕТ 010), приёмка на dev-машине/CI | балка связана с шагом, разлом при `σ > ultimate` → пробоина → затопление, replay покадрово, `BlackBox`; L1-динамика обломков; в Godot: панель прочности, эпюры M/V/GZ, «Почему это произошло?», рендер обломков, replay-сверка сессии; ADR-0008/0009; контакты обломков (L2/Rapier) — v9 |
+ | 6. Вертикальный срез, полировка, демо | ⬜ | |
+ | v1.5 «Лайнер и ветер» | ⬜ | надстройки, парусность, крен на циркуляции, интерьеры-массы, звук, страховка |
+ | v2 | ⬜ | обледенение, навалочный груз, Ro-Ro, мелководье, волна-убийца, бассейны, отрыв надстройки, док/ремонт, контрфактический replay, шторм-челленджи, столкновения 4.11, слой причин 4.12, исторический harness 4.13, ИИ-трафик, FFT-океан |
+@@ -122,8 +122,9 @@ acceptance — сборка gdext, Godot 4.5 headless, `extension_list.cfg` + `-
+   `flooding_report()`; сцена `damage_control.tscn`, ADR-0012).
+ - ✅ Приказы с временем выполнения: дверь ~5 с, насос ~10 с, пластырь ~60 с,
+   контрзатопление ~90 с (клапан, ADR-0010) — ядро 007/008 + `order_*` моста.
+-- 🔨 Интеграция свободных поверхностей в GM в реальном времени: консоль показывает
+-  ΔGM отдельно (`free_surface_loss_gm_m`); поправка GM в `hydro_report` — осталось.
++- ✅ Интеграция свободных поверхностей в GM (ПАКЕТ 010): `hydro_report` передаёт
++  сумму моментов свободных поверхностей графа — `gm_fluid_m`/`free_surface_loss_gm_m`
++  в отчёте гидростатики совпадают с консолью; сырой `gm_m` не меняется (контракт Фазы 2).
+ - ⬜ Каскад через срыв переборки в игре (ядро готово; сценарий в Godot — Фаза 6).
+ 
+ Критерии: каскад через срыв переборки воспроизводится в игре так же, как в `cargo run -p shipyard-cli -- flood`;
+@@ -142,6 +143,29 @@ acceptance — сборка gdext, Godot 4.5 headless, `extension_list.cfg` + `-
+ Критерии: разлом происходит только там, где `σ > ultimate` (тест-сценарий с ослабленной zone);
+ replay двух прогонов даёт идентичные `state_hash` на каждом тике.
+ 
++### Код готов — ПАКЕТ 010 (мост + UI, приёмка на dev-машине/CI)
++
++- Мост `ShipSim`: `attach_structure(cargo_json)` (план точечных грузов `[{"x","force_n"}]`,
++  клон мира — ошибка не теряет состояние), `enable_breakup`, `has_structure`/`breakup_enabled`/
++  `is_broken`/`debris_count`, `structural_report` (эпюры `BeamSnapshot`), `debris_report`
++  (`DebrisDto[]`), `debris_mesh(i)`/`debris_transform(i)` (лофт под-корпуса + трансформ),
++  `blackbox_report`/`causal_chain`/`set_blackbox_stride`, `gz_curve_report(max_deg, step_deg)`.
++- Replay сессии: запись входов с момента `load_blueprint` (удары/тяга/приказы/сдвиг груза/
++  пробоина/море/спектр) + `state_hash` после каждого шага; `replay_verify()` пересобирает мир
++  из рецепта (чертёж/масса/граф/грузы/разлом) и покадрово сверяет хеши (`replay::replay`);
++  `replay_log()` — JSON `ReplayLog` для сохранения. `attach_*` — до начала симуляции.
++- Ядро (аддитивно, без новой физики): `ReplayInput::ShiftCargo|MakeBreach|Sea|WaveSpectrum|
++  ClearWaveField`; DTO `GzCurveDto`/`BlackBoxReportDto`, `export::debris_dtos`;
++  serde_json `float_roundtrip` (побитовый round-trip f64 — контракт replay-логов).
++- Godot: панель прочности (F7), окно «Почему это произошло?» (F8: цепочка причин + ряды
++  самописца), эпюры M/V/GZ (`scripts/plot.gd` — только рисование DTO), replay-сверка (F9),
++  демо разлома (F10: `barge_weak.json` + концевой груз 2×86.1 т → 4 обломка), рендер обломков.
++- Приёмка: `tests/acceptance_phase5.tscn` (часть A: разлом только в слабой зоне → обломки →
++  вода через срезы → самописец/эпюры/GZ; часть B: GM свободных поверхностей + replay 7800
++  тиков с 6 входами; негативные проверки; детерминизм ×2 + `tools/diff_acceptance.py`).
++  Сценарий A защищён тестом ядра `phase5_breakup_scenario_simpson` (Simpson, как в мосте:
++  концевой груз 0.7·m, max_u ≈ 1.84 > 1.6; на трапециях хватило бы 0.5·m).
++
+ ## Фаза 6: вертикальный срез
+ 
+ Одно судно, одно море, одна катастрофа: «проход на баре при волнении 5 баллов → слемминг →
+diff --git a/repo/shipyard-core/Cargo.toml b/repo/shipyard-core/Cargo.toml
+index 10f8484..6ba9185 100644
+--- a/repo/shipyard-core/Cargo.toml
++++ b/repo/shipyard-core/Cargo.toml
+@@ -21,7 +21,8 @@ authors = ["Shpangout Team"]
+ shipyard-core = { path = "crates/shipyard-core" }
+ nalgebra = { version = "0.35", features = ["serde-serialize"] }
+ serde = { version = "1", features = ["derive"] }
+-serde_json = "1"
++# float_roundtrip: побитовый round-trip f64 в JSON (контракт replay/DTO, ПАКЕТ 010).
++serde_json = { version = "1", features = ["float_roundtrip"] }
+ rayon = "1"
+ 
+ # Детерминизм важнее пиковой скорости: плавающая точка не переставляется агрессивно.
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/export.rs b/repo/shipyard-core/crates/shipyard-core/src/export.rs
+index c7a9045..9be8ff0 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/export.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/export.rs
+@@ -9,9 +9,10 @@
+ use crate::flooding::{FloodEventKind, FloodingNetwork};
+ use crate::geometry::Hull;
+ use crate::hydrostatics::{
+-    stability_warnings, FloatState, Hydrostatics, MassProperties, Warning, WarningLevel,
++    stability_warnings, FloatState, Hydrostatics, IntegrationRule, MassProperties, Warning,
++    WarningLevel,
+ };
+-use crate::simulation::ShipWorld;
++use crate::simulation::{BlackBox, BlackBoxEvent, BlackBoxFrame, ShipWorld};
+ use crate::structure::{AnalysisReport, SectionDamage};
+ use serde::{Deserialize, Serialize};
+ 
+@@ -92,6 +93,28 @@ pub struct BeamSnapshot {
+     pub explain: String,
+ }
+ 
++/// Кривая остойчивости GZ(θ) для графика «почему опрокинулось» (ПАКЕТ 010).
++/// Углы — градусы, плечи — метры; дифферент при расчёте нулевой (как в `gz_curve`).
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct GzCurveDto {
++    pub heel_deg: Vec<f64>,
++    pub gz_m: Vec<f64>,
++    pub max_gz_m: f64,
++    pub max_gz_angle_deg: f64,
++    /// Угол заката остойчивости (первый GZ ≤ 0 после положительной области), град.
++    /// `null` — в пределах диапазона кривая не зашла в минус.
++    pub vanishing_angle_deg: Option<f64>,
++}
++
++/// Отчёт «чёрного ящика» для панели «Почему это произошло?» (ПАКЕТ 010):
++/// кадры + лента событий + человекочитаемая цепочка причин одним JSON.
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++pub struct BlackBoxReportDto {
++    pub frames: Vec<BlackBoxFrame>,
++    pub events: Vec<BlackBoxEvent>,
++    pub causal_chain: String,
++}
++
+ /// Схема отсеков для Damage Control Console.
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+ pub struct FloodingSnapshot {
+@@ -322,6 +345,98 @@ pub fn beam_snapshot(report: &AnalysisReport) -> BeamSnapshot {
+     }
+ }
+ 
++/// Кривая GZ по углам (ПАКЕТ 010). Расчёт — `hydrostatics::gz` (тот же, что в
++/// harness); углы без равновесия обрывают кривую (дальше судно не плавает).
++/// Пустой список углов → пустая кривая, не паника.
++pub fn gz_curve_snapshot(
++    hull: &Hull,
++    mass: &MassProperties,
++    rho: f64,
++    angles_rad: &[f64],
++    rule: IntegrationRule,
++) -> GzCurveDto {
++    let mut heel_deg = Vec::new();
++    let mut gz_m = Vec::new();
++    for &a in angles_rad {
++        match crate::hydrostatics::gz(hull, mass, rho, a, 0.0, rule) {
++            Ok(g) => {
++                heel_deg.push(a.to_degrees());
++                gz_m.push(g);
++            }
++            Err(_) => break,
++        }
++    }
++    let mut max_gz_m = 0.0;
++    let mut max_gz_angle_deg = 0.0;
++    for (i, &g) in gz_m.iter().enumerate() {
++        if g > max_gz_m {
++            max_gz_m = g;
++            max_gz_angle_deg = heel_deg[i];
++        }
++    }
++    // Закат: первый неположительный GZ после того, как кривая была положительной.
++    let mut seen_positive = false;
++    let mut vanishing_angle_deg = None;
++    for (i, &g) in gz_m.iter().enumerate() {
++        if g > 0.0 {
++            seen_positive = true;
++        } else if seen_positive {
++            vanishing_angle_deg = Some(heel_deg[i]);
++            break;
++        }
++    }
++    GzCurveDto {
++        heel_deg,
++        gz_m,
++        max_gz_m,
++        max_gz_angle_deg,
++        vanishing_angle_deg,
++    }
++}
++
++/// Отчёт «чёрного ящика» одним JSON (ПАКЕТ 010).
++pub fn blackbox_report(bb: &BlackBox) -> BlackBoxReportDto {
++    BlackBoxReportDto {
++        frames: bb.frames.clone(),
++        events: bb.events.clone(),
++        causal_chain: bb.causal_chain(),
++    }
++}
++
++/// Обломки для рендера (ПАКЕТ 005/010): тот же DTO, что в `ship_state.debris`.
++pub fn debris_dtos(world: &ShipWorld) -> Vec<DebrisDto> {
++    world
++        .debris
++        .as_ref()
++        .map(|field| {
++            field
++                .fragments
++                .iter()
++                .enumerate()
++                .map(|(i, f)| {
++                    let q = f.body.orientation.into_inner();
++                    let (heel, trim) = f.attitude();
++                    let xs = f.hull.stations();
++                    DebrisDto {
++                        index: i,
++                        x_min_m: xs[0],
++                        x_max_m: xs[xs.len() - 1],
++                        mass_t: f.mass.mass / 1000.0,
++                        position: [f.body.position.x, f.body.position.y, f.body.position.z],
++                        quaternion_xyzw: [q.i, q.j, q.k, q.w],
++                        velocity: [f.body.velocity.x, f.body.velocity.y, f.body.velocity.z],
++                        heel_deg: heel.to_degrees(),
++                        trim_deg: trim.to_degrees(),
++                        draft_m: f.draft(),
++                        total_water_m3: f.flooding.as_ref().map(|n| n.total_water()).unwrap_or(0.0),
++                        hull_status: f.hull_status.as_str().to_string(),
++                    }
++                })
++                .collect()
++        })
++        .unwrap_or_default()
++}
++
+ /// `submerged_volume` — погружённый объём корпуса, м³ (нужен, чтобы перевести
+ /// сумму моментов свободных поверхностей в потерю GM).
+ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> FloodingSnapshot {
+@@ -495,40 +610,7 @@ pub fn ship_state(world: &ShipWorld) -> ShipStateDto {
+             .and_then(|s| s.last_report.as_ref())
+             .map(beam_snapshot),
+         breakup_segments: world.breakup_segments(),
+-        debris: world
+-            .debris
+-            .as_ref()
+-            .map(|field| {
+-                field
+-                    .fragments
+-                    .iter()
+-                    .enumerate()
+-                    .map(|(i, f)| {
+-                        let q = f.body.orientation.into_inner();
+-                        let (heel, trim) = f.attitude();
+-                        let xs = f.hull.stations();
+-                        DebrisDto {
+-                            index: i,
+-                            x_min_m: xs[0],
+-                            x_max_m: xs[xs.len() - 1],
+-                            mass_t: f.mass.mass / 1000.0,
+-                            position: [f.body.position.x, f.body.position.y, f.body.position.z],
+-                            quaternion_xyzw: [q.i, q.j, q.k, q.w],
+-                            velocity: [f.body.velocity.x, f.body.velocity.y, f.body.velocity.z],
+-                            heel_deg: heel.to_degrees(),
+-                            trim_deg: trim.to_degrees(),
+-                            draft_m: f.draft(),
+-                            total_water_m3: f
+-                                .flooding
+-                                .as_ref()
+-                                .map(|n| n.total_water())
+-                                .unwrap_or(0.0),
+-                            hull_status: f.hull_status.as_str().to_string(),
+-                        }
+-                    })
+-                    .collect()
+-            })
+-            .unwrap_or_default(),
++        debris: debris_dtos(world),
+         pending_orders: world.pending_orders.clone(),
+         order_log: world.order_log.clone(),
+     }
+@@ -709,6 +791,151 @@ mod tests {
+         assert_eq!(back.pumps, snap.pumps);
+     }
+ 
++    /// ПАКЕТ 010: поправка свободных поверхностей проходит в hydro_snapshot —
++    /// gm_fluid = gm − потеря, сырой gm_m не меняется (контракт HUD Фазы 2).
++    #[test]
++    fn hydro_snapshot_applies_free_surface_correction() {
++        let hull = Hull::barge("Баржа", 20.0, 6.0, 3.0, 11);
++        let mass = MassProperties::new(RHO_SEAWATER * 20.0 * 6.0 * 1.0, 1.5);
++        let st = solve_float(&hull, &mass, RHO_SEAWATER, IntegrationRule::Simpson).unwrap();
++        let fs_sum = 24.0; // м⁴, сумма моментов свободных поверхностей
++        let snap = hydro_snapshot(&hull, &mass, &st, fs_sum, RHO_SEAWATER);
++        let loss = crate::hydrostatics::free_surface_correction(fs_sum, st.hydro.volume);
++        assert!(loss > 0.0);
++        assert!((snap.gm_m - 2.0).abs() < 1e-6, "сырой GM не меняется");
++        assert!((snap.free_surface_loss_gm_m - loss).abs() < 1e-12);
++        assert!((snap.gm_fluid_m - (snap.gm_m - loss)).abs() < 1e-12);
++        // Без свободных поверхностей — как в Фазе 2.
++        let clean = hydro_snapshot(&hull, &mass, &st, 0.0, RHO_SEAWATER);
++        assert!((clean.gm_fluid_m - clean.gm_m).abs() < 1e-12);
++    }
++
++    /// ПАКЕТ 010: кривая GZ для графика совпадает с hydrostatics::gz покадрово,
++    /// максимум и закат находятся по точкам; JSON round-trip стабилен.
++    #[test]
++    fn gz_curve_snapshot_matches_core_gz() {
++        let hull = Hull::barge("Баржа", 20.0, 6.0, 3.0, 11);
++        let mass = MassProperties::new(RHO_SEAWATER * 20.0 * 6.0 * 1.0, 1.5);
++        let angles: Vec<f64> = (0..=12)
++            .map(|i| (i as f64) * 5.0_f64.to_radians())
++            .collect();
++        let dto = gz_curve_snapshot(
++            &hull,
++            &mass,
++            RHO_SEAWATER,
++            &angles,
++            IntegrationRule::Simpson,
++        );
++        assert_eq!(dto.heel_deg.len(), angles.len());
++        assert!(dto.gz_m[0].abs() < 1e-9, "GZ(0) = 0");
++        for (i, &a) in angles.iter().enumerate() {
++            let g = crate::hydrostatics::gz(
++                &hull,
++                &mass,
++                RHO_SEAWATER,
++                a,
++                0.0,
++                IntegrationRule::Simpson,
++            )
++            .unwrap();
++            assert!((dto.gz_m[i] - g).abs() < 1e-12);
++            assert!((dto.heel_deg[i] - a.to_degrees()).abs() < 1e-12);
++        }
++        // Наклон в начале ≈ GM: GZ ≈ GM·sinθ при малых θ.
++        let g5 = dto.gz_m[1];
++        assert!((g5 / 5.0_f64.to_radians().sin() - 2.0).abs() < 0.05);
++        assert!(dto.max_gz_m > 0.0);
++        let i_max = dto
++            .gz_m
++            .iter()
++            .enumerate()
++            .max_by(|a, b| a.1.total_cmp(b.1))
++            .unwrap()
++            .0;
++        assert!((dto.max_gz_angle_deg - dto.heel_deg[i_max]).abs() < 1e-12);
++        let json = to_json(&dto);
++        assert!(json.contains("heel_deg") && json.contains("vanishing_angle_deg"));
++        let back: GzCurveDto = serde_json::from_str(&json).unwrap();
++        assert_eq!(back, dto);
++        // Пустой диапазон — пустая кривая, не паника.
++        let empty = gz_curve_snapshot(&hull, &mass, RHO_SEAWATER, &[], IntegrationRule::Simpson);
++        assert!(empty.heel_deg.is_empty() && empty.vanishing_angle_deg.is_none());
++    }
++
++    /// ПАКЕТ 010: отчёт «чёрного ящика» несёт кадры, события и цепочку причин.
++    #[test]
++    fn blackbox_report_dto_round_trip() {
++        use crate::flooding::{Compartment, FloodingNetwork, ImpactMaterials};
++        let hull = Hull::barge("Баржа", 20.0, 6.0, 3.0, 11);
++        let mass = MassProperties::new(RHO_SEAWATER * 20.0 * 6.0 * 1.0, 1.5);
++        let w = ShipWorld::at_equilibrium(
++            hull,
++            mass,
++            RHO_SEAWATER,
++            1.0 / 120.0,
++            IntegrationRule::Simpson,
++        )
++        .unwrap();
++        let mut net = FloodingNetwork::new(1.0);
++        net.add_compartment(Compartment::new("Трюм", 20.0, 6.0, 0.0, 3.0).at_x(-10.0));
++        let mut w = w.with_flooding(net, ImpactMaterials::default());
++        w.flooding.as_mut().unwrap().breach(0, 0.06, 0.0);
++        let mut bb = BlackBox::new();
++        for _ in 0..120 {
++            w.step();
++            bb.record(&w);
++        }
++        let rep = blackbox_report(&bb);
++        assert_eq!(rep.frames.len(), 120);
++        assert!(rep.causal_chain.contains("Цепочка причин"));
++        let json = to_json(&rep);
++        assert!(
++            json.contains("frames") && json.contains("events") && json.contains("causal_chain")
++        );
++        let back: BlackBoxReportDto = serde_json::from_str(&json).unwrap();
++        assert_eq!(back, rep);
++    }
++
++    /// ПАКЕТ 010: DTO обломков совпадает с полем debris в ship_state;
++    /// целый корпус → пустой список. Разлом — ослабленная зона + концевой груз.
++    #[test]
++    fn debris_dtos_match_ship_state() {
++        let mut hull = Hull::barge("Слабая баржа", 20.0, 6.0, 3.0, 21);
++        for f in &mut hull.frames[9..=11] {
++            f.plate_thickness = 0.001;
++            f.weld_quality = 0.3;
++        }
++        let mass = MassProperties::new(RHO_SEAWATER * 20.0 * 6.0 * 1.0, 1.5);
++        let w = ShipWorld::at_equilibrium(
++            hull,
++            mass,
++            RHO_SEAWATER,
++            1.0 / 120.0,
++            IntegrationRule::Trapezoid,
++        )
++        .unwrap();
++        assert!(debris_dtos(&w).is_empty());
++        let m = w.mass.mass;
++        let cargo = vec![
++            crate::structure::PointLoad::from_mass(-10.0, m * 0.5),
++            crate::structure::PointLoad::from_mass(10.0, m * 0.5),
++        ];
++        let mut w = w.with_structure(cargo).unwrap().with_breakup();
++        w.step();
++        let dtos = debris_dtos(&w);
++        assert!(dtos.len() >= 2, "разлом делит корпус");
++        assert_eq!(dtos, crate::export::ship_state(&w).debris);
++        // Границы фрагментов покрывают исходный корпус без дыр.
++        assert!((dtos[0].x_min_m + 10.0).abs() < 1e-9);
++        assert!((dtos[dtos.len() - 1].x_max_m - 10.0).abs() < 1e-9);
++        for win in dtos.windows(2) {
++            assert!((win[0].x_max_m - win[1].x_min_m).abs() < 1e-9);
++        }
++        let json = to_json(&dtos);
++        let back: Vec<DebrisDto> = serde_json::from_str(&json).unwrap();
++        assert_eq!(back, dtos);
++    }
++
+     /// ПАКЕТ 009: старый JSON снимка (до пакета 009, без openings/pumps)
+     /// по-прежнему десериализуется — поля получают пустые значения по умолчанию.
+     #[test]
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/simulation/replay.rs b/repo/shipyard-core/crates/shipyard-core/src/simulation/replay.rs
+index 3b5e433..dc71803 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/simulation/replay.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/simulation/replay.rs
+@@ -8,6 +8,8 @@
+ 
+ use super::{Controls, Order, ShipWorld};
+ use crate::flooding::ImpactEvent;
++use crate::hydrostatics::SeaSurface;
++use crate::wave::Spectrum;
+ use serde::{Deserialize, Serialize};
+ 
+ /// Вход симуляции, подаваемый в конкретный тик.
+@@ -19,6 +21,20 @@ pub enum ReplayInput {
+     Controls(Controls),
+     /// Поставить приказ damage-control (`ShipWorld::queue_order`, ПАКЕТ 007).
+     Order { order: Order, delay_s: f64 },
++    /// Сдвинуть груз (`MassProperties::shift_cargo_transverse`, ПАКЕТ 010).
++    ShiftCargo { weight_kg: f64, dy_m: f64 },
++    /// Пробоина напрямую (`FloodingNetwork::breach`, сценарии/отладка, ПАКЕТ 010).
++    MakeBreach {
++        compartment: usize,
++        area_m2: f64,
++        z_m: f64,
++    },
++    /// Задать упрощённую поверхность моря (`world.sea`, ПАКЕТ 010).
++    Sea(SeaSurface),
++    /// Задать волновое поле из спектра (`world.set_wave_field`, ПАКЕТ 010).
++    WaveSpectrum(Spectrum),
++    /// Отключить волновое поле (`world.clear_wave_field`, ПАКЕТ 010).
++    ClearWaveField,
+ }
+ 
+ /// Вход, привязанный к тику (подаётся ДО шага с этим номером, 0-based).
+@@ -57,6 +73,24 @@ impl ReplayInput {
+                 // а расхождение поймала бы покадровая хеш-сверка.
+                 let _ = world.queue_order(*order, *delay_s);
+             }
++            ReplayInput::ShiftCargo { weight_kg, dy_m } => {
++                world.mass = world.mass.shift_cargo_transverse(*weight_kg, *dy_m);
++            }
++            ReplayInput::MakeBreach {
++                compartment,
++                area_m2,
++                z_m,
++            } => {
++                // Индекс проверяется как в мосте: битый вход не должен паниковать.
++                if let Some(net) = world.flooding.as_mut() {
++                    if *compartment < net.compartments.len() {
++                        net.breach(*compartment, *area_m2, *z_m);
++                    }
++                }
++            }
++            ReplayInput::Sea(s) => world.sea = *s,
++            ReplayInput::WaveSpectrum(spec) => world.set_wave_field(spec.generate()),
++            ReplayInput::ClearWaveField => world.clear_wave_field(),
+         }
+     }
+ }
+@@ -193,4 +227,108 @@ mod tests {
+         assert!(v.ok);
+         assert_eq!(v.ticks_compared, 120);
+     }
++
++    /// ПАКЕТ 010: replay покрывает все входы моста — груз, пробоину, море/спектр,
++    /// приказы и тягу. Одинаковые входы → идентичный хеш на каждом тике.
++    #[test]
++    fn replay_covers_bridge_inputs() {
++        use crate::wave::SpectrumModel;
++        let inputs = vec![
++            ScheduledInput {
++                tick: 0,
++                input: ReplayInput::MakeBreach {
++                    compartment: 1,
++                    area_m2: 0.06,
++                    z_m: 0.0,
++                },
++            },
++            ScheduledInput {
++                tick: 60,
++                input: ReplayInput::ShiftCargo {
++                    weight_kg: 5_000.0,
++                    dy_m: 1.0,
++                },
++            },
++            ScheduledInput {
++                tick: 120,
++                input: ReplayInput::Sea(SeaSurface::Sine {
++                    amplitude: 0.2,
++                    length: 20.0,
++                    phase: 0.0,
++                }),
++            },
++            ScheduledInput {
++                tick: 180,
++                input: ReplayInput::Order {
++                    order: Order::SetPump { index: 0, on: true },
++                    delay_s: 10.0,
++                },
++            },
++            ScheduledInput {
++                tick: 240,
++                input: ReplayInput::WaveSpectrum(Spectrum::new(
++                    SpectrumModel::PiersonMoskowitz,
++                    8.0,
++                    100_000.0,
++                    42,
++                )),
++            },
++            ScheduledInput {
++                tick: 360,
++                input: ReplayInput::ClearWaveField,
++            },
++            ScheduledInput {
++                tick: 420,
++                input: ReplayInput::Controls(Controls {
++                    thrust_n: 5_000.0,
++                    rudder_rad: -0.2,
++                }),
++            },
++        ];
++        let mut w = build();
++        let log = record(&mut w, 480, &inputs);
++        let v = replay(build, &log);
++        assert!(v.ok, "расхождение на тике {:?}", v.first_mismatch);
++        assert_eq!(v.ticks_compared, 480);
++    }
++
++    /// ПАКЕТ 010: изменённый сдвугруза ловится покадровой хеш-сверкой.
++    #[test]
++    fn replay_detects_changed_cargo_shift() {
++        let inputs = vec![ScheduledInput {
++            tick: 30,
++            input: ReplayInput::ShiftCargo {
++                weight_kg: 5_000.0,
++                dy_m: 1.0,
++            },
++        }];
++        let mut w = build();
++        let mut log = record(&mut w, 120, &inputs);
++        log.inputs[0].input = ReplayInput::ShiftCargo {
++            weight_kg: 5_000.0,
++            dy_m: 2.0,
++        };
++        let v = replay(build, &log);
++        assert!(!v.ok);
++        assert_eq!(v.first_mismatch, Some(30));
++    }
++
++    /// ПАКЕТ 010: старые записи replay (до новых вариантов) читаются как прежде.
++    #[test]
++    fn replay_log_backward_compatible() {
++        let mut w = build();
++        let log = record(
++            &mut w,
++            60,
++            &[ScheduledInput {
++                tick: 0,
++                input: ReplayInput::Impact(hit(0.0)),
++            }],
++        );
++        let json = crate::export::to_json(&log);
++        let back: ReplayLog = serde_json::from_str(&json).unwrap();
++        assert_eq!(back, log);
++        let v = replay(build, &back);
++        assert!(v.ok);
++    }
+ }
+diff --git a/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs b/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs
+index e0d23b6..29fee42 100644
+--- a/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs
++++ b/repo/shipyard-core/crates/shipyard-core/src/simulation/world.rs
+@@ -1470,6 +1470,83 @@ mod tests {
+         assert!(!j2.contains("structural") && !j2.contains("breakup_segments"));
+     }
+ 
++    /// ПАКЕТ 010: сценарий приёмки Фазы 5 в конвенциях моста (Simpson, граф как
++    /// blueprints/barge_flooding.json): ослабленная баржа 21 станция + концевой
++    /// груз → разлом только в слабой зоне на первом шаге → обломки принимают
++    /// воду через срезы; детерминизм хеша. Защищает числа GDScript-приёмки
++    /// `tests/acceptance_phase5_scene.gd` (часть A) на уровне ядра.
++    #[test]
++    fn phase5_breakup_scenario_simpson() {
++        use crate::flooding::{Compartment, FloodingNetwork, ImpactMaterials};
++        let build = || {
++            let mut hull = Hull::barge("Слабая баржа", L, B, D, 21);
++            for f in &mut hull.frames[9..=11] {
++                f.plate_thickness = 0.001;
++                f.weld_quality = 0.3;
++            }
++            let mp = MassProperties::new(RHO_SEAWATER * L * B * T, 1.5);
++            let w = ShipWorld::at_equilibrium(
++                hull,
++                mp,
++                RHO_SEAWATER,
++                1.0 / 120.0,
++                IntegrationRule::Simpson,
++            )
++            .unwrap();
++            let mut net = FloodingNetwork::new(T);
++            let l = L / 3.0;
++            net.add_compartment(Compartment::new("Корма", l, B, 0.0, D).at_x(-L / 2.0));
++            net.add_compartment(Compartment::new("Средний", l, B, 0.0, D).at_x(-L / 2.0 + l));
++            net.add_compartment(Compartment::new("Нос", l, B, 0.0, D).at_x(-L / 2.0 + 2.0 * l));
++            let m = w.mass.mass;
++            // Концевой груз 2×0.7·m (86.1 т): на Simpson момент меньше, чем на
++            // трапециях (вес концов h/3 против h/2) — 0.5 даёт лишь трещины.
++            // 0.7 → max_u ≈ 1.84 > 1.6 (ultimate/yield) с запасом.
++            let cargo = vec![
++                PointLoad::from_mass(-L / 2.0, m * 0.7),
++                PointLoad::from_mass(L / 2.0, m * 0.7),
++            ];
++            w.with_flooding(net, ImpactMaterials::default())
++                .with_structure(cargo)
++                .unwrap()
++                .with_breakup()
++        };
++        let mut w = build();
++        w.step();
++        assert!(
++            w.debris.is_some(),
++            "разлом должен произойти на первом шаге (Simpson)"
++        );
++        let st = w.structure.as_ref().unwrap();
++        assert!(st.log.iter().any(|e| e.kind == DamageKind::Rupture));
++        for e in &st.log {
++            assert!(
++                (9..=11).contains(&e.station_index),
++                "событие вне слабой зоны: {e:?}"
++            );
++        }
++        let n_frag = w.debris.as_ref().unwrap().fragments.len();
++        assert!(
++            (2..=4).contains(&n_frag),
++            "фрагментов 2..4, получено {n_frag}"
++        );
++        w.run(5.0);
++        let field = w.debris.as_ref().unwrap();
++        assert!(
++            field.total_water() > 0.0,
++            "срезы открыты морю — обломки принимают воду"
++        );
++        assert_eq!(w.clock.tick, 601);
++        let mut b = build();
++        b.step();
++        b.run(5.0);
++        assert_eq!(
++            w.state_hash(),
++            b.state_hash(),
++            "детерминизм сценария Фазы 5"
++        );
++    }
++
+     /// ПАКЕТ 009: таймлайн приёмочного сценария Damage Control Console.
+     /// GDScript-приёмка `tests/acceptance_phase4_scene.gd` (часть B) повторяет
+     /// этот сценарий через мост; здесь защищены сами числа сценария:
+diff --git a/repo/shipyard-core/crates/shipyard-gdext/src/ship_body.rs b/repo/shipyard-core/crates/shipyard-gdext/src/ship_body.rs
+index 8ffba05..3de35da 100644
+--- a/repo/shipyard-core/crates/shipyard-gdext/src/ship_body.rs
++++ b/repo/shipyard-core/crates/shipyard-gdext/src/ship_body.rs
+@@ -14,7 +14,7 @@ use godot::prelude::*;
+ use shipyard_core::export;
+ use shipyard_core::hydrostatics::{FloatState, SeaSurface};
+ use shipyard_core::prelude::*;
+-use shipyard_core::simulation::Damping;
++use shipyard_core::simulation::{Controls, Damping};
+ // Spectrum/SpectrumModel/WaveField приходят из shipyard_core::prelude::*.
+ 
+ // Индексы массивов Mesh (стабильные константы Godot; ArrayType в gdext — newtype
+@@ -37,6 +37,31 @@ pub struct ShipSim {
+     last_error: String,
+     /// JSON последнего `ImpactOutcome` (ПАКЕТ 009): лента пробоев/«время смерти».
+     last_impact: Option<String>,
++    /// Бортовой самописец (ПАКЕТ 010): кадры + события каждого шага.
++    blackbox: BlackBox,
++    /// Шаг записи самописца в тиках (1 — каждый тик; 12 — 10 Гц для длинных сессий).
++    blackbox_stride: u64,
++    /// Рецепт мира для replay (ПАКЕТ 010): чертёж/масса/граф/груз/разлом.
++    recipe: Option<WorldRecipe>,
++    /// Входы сессии по тикам (удары/тяга/приказы/груз/море) — запись replay.
++    replay_inputs: Vec<ScheduledInput>,
++    /// `state_hash` после каждого шага сессии — покадровая сверка replay.
++    replay_hashes: Vec<u64>,
++    /// Последние записанные тяга/руль: greybox шлёт их каждый тик, пишем только смену.
++    last_controls: Option<Controls>,
++}
++
++/// Рецепт пересборки мира для replay (ПАКЕТ 010): всё, что нужно, чтобы
++/// воспроизвести сессию с нуля тем же конструктором. Волна/море — не часть
++/// рецепта: их изменения записываются как входы (`ReplayInput::Sea`/`WaveSpectrum`).
++#[derive(Clone)]
++struct WorldRecipe {
++    blueprint_json: String,
++    mass_kg: f64,
++    kg: f64,
++    flooding_json: Option<String>,
++    cargo_json: Option<String>,
++    breakup: bool,
+ }
+ 
+ #[godot_api]
+@@ -48,22 +73,27 @@ impl INode3D for ShipSim {
+             frame_clock: FixedClock::new(1.0 / 120.0),
+             last_error: String::new(),
+             last_impact: None,
++            blackbox: BlackBox::new(),
++            blackbox_stride: 1,
++            recipe: None,
++            replay_inputs: Vec::new(),
++            replay_hashes: Vec::new(),
++            last_controls: None,
+         }
+     }
+ 
+     fn physics_process(&mut self, delta: f64) {
+         let n = self.frame_clock.advance(delta);
+-        if n == 0 {
++        if n == 0 || self.world.is_none() {
+             return;
+         }
+-        let Some(w) = self.world.as_mut() else {
+-            return;
+-        };
+         for _ in 0..n {
+-            w.step();
++            self.step_recorded();
++        }
++        if let Some(w) = self.world.as_ref() {
++            let tr = Self::world_transform(w);
++            self.base_mut().set_transform(tr);
+         }
+-        let tr = Self::world_transform(w);
+-        self.base_mut().set_transform(tr);
+     }
+ }
+ 
+@@ -71,107 +101,65 @@ impl INode3D for ShipSim {
+ impl ShipSim {
+     /// Загрузка чертежа (JSON-строка) и постановка в равновесие.
+     /// Возвращает false при ошибке; текст ошибки — в `last_error()`.
++    /// Новая сессия: самописец и запись replay начинаются с нуля (ПАКЕТ 010).
+     #[func]
+     fn load_blueprint(&mut self, json: GString, mass_kg: f64, kg: f64) -> bool {
+         self.last_error.clear();
+-        let hull = match Hull::from_json(&json.to_string()) {
+-            Ok(h) => h,
+-            Err(e) => {
+-                self.last_error = format!("JSON чертежа: {e}");
+-                return false;
+-            }
++        let recipe = WorldRecipe {
++            blueprint_json: json.to_string(),
++            mass_kg,
++            kg,
++            flooding_json: None,
++            cargo_json: None,
++            breakup: false,
+         };
+-        if let Err(e) = hull.validate() {
+-            self.last_error = format!("Чертёж: {e}");
+-            return false;
+-        }
+-        let mp = MassProperties::new(mass_kg, kg);
+-        let mut world = match ShipWorld::at_equilibrium(
+-            hull,
+-            mp,
+-            RHO_SEAWATER,
+-            1.0 / 120.0,
+-            IntegrationRule::Simpson,
+-        ) {
+-            Ok(w) => w,
++        match Self::build_world(&recipe) {
++            Ok(world) => {
++                self.frame_clock = FixedClock::new(world.clock.dt);
++                let tr = Self::world_transform(&world);
++                self.world = Some(world);
++                self.recipe = Some(recipe);
++                self.blackbox = BlackBox::new();
++                self.replay_inputs.clear();
++                self.replay_hashes.clear();
++                self.last_controls = None;
++                self.base_mut().set_transform(tr);
++                true
++            }
+             Err(e) => {
+-                self.last_error = format!("Равновесие: {e}");
+-                return false;
++                self.last_error = e;
++                false
+             }
+-        };
+-        // Демпфирование greybox-сцены (игровая настройка, не физика ядра):
+-        // качка не должна колебаться вечно после возмущения.
+-        let mass = world.mass.mass;
+-        let awp = world.hull.length() * world.hull.breadth();
+-        world.damping.linear.z = Damping::heave_fraction(mass, RHO_SEAWATER, awp, 0.25);
+-        world.damping.linear.x = mass * 0.15;
+-        world.damping.linear.y = mass * 0.5;
+-        world.damping.angular = shipyard_core::hydrostatics::Vec3::new(
+-            mass * 25.0,
+-            mass * 25.0,
+-            mass * 10.0,
+-        );
+-        self.frame_clock = FixedClock::new(world.clock.dt);
+-        let tr = Self::world_transform(&world);
+-        self.world = Some(world);
+-        self.base_mut().set_transform(tr);
+-        true
++        }
+     }
+ 
+     /// Серый меш корпуса из лофта ядра. Конверсия осей + наружные нормали.
+-    // MSRV 1.75: `slice::as_chunks` стабилен только с 1.88 — оставляем chunks_exact
+-    // (документированный allow, как neg_cmp в ПАКЕТЕ 006).
+-    #[allow(clippy::chunks_exact_to_as_chunks)]
+     #[func]
+     fn build_mesh(&self, samples: i64) -> Option<Gd<ArrayMesh>> {
+         let w = self.world.as_ref()?;
+-        let m = loft(&w.hull, samples.max(3) as usize).ok()?;
+-
+-        // Вершины в Godot-осях: (X, Z, −Y).
+-        let verts: Vec<Vector3> = m
+-            .vertices
+-            .iter()
+-            .map(|v| Vector3::new(v[0] as f32, v[2] as f32, -v[1] as f32))
+-            .collect();
++        Self::mesh_from_hull(&w.hull, samples)
++    }
+ 
+-        // Наружные нормали: лофт даёт CCW-обход при взгляде снаружи (правая СК),
+-        // нормаль (b−a)×(c−a) смотрит наружу. Копим площадно-взвешенные нормали.
+-        let mut norms = vec![Vector3::ZERO; verts.len()];
+-        for t in m.indices.chunks_exact(3) {
+-            let (ia, ib, ic) = (t[0] as usize, t[1] as usize, t[2] as usize);
+-            let n = (verts[ib] - verts[ia]).cross(verts[ic] - verts[ia]);
+-            norms[ia] += n;
+-            norms[ib] += n;
+-            norms[ic] += n;
+-        }
++    /// Меш обломка (ПАКЕТ 005/010): лофт под-корпуса фрагмента в его локальных
++    /// корабельных осях. Ставится узлом с трансформом `debris_transform(index)`.
++    /// Неверный индекс / корпус цел → null.
++    #[func]
++    fn debris_mesh(&self, index: i64, samples: i64) -> Option<Gd<ArrayMesh>> {
++        let w = self.world.as_ref()?;
++        let f = w.debris.as_ref()?.fragments.get(index as usize)?;
++        Self::mesh_from_hull(&f.hull, samples)
++    }
+ 
+-        let mut vertices = PackedVector3Array::new();
+-        let mut normals = PackedVector3Array::new();
+-        let mut indices = PackedInt32Array::new();
+-        for (i, v) in verts.iter().enumerate() {
+-            vertices.push(*v);
+-            let n = norms[i];
+-            normals.push(if n.length_squared() > 1e-20 { n.normalized() } else { Vector3::UP });
+-        }
+-        // Godot: передняя грань — clockwise. Лофт CCW → меняем порядок (a, c, b).
+-        for t in m.indices.chunks_exact(3) {
+-            indices.push(t[0] as i32);
+-            indices.push(t[2] as i32);
+-            indices.push(t[1] as i32);
++    /// Трансформ узла обломка в осях Godot (ПАКЕТ 010). Неверный индекс → identity.
++    #[func]
++    fn debris_transform(&self, index: i64) -> Transform3D {
++        let Some(w) = self.world.as_ref() else {
++            return Transform3D::IDENTITY;
++        };
++        match w.debris.as_ref().and_then(|f| f.fragments.get(index as usize)) {
++            Some(f) => Self::world_transform(f),
++            None => Transform3D::IDENTITY,
+         }
+-
+-        let mut arrays: Array<Variant> = Array::new();
+-        arrays.resize_default(ARRAY_MAX);
+-        let v_verts = vertices.to_variant();
+-        let v_norms = normals.to_variant();
+-        let v_idx = indices.to_variant();
+-        arrays.set(ARRAY_VERTEX, &v_verts);
+-        arrays.set(ARRAY_NORMAL, &v_norms);
+-        arrays.set(ARRAY_INDEX, &v_idx);
+-
+-        let mut mesh = ArrayMesh::new_gd();
+-        mesh.add_surface_from_arrays(godot::classes::mesh::PrimitiveType::TRIANGLES, &arrays);
+-        Some(mesh)
+     }
+ 
+     /// JSON-снимок гидростатики для HUD (динамическое состояние, не равновесие).
+@@ -189,7 +177,14 @@ impl ShipSim {
+             hydro,
+             gm: hydro.gm(w.mass.kg),
+         };
+-        let snap = export::hydro_snapshot(&w.hull, &w.mass, &st, 0.0, w.rho);
++        // ПАКЕТ 010: свободные поверхности затопления входят в gm_fluid_m /
++        // free_surface_loss_gm_m отчёта (сырой gm_m не меняется — контракт Фазы 2).
++        let fs_sum = w
++            .flooding
++            .as_ref()
++            .map(|n| n.free_surface_moment_sum())
++            .unwrap_or(0.0);
++        let snap = export::hydro_snapshot(&w.hull, &w.mass, &st, fs_sum, w.rho);
+         GString::from(export::to_json(&snap).as_str())
+     }
+ 
+@@ -203,27 +198,42 @@ impl ShipSim {
+     }
+ 
+     /// Тяга (Н, вдоль ДП в нос) и руль (рад, + вправо).
++    /// В replay записывается только смена значений (greybox шлёт их каждый тик).
+     #[func]
+     fn set_controls(&mut self, thrust_n: f64, rudder_rad: f64) {
+-        if let Some(w) = self.world.as_mut() {
+-            w.controls.thrust_n = thrust_n;
+-            w.controls.rudder_rad = rudder_rad;
++        let Some(w) = self.world.as_mut() else {
++            return;
++        };
++        let c = Controls { thrust_n, rudder_rad };
++        if self.last_controls != Some(c) {
++            self.last_controls = Some(c);
++            let tick = w.clock.tick;
++            self.replay_inputs.push(ScheduledInput {
++                tick,
++                input: ReplayInput::Controls(c),
++            });
+         }
++        w.controls = c;
+     }
+ 
+     /// Простая волна MVP: η(x) = a·cos(2πx/λ + phase) — тот же источник, что физика.
+     #[func]
+     fn set_wave(&mut self, amplitude: f64, length: f64, phase: f64) {
+-        if let Some(w) = self.world.as_mut() {
+-            w.sea = SeaSurface::Sine { amplitude, length, phase };
+-        }
++        let sea = SeaSurface::Sine { amplitude, length, phase };
++        let Some(w) = self.world.as_mut() else {
++            return;
++        };
++        w.sea = sea;
++        self.record_input(ReplayInput::Sea(sea));
+     }
+ 
+     #[func]
+     fn set_calm(&mut self) {
+-        if let Some(w) = self.world.as_mut() {
+-            w.sea = SeaSurface::Calm;
+-        }
++        let Some(w) = self.world.as_mut() else {
++            return;
++        };
++        w.sea = SeaSurface::Calm;
++        self.record_input(ReplayInput::Sea(SeaSurface::Calm));
+     }
+ 
+     /// Параметры волны для шейдера: [amplitude, length, phase]. Единый источник — SeaSurface.
+@@ -254,15 +264,18 @@ impl ShipSim {
+         };
+         let spec = Spectrum::new(m, wind_speed, fetch, seed as u64);
+         w.set_wave_field(spec.generate());
++        self.record_input(ReplayInput::WaveSpectrum(spec));
+         true
+     }
+ 
+     /// Вернуться к упрощённой поверхности sea (Calm/Sine), отключив волновое поле.
+     #[func]
+     fn clear_wave_field(&mut self) {
+-        if let Some(w) = self.world.as_mut() {
+-            w.clear_wave_field();
+-        }
++        let Some(w) = self.world.as_mut() else {
++            return;
++        };
++        w.clear_wave_field();
++        self.record_input(ReplayInput::ClearWaveField);
+     }
+ 
+     /// Число компонент Герстнера в активном волновом поле (0 — поле не задано).
+@@ -311,20 +324,22 @@ impl ShipSim {
+     /// Сдвинуть груз (кг) на dy (м, + правый борт) — демо крена. Физика крена — в ядре.
+     #[func]
+     fn shift_cargo(&mut self, weight_kg: f64, dy_m: f64) {
+-        if let Some(w) = self.world.as_mut() {
+-            w.mass = w.mass.shift_cargo_transverse(weight_kg, dy_m);
+-        }
++        let Some(w) = self.world.as_mut() else {
++            return;
++        };
++        w.mass = w.mass.shift_cargo_transverse(weight_kg, dy_m);
++        self.record_input(ReplayInput::ShiftCargo { weight_kg, dy_m });
+     }
+ 
+     /// Прогнать ровно N тиков (детерминированно, для headless-приёмки).
+     #[func]
+     fn advance_ticks(&mut self, ticks: i64) -> i64 {
+-        let Some(w) = self.world.as_mut() else {
++        if self.world.is_none() {
+             return 0;
+-        };
++        }
+         let n = ticks.max(0);
+         for _ in 0..n {
+-            w.step();
++            self.step_recorded();
+         }
+         n
+     }
+@@ -388,6 +403,9 @@ impl ShipSim {
+             return false;
+         }
+         self.world = Some(w.with_flooding(net, ImpactMaterials::default()));
++        if let Some(r) = self.recipe.as_mut() {
++            r.flooding_json = Some(net_json.to_string());
++        }
+         true
+     }
+ 
+@@ -487,9 +505,11 @@ impl ShipSim {
+             shape: sh,
+             timestamp_s: w.clock.time(),
+         };
+-        match w.queue_impact(ev) {
++        let outcome = w.queue_impact(ev);
++        match outcome {
+             Some(outcome) => {
+                 self.last_impact = Some(export::to_json(&outcome));
++                self.record_input(ReplayInput::Impact(ev));
+                 true
+             }
+             None => {
+@@ -528,7 +548,13 @@ impl ShipSim {
+             self.last_error = "площадь пробоины должна быть конечна и > 0".to_string();
+             return -1;
+         }
+-        net.breach(compartment as usize, area_m2, z_m) as i64
++        let idx = net.breach(compartment as usize, area_m2, z_m) as i64;
++        self.record_input(ReplayInput::MakeBreach {
++            compartment: compartment as usize,
++            area_m2,
++            z_m,
++        });
++        idx
+     }
+ 
+     /// Приказ «открыть/закрыть отверстие» (дверь/люк/клапан). `delay_s < 0` →
+@@ -598,6 +624,212 @@ impl ShipSim {
+         GString::from(export::to_json(&snap).as_str())
+     }
+ 
++    // ============ ПАКЕТ 010: прочность, разлом, обломки, «чёрный ящик», replay (Фаза 5) ============
++    // Мост не считает физику: передаёт план грузов в ядро и возвращает DTO.
++
++    /// Подключить корпусную балку (ПАКЕТ 004/010): `cargo_json` — JSON-массив
++    /// точечных грузов ядра `[{"x": м, "force_n": Н}]` (контракт `PointLoad`).
++    /// Балка пересобирается каждый тик в ядре; разрыв сечения открывает пробоину
++    /// по линии разрыва. Повторный вызов заменяет план грузов. Ошибка → false +
++    /// `last_error()`, мир не теряется.
++    #[func]
++    fn attach_structure(&mut self, cargo_json: GString) -> bool {
++        self.last_error.clear();
++        let Some(w) = self.world.as_ref() else {
++            self.last_error = "мир не загружен".to_string();
++            return false;
++        };
++        let cargo: Vec<PointLoad> = match serde_json::from_str(&cargo_json.to_string()) {
++            Ok(c) => c,
++            Err(e) => {
++                self.last_error = format!("JSON грузов: {e}");
++                return false;
++            }
++        };
++        if cargo.iter().any(|p| !p.x.is_finite() || !p.force_n.is_finite()) {
++            self.last_error = "грузы: x и force_n должны быть конечны".to_string();
++            return false;
++        }
++        // with_structure потребляет мир: работаем на клоне, чтобы ошибка не потеряла состояние.
++        match w.clone().with_structure(cargo) {
++            Ok(w2) => {
++                self.world = Some(w2);
++                if let Some(r) = self.recipe.as_mut() {
++                    r.cargo_json = Some(cargo_json.to_string());
++                }
++                true
++            }
++            Err(e) => {
++                self.last_error = format!("прочность: {e}");
++                false
++            }
++        }
++    }
++
++    /// Разрешить разделение корпуса на обломки при разрыве сечения (ПАКЕТ 005/010).
++    /// Без этого разрыв открывает пробоину, но корпус остаётся одним телом.
++    #[func]
++    fn enable_breakup(&mut self) -> bool {
++        self.last_error.clear();
++        let Some(w) = self.world.take() else {
++            self.last_error = "мир не загружен".to_string();
++            return false;
++        };
++        self.world = Some(w.with_breakup());
++        if let Some(r) = self.recipe.as_mut() {
++            r.breakup = true;
++        }
++        true
++    }
++
++    #[func]
++    fn has_structure(&self) -> bool {
++        self.world
++            .as_ref()
++            .map(|w| w.structure.is_some())
++            .unwrap_or(false)
++    }
++
++    #[func]
++    fn breakup_enabled(&self) -> bool {
++        self.world
++            .as_ref()
++            .map(|w| w.breakup_enabled)
++            .unwrap_or(false)
++    }
++
++    /// Корпус разломлен: фрагменты — самостоятельные тела (ПАКЕТ 005).
++    #[func]
++    fn is_broken(&self) -> bool {
++        self.world
++            .as_ref()
++            .map(|w| w.debris.is_some())
++            .unwrap_or(false)
++    }
++
++    #[func]
++    fn debris_count(&self) -> i64 {
++        self.world
++            .as_ref()
++            .and_then(|w| w.debris.as_ref())
++            .map(|f| f.fragments.len() as i64)
++            .unwrap_or(0)
++    }
++
++    /// JSON-эпюры балки (`BeamSnapshot`): x/V/M/σ/utilization/damage/explain.
++    /// "{}" — прочность не подключена или ещё не считалась.
++    #[func]
++    fn structural_report(&self) -> GString {
++        let Some(w) = self.world.as_ref() else {
++            return "{}".into();
++        };
++        match w.structure.as_ref().and_then(|st| st.last_report.as_ref()) {
++            Some(r) => GString::from(export::to_json(&export::beam_snapshot(r)).as_str()),
++            None => GString::from("{}"),
++        }
++    }
++
++    /// JSON-массив обломков (`DebrisDto`: границы/масса/позиция/кватернион/осадка/
++    /// вода/статус). "[]" — корпус цел. Тот же контракт, что `state_report().debris`.
++    #[func]
++    fn debris_report(&self) -> GString {
++        let Some(w) = self.world.as_ref() else {
++            return "[]".into();
++        };
++        GString::from(export::to_json(&export::debris_dtos(w)).as_str())
++    }
++
++    /// JSON-отчёт «чёрного ящика» (ПАКЕТ 010): кадры + события + цепочка причин.
++    #[func]
++    fn blackbox_report(&self) -> GString {
++        GString::from(export::to_json(&export::blackbox_report(&self.blackbox)).as_str())
++    }
++
++    /// Человекочитаемая цепочка причин «Почему это произошло?» (ПАКЕТ 010).
++    #[func]
++    fn causal_chain(&self) -> GString {
++        GString::from(self.blackbox.causal_chain().as_str())
++    }
++
++    /// Шаг записи самописца в тиках (ПАКЕТ 010): 1 — каждый тик (по умолчанию),
++    /// 12 — 10 Гц для длинных интерактивных сессий. Минимум 1.
++    #[func]
++    fn set_blackbox_stride(&mut self, ticks: i64) {
++        self.blackbox_stride = ticks.max(1) as u64;
++    }
++
++    /// JSON-кривая GZ (ПАКЕТ 010): углы 0..max_deg с шагом step_deg (≥0.5°,
++    /// диапазон ≤180°). Текущая масса (включая сдвинутый груз), дифферент 0 —
++    /// как в `hydrostatics::gz_curve`. "{}" — мир не загружен / неверные аргументы.
++    #[func]
++    fn gz_curve_report(&mut self, max_deg: f64, step_deg: f64) -> GString {
++        self.last_error.clear();
++        let Some(w) = self.world.as_ref() else {
++            self.last_error = "мир не загружен".to_string();
++            return "{}".into();
++        };
++        if !(max_deg.is_finite() && max_deg > 0.0 && step_deg.is_finite() && step_deg >= 0.5) {
++            self.last_error = "GZ: нужны max_deg > 0 и step_deg >= 0.5".to_string();
++            return "{}".into();
++        }
++        let max_deg = max_deg.min(180.0);
++        let n = ((max_deg / step_deg).ceil() as usize + 1).min(361);
++        let angles: Vec<f64> = (0..n)
++            .map(|i| ((i as f64) * step_deg).min(max_deg).to_radians())
++            .collect();
++        let dto = export::gz_curve_snapshot(&w.hull, &w.mass, w.rho, &angles, w.rule);
++        GString::from(export::to_json(&dto).as_str())
++    }
++
++    /// Число записанных тиков текущей сессии replay (ПАКЕТ 010).
++    #[func]
++    fn replay_ticks(&self) -> i64 {
++        self.replay_hashes.len() as i64
++    }
++
++    /// JSON-запись сессии `ReplayLog {inputs, hashes}` (ПАКЕТ 010) — можно сохранить.
++    #[func]
++    fn replay_log(&self) -> GString {
++        let log = ReplayLog {
++            inputs: self.replay_inputs.clone(),
++            hashes: self.replay_hashes.clone(),
++        };
++        GString::from(export::to_json(&log).as_str())
++    }
++
++    /// Replay-сверка (ПАКЕТ 010): мир пересобирается из рецепта и все входы
++    /// подаются покадрово, `state_hash` сверяется на каждом тике. Живой мир
++    /// не затрагивается. JSON: `{ok, first_mismatch, ticks_compared}` либо
++    /// `{ok: false, error}`. `attach_*` должны выполняться до начала симуляции —
++    /// иначе пересборка не воспроизведёт ранние тики (сверка честно покажет расхождение).
++    #[func]
++    fn replay_verify(&self) -> GString {
++        let Some(r) = self.recipe.as_ref() else {
++            return GString::from("{\"ok\":false,\"error\":\"мир не загружен\"}");
++        };
++        match Self::build_world(r) {
++            Err(e) => GString::from(
++                serde_json::json!({"ok": false, "error": e}).to_string().as_str(),
++            ),
++            Ok(w0) => {
++                let log = ReplayLog {
++                    inputs: self.replay_inputs.clone(),
++                    hashes: self.replay_hashes.clone(),
++                };
++                let v = replay(move || w0, &log);
++                GString::from(
++                    serde_json::json!({
++                        "ok": v.ok,
++                        "first_mismatch": v.first_mismatch,
++                        "ticks_compared": v.ticks_compared,
++                    })
++                    .to_string()
++                    .as_str(),
++                )
++            }
++        }
++    }
++
+     #[func]
+     fn last_error(&self) -> GString {
+         GString::from(self.last_error.as_str())
+@@ -605,6 +837,69 @@ impl ShipSim {
+ }
+ 
+ impl ShipSim {
++    /// Один шаг мира + запись в самописец и replay (ПАКЕТ 010). Единственное
++    /// место, где мост вызывает `step()`: и интерактивный кадр, и headless-прогон
++    /// идут через него, поэтому запись сессии всегда полная.
++    fn step_recorded(&mut self) {
++        let Some(w) = self.world.as_mut() else {
++            return;
++        };
++        w.step();
++        let hash = w.state_hash();
++        let tick = w.clock.tick;
++        self.replay_hashes.push(hash);
++        if tick % self.blackbox_stride == 0 {
++            self.blackbox.record(w);
++        }
++    }
++
++    /// Записать вход на текущем тике (подаётся ДО шага с этим номером — как в replay).
++    fn record_input(&mut self, input: ReplayInput) {
++        let tick = self.world.as_ref().map(|w| w.clock.tick).unwrap_or(0);
++        self.replay_inputs.push(ScheduledInput { tick, input });
++    }
++
++    /// Сборка мира из рецепта: единый путь для живой загрузки и replay-пересборки
++    /// (ПАКЕТ 010). Демпфирование — игровая настройка greybox-сцены, не физика ядра.
++    fn build_world(r: &WorldRecipe) -> std::result::Result<ShipWorld, String> {
++        let hull =
++            Hull::from_json(&r.blueprint_json).map_err(|e| format!("JSON чертежа: {e}"))?;
++        hull.validate().map_err(|e| format!("Чертёж: {e}"))?;
++        let mp = MassProperties::new(r.mass_kg, r.kg);
++        let mut world = ShipWorld::at_equilibrium(
++            hull,
++            mp,
++            RHO_SEAWATER,
++            1.0 / 120.0,
++            IntegrationRule::Simpson,
++        )
++        .map_err(|e| format!("Равновесие: {e}"))?;
++        let mass = world.mass.mass;
++        let awp = world.hull.length() * world.hull.breadth();
++        world.damping.linear.z = Damping::heave_fraction(mass, RHO_SEAWATER, awp, 0.25);
++        world.damping.linear.x = mass * 0.15;
++        world.damping.linear.y = mass * 0.5;
++        world.damping.angular =
++            shipyard_core::hydrostatics::Vec3::new(mass * 25.0, mass * 25.0, mass * 10.0);
++        if let Some(fj) = &r.flooding_json {
++            let net: FloodingNetwork =
++                serde_json::from_str(fj).map_err(|e| format!("JSON графа затопления: {e}"))?;
++            net.validate().map_err(|e| format!("граф затопления: {e}"))?;
++            world = world.with_flooding(net, ImpactMaterials::default());
++        }
++        if let Some(cj) = &r.cargo_json {
++            let cargo: Vec<PointLoad> =
++                serde_json::from_str(cj).map_err(|e| format!("JSON грузов: {e}"))?;
++            world = world
++                .with_structure(cargo)
++                .map_err(|e| format!("прочность: {e}"))?;
++        }
++        if r.breakup {
++            world = world.with_breakup();
++        }
++        Ok(world)
++    }
++
+     /// Общая обёртка `queue_order`: задержка < 0 → по умолчанию; ошибка ядра →
+     /// `last_error` + false (не паника). Индекс уже проверен на неотрицательность.
+     fn queue_order_checked(&mut self, order: Order, delay_s: f64) -> bool {
+@@ -618,8 +913,12 @@ impl ShipSim {
+         } else {
+             delay_s
+         };
+-        match w.queue_order(order, delay) {
+-            Ok(_) => true,
++        let res = w.queue_order(order, delay);
++        match res {
++            Ok(_) => {
++                self.record_input(ReplayInput::Order { order, delay_s: delay });
++                true
++            }
+             Err(e) => {
+                 self.last_error = format!("приказ: {e}");
+                 false
+@@ -629,6 +928,60 @@ impl ShipSim {
+ }
+ 
+ impl ShipSim {
++    /// Лофт корпуса в ArrayMesh (общий путь для целого корпуса и обломков).
++    // MSRV 1.75: `slice::as_chunks` стабилен только с 1.88 — оставляем chunks_exact
++    // (документированный allow, как neg_cmp в ПАКЕТЕ 006).
++    #[allow(clippy::chunks_exact_to_as_chunks)]
++    fn mesh_from_hull(hull: &Hull, samples: i64) -> Option<Gd<ArrayMesh>> {
++        let m = loft(hull, samples.max(3) as usize).ok()?;
++
++        // Вершины в Godot-осях: (X, Z, −Y).
++        let verts: Vec<Vector3> = m
++            .vertices
++            .iter()
++            .map(|v| Vector3::new(v[0] as f32, v[2] as f32, -v[1] as f32))
++            .collect();
++
++        // Наружные нормали: лофт даёт CCW-обход при взгляде снаружи (правая СК),
++        // нормаль (b−a)×(c−a) смотрит наружу. Копим площадно-взвешенные нормали.
++        let mut norms = vec![Vector3::ZERO; verts.len()];
++        for t in m.indices.chunks_exact(3) {
++            let (ia, ib, ic) = (t[0] as usize, t[1] as usize, t[2] as usize);
++            let n = (verts[ib] - verts[ia]).cross(verts[ic] - verts[ia]);
++            norms[ia] += n;
++            norms[ib] += n;
++            norms[ic] += n;
++        }
++
++        let mut vertices = PackedVector3Array::new();
++        let mut normals = PackedVector3Array::new();
++        let mut indices = PackedInt32Array::new();
++        for (i, v) in verts.iter().enumerate() {
++            vertices.push(*v);
++            let n = norms[i];
++            normals.push(if n.length_squared() > 1e-20 { n.normalized() } else { Vector3::UP });
++        }
++        // Godot: передняя грань — clockwise. Лофт CCW → меняем порядок (a, c, b).
++        for t in m.indices.chunks_exact(3) {
++            indices.push(t[0] as i32);
++            indices.push(t[2] as i32);
++            indices.push(t[1] as i32);
++        }
++
++        let mut arrays: Array<Variant> = Array::new();
++        arrays.resize_default(ARRAY_MAX);
++        let v_verts = vertices.to_variant();
++        let v_norms = normals.to_variant();
++        let v_idx = indices.to_variant();
++        arrays.set(ARRAY_VERTEX, &v_verts);
++        arrays.set(ARRAY_NORMAL, &v_norms);
++        arrays.set(ARRAY_INDEX, &v_idx);
++
++        let mut mesh = ArrayMesh::new_gd();
++        mesh.add_surface_from_arrays(godot::classes::mesh::PrimitiveType::TRIANGLES, &arrays);
++        Some(mesh)
++    }
++
+     /// Трансформ узла из мира ядра. Узел ставится в НАЧАЛО корабельной СК
+     /// (origin_world = киль/мидель), не в ЦТ: меш построен в корабельных осях.
+     /// Поворот: R_godot = M·R_ship·Mᵀ, где M: (x,y,z) → (x,z,−y) (= Rx(−90°)).
+diff --git a/repo/shipyard-godot/blueprints/barge_cargo.json b/repo/shipyard-godot/blueprints/barge_cargo.json
+new file mode 100644
+index 0000000..3212938
+--- /dev/null
++++ b/repo/shipyard-godot/blueprints/barge_cargo.json
+@@ -0,0 +1,10 @@
++[
++  {
++    "x": -8.0,
++    "force_n": 147099.75
++  },
++  {
++    "x": 8.0,
++    "force_n": 147099.75
++  }
++]
+diff --git a/repo/shipyard-godot/blueprints/barge_cargo_end.json b/repo/shipyard-godot/blueprints/barge_cargo_end.json
+new file mode 100644
+index 0000000..8bd271f
+--- /dev/null
++++ b/repo/shipyard-godot/blueprints/barge_cargo_end.json
+@@ -0,0 +1,10 @@
++[
++  {
++    "x": -10.0,
++    "force_n": 844352.565
++  },
++  {
++    "x": 10.0,
++    "force_n": 844352.565
++  }
++]
+diff --git a/repo/shipyard-godot/blueprints/barge_weak.json b/repo/shipyard-godot/blueprints/barge_weak.json
+new file mode 100644
+index 0000000..bb2614b
+--- /dev/null
++++ b/repo/shipyard-godot/blueprints/barge_weak.json
+@@ -0,0 +1,656 @@
++{
++  "name": "Баржа-слабая",
++  "frames": [
++    {
++      "station": -10.0,
++      "section": [
++        {
++          "x": -3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 3.0
++        },
++        {
++          "x": -3.0,
++          "y": 3.0
++        }
++      ],
++      "plate_thickness": 0.01,
++      "material": {
++        "name": "Сталь",
++        "density": 7850.0,
++        "yield_strength": 250000000.0,
++        "ultimate_strength": 400000000.0,
++        "young": 210000000000.0
++      },
++      "compartment": null,
++      "weld_quality": 1.0
++    },
++    {
++      "station": -9.0,
++      "section": [
++        {
++          "x": -3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 3.0
++        },
++        {
++          "x": -3.0,
++          "y": 3.0
++        }
++      ],
++      "plate_thickness": 0.01,
++      "material": {
++        "name": "Сталь",
++        "density": 7850.0,
++        "yield_strength": 250000000.0,
++        "ultimate_strength": 400000000.0,
++        "young": 210000000000.0
++      },
++      "compartment": null,
++      "weld_quality": 1.0
++    },
++    {
++      "station": -8.0,
++      "section": [
++        {
++          "x": -3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 3.0
++        },
++        {
++          "x": -3.0,
++          "y": 3.0
++        }
++      ],
++      "plate_thickness": 0.01,
++      "material": {
++        "name": "Сталь",
++        "density": 7850.0,
++        "yield_strength": 250000000.0,
++        "ultimate_strength": 400000000.0,
++        "young": 210000000000.0
++      },
++      "compartment": null,
++      "weld_quality": 1.0
++    },
++    {
++      "station": -7.0,
++      "section": [
++        {
++          "x": -3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 3.0
++        },
++        {
++          "x": -3.0,
++          "y": 3.0
++        }
++      ],
++      "plate_thickness": 0.01,
++      "material": {
++        "name": "Сталь",
++        "density": 7850.0,
++        "yield_strength": 250000000.0,
++        "ultimate_strength": 400000000.0,
++        "young": 210000000000.0
++      },
++      "compartment": null,
++      "weld_quality": 1.0
++    },
++    {
++      "station": -6.0,
++      "section": [
++        {
++          "x": -3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 3.0
++        },
++        {
++          "x": -3.0,
++          "y": 3.0
++        }
++      ],
++      "plate_thickness": 0.01,
++      "material": {
++        "name": "Сталь",
++        "density": 7850.0,
++        "yield_strength": 250000000.0,
++        "ultimate_strength": 400000000.0,
++        "young": 210000000000.0
++      },
++      "compartment": null,
++      "weld_quality": 1.0
++    },
++    {
++      "station": -5.0,
++      "section": [
++        {
++          "x": -3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 3.0
++        },
++        {
++          "x": -3.0,
++          "y": 3.0
++        }
++      ],
++      "plate_thickness": 0.01,
++      "material": {
++        "name": "Сталь",
++        "density": 7850.0,
++        "yield_strength": 250000000.0,
++        "ultimate_strength": 400000000.0,
++        "young": 210000000000.0
++      },
++      "compartment": null,
++      "weld_quality": 1.0
++    },
++    {
++      "station": -4.0,
++      "section": [
++        {
++          "x": -3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 3.0
++        },
++        {
++          "x": -3.0,
++          "y": 3.0
++        }
++      ],
++      "plate_thickness": 0.01,
++      "material": {
++        "name": "Сталь",
++        "density": 7850.0,
++        "yield_strength": 250000000.0,
++        "ultimate_strength": 400000000.0,
++        "young": 210000000000.0
++      },
++      "compartment": null,
++      "weld_quality": 1.0
++    },
++    {
++      "station": -3.0,
++      "section": [
++        {
++          "x": -3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 3.0
++        },
++        {
++          "x": -3.0,
++          "y": 3.0
++        }
++      ],
++      "plate_thickness": 0.01,
++      "material": {
++        "name": "Сталь",
++        "density": 7850.0,
++        "yield_strength": 250000000.0,
++        "ultimate_strength": 400000000.0,
++        "young": 210000000000.0
++      },
++      "compartment": null,
++      "weld_quality": 1.0
++    },
++    {
++      "station": -2.0,
++      "section": [
++        {
++          "x": -3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 3.0
++        },
++        {
++          "x": -3.0,
++          "y": 3.0
++        }
++      ],
++      "plate_thickness": 0.01,
++      "material": {
++        "name": "Сталь",
++        "density": 7850.0,
++        "yield_strength": 250000000.0,
++        "ultimate_strength": 400000000.0,
++        "young": 210000000000.0
++      },
++      "compartment": null,
++      "weld_quality": 1.0
++    },
++    {
++      "station": -1.0,
++      "section": [
++        {
++          "x": -3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 3.0
++        },
++        {
++          "x": -3.0,
++          "y": 3.0
++        }
++      ],
++      "plate_thickness": 0.001,
++      "material": {
++        "name": "Сталь",
++        "density": 7850.0,
++        "yield_strength": 250000000.0,
++        "ultimate_strength": 400000000.0,
++        "young": 210000000000.0
++      },
++      "compartment": null,
++      "weld_quality": 0.3
++    },
++    {
++      "station": 0.0,
++      "section": [
++        {
++          "x": -3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 3.0
++        },
++        {
++          "x": -3.0,
++          "y": 3.0
++        }
++      ],
++      "plate_thickness": 0.001,
++      "material": {
++        "name": "Сталь",
++        "density": 7850.0,
++        "yield_strength": 250000000.0,
++        "ultimate_strength": 400000000.0,
++        "young": 210000000000.0
++      },
++      "compartment": null,
++      "weld_quality": 0.3
++    },
++    {
++      "station": 1.0,
++      "section": [
++        {
++          "x": -3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 3.0
++        },
++        {
++          "x": -3.0,
++          "y": 3.0
++        }
++      ],
++      "plate_thickness": 0.001,
++      "material": {
++        "name": "Сталь",
++        "density": 7850.0,
++        "yield_strength": 250000000.0,
++        "ultimate_strength": 400000000.0,
++        "young": 210000000000.0
++      },
++      "compartment": null,
++      "weld_quality": 0.3
++    },
++    {
++      "station": 2.0,
++      "section": [
++        {
++          "x": -3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 3.0
++        },
++        {
++          "x": -3.0,
++          "y": 3.0
++        }
++      ],
++      "plate_thickness": 0.01,
++      "material": {
++        "name": "Сталь",
++        "density": 7850.0,
++        "yield_strength": 250000000.0,
++        "ultimate_strength": 400000000.0,
++        "young": 210000000000.0
++      },
++      "compartment": null,
++      "weld_quality": 1.0
++    },
++    {
++      "station": 3.0,
++      "section": [
++        {
++          "x": -3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 3.0
++        },
++        {
++          "x": -3.0,
++          "y": 3.0
++        }
++      ],
++      "plate_thickness": 0.01,
++      "material": {
++        "name": "Сталь",
++        "density": 7850.0,
++        "yield_strength": 250000000.0,
++        "ultimate_strength": 400000000.0,
++        "young": 210000000000.0
++      },
++      "compartment": null,
++      "weld_quality": 1.0
++    },
++    {
++      "station": 4.0,
++      "section": [
++        {
++          "x": -3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 3.0
++        },
++        {
++          "x": -3.0,
++          "y": 3.0
++        }
++      ],
++      "plate_thickness": 0.01,
++      "material": {
++        "name": "Сталь",
++        "density": 7850.0,
++        "yield_strength": 250000000.0,
++        "ultimate_strength": 400000000.0,
++        "young": 210000000000.0
++      },
++      "compartment": null,
++      "weld_quality": 1.0
++    },
++    {
++      "station": 5.0,
++      "section": [
++        {
++          "x": -3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 3.0
++        },
++        {
++          "x": -3.0,
++          "y": 3.0
++        }
++      ],
++      "plate_thickness": 0.01,
++      "material": {
++        "name": "Сталь",
++        "density": 7850.0,
++        "yield_strength": 250000000.0,
++        "ultimate_strength": 400000000.0,
++        "young": 210000000000.0
++      },
++      "compartment": null,
++      "weld_quality": 1.0
++    },
++    {
++      "station": 6.0,
++      "section": [
++        {
++          "x": -3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 3.0
++        },
++        {
++          "x": -3.0,
++          "y": 3.0
++        }
++      ],
++      "plate_thickness": 0.01,
++      "material": {
++        "name": "Сталь",
++        "density": 7850.0,
++        "yield_strength": 250000000.0,
++        "ultimate_strength": 400000000.0,
++        "young": 210000000000.0
++      },
++      "compartment": null,
++      "weld_quality": 1.0
++    },
++    {
++      "station": 7.0,
++      "section": [
++        {
++          "x": -3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 3.0
++        },
++        {
++          "x": -3.0,
++          "y": 3.0
++        }
++      ],
++      "plate_thickness": 0.01,
++      "material": {
++        "name": "Сталь",
++        "density": 7850.0,
++        "yield_strength": 250000000.0,
++        "ultimate_strength": 400000000.0,
++        "young": 210000000000.0
++      },
++      "compartment": null,
++      "weld_quality": 1.0
++    },
++    {
++      "station": 8.0,
++      "section": [
++        {
++          "x": -3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 3.0
++        },
++        {
++          "x": -3.0,
++          "y": 3.0
++        }
++      ],
++      "plate_thickness": 0.01,
++      "material": {
++        "name": "Сталь",
++        "density": 7850.0,
++        "yield_strength": 250000000.0,
++        "ultimate_strength": 400000000.0,
++        "young": 210000000000.0
++      },
++      "compartment": null,
++      "weld_quality": 1.0
++    },
++    {
++      "station": 9.0,
++      "section": [
++        {
++          "x": -3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 3.0
++        },
++        {
++          "x": -3.0,
++          "y": 3.0
++        }
++      ],
++      "plate_thickness": 0.01,
++      "material": {
++        "name": "Сталь",
++        "density": 7850.0,
++        "yield_strength": 250000000.0,
++        "ultimate_strength": 400000000.0,
++        "young": 210000000000.0
++      },
++      "compartment": null,
++      "weld_quality": 1.0
++    },
++    {
++      "station": 10.0,
++      "section": [
++        {
++          "x": -3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 0.0
++        },
++        {
++          "x": 3.0,
++          "y": 3.0
++        },
++        {
++          "x": -3.0,
++          "y": 3.0
++        }
++      ],
++      "plate_thickness": 0.01,
++      "material": {
++        "name": "Сталь",
++        "density": 7850.0,
++        "yield_strength": 250000000.0,
++        "ultimate_strength": 400000000.0,
++        "young": 210000000000.0
++      },
++      "compartment": null,
++      "weld_quality": 1.0
++    }
++  ]
++}
+diff --git a/repo/shipyard-godot/scenes/damage_control.tscn b/repo/shipyard-godot/scenes/damage_control.tscn
+index 9c12983..1f90998 100644
+--- a/repo/shipyard-godot/scenes/damage_control.tscn
++++ b/repo/shipyard-godot/scenes/damage_control.tscn
+@@ -98,6 +98,8 @@ theme_override_colors/font_color = Color(0.6, 0.65, 0.7, 1)
+ text = "W/S — тяга · A/D — руль
+ F1 — штиль · F2 — волна · F3 — груз
+ F4 — консоль · F5 — удар · F6 — пробоина
++F7 — прочность · F8 — чёрный ящик
++F9 — replay · F10 — разлом (демо)
+ ЛКМ — орбита · колесо — зум"
+ 
+ [node name="DCC" type="PanelContainer" parent="HUD"]
+diff --git a/repo/shipyard-godot/scripts/damage_control.gd b/repo/shipyard-godot/scripts/damage_control.gd
+index 79ddbe3..f375f69 100644
+--- a/repo/shipyard-godot/scripts/damage_control.gd
++++ b/repo/shipyard-godot/scripts/damage_control.gd
+@@ -1,5 +1,7 @@
+ extends Node3D
+ ## ПАКЕТ 009 (Фаза 4): Damage Control Console поверх greybox-баржи.
++## ПАКЕТ 010 (Фаза 5): панель прочности, эпюры M/V/GZ, «чёрный ящик»,
++## обломки после разлома и replay-сверка — всё из DTO ядра.
+ ## Вся физика — в Rust (ShipSim). GDScript только рисует DTO и отдаёт приказы.
+ ## Контракт: flooding_report() / state_report() (JSON ядра), приказы order_*
+ ## исполняются в модельном времени с задержкой (дверь 5 с, насос 10 с,
+@@ -25,6 +27,16 @@ var _pump_rows: Array = []   # [{state: Label, button: Button}]
+ var _open_count := -1
+ var _pump_count := -1
+ 
++# ---- ПАКЕТ 010 (Фаза 5) ----
++const PlotScript := preload("res://scripts/plot.gd")
++var strength_panel: PanelContainer = null
++var strength_label: RichTextLabel = null
++var replay_label: Label = null
++var report_window: Window = null
++var _debris_root: Node3D = null
++var _debris_nodes: Array = []
++var _debris_built := false
++
+ const KIND_RU := {
+ 	"breach": "пробоина", "door": "дверь", "hatch": "люк",
+ 	"valve": "клапан", "vent": "вентиляция", "bulkhead_rupture": "пролом переборки",
+@@ -40,6 +52,12 @@ func _ready() -> void:
+ 	var net_json := FileAccess.get_file_as_string("res://blueprints/barge_flooding.json")
+ 	if not ship.attach_flooding(net_json):
+ 		push_error("Граф затопления не подключён: " + ship.last_error())
++	# Фаза 5: корпусная балка с умеренным палубным грузом (2×15 т на ±8 м).
++	var cargo_json := FileAccess.get_file_as_string("res://blueprints/barge_cargo.json")
++	if not ship.attach_structure(cargo_json):
++		push_warning("Прочность не подключена: " + ship.last_error())
++	ship.set_blackbox_stride(12)  # самописец 10 Гц для длинной интерактивной сессии
++	_build_strength_panel()
+ 	_sync_ocean()
+ 	_build_compartment_rows()
+ 	_update_hud()
+@@ -62,6 +80,8 @@ func _physics_process(_delta: float) -> void:
+ 	elif Input.is_key_pressed(KEY_D):
+ 		rudder = 0.35
+ 	ship.set_controls(thrust, rudder)
++	if _debris_built:
++		_sync_debris()
+ 
+ func _unhandled_input(event: InputEvent) -> void:
+ 	if event is InputEventKey and event.pressed and not event.echo:
+@@ -86,6 +106,15 @@ func _unhandled_input(event: InputEvent) -> void:
+ 				var idx: int = ship.make_breach(1, 0.06, 0.0)
+ 				if idx < 0:
+ 					push_warning("Пробоина: " + ship.last_error())
++			KEY_F7:
++				if strength_panel:
++					strength_panel.visible = not strength_panel.visible
++			KEY_F8:
++				_open_blackbox_window()
++			KEY_F9:
++				_run_replay_verify()
++			KEY_F10:
++				_load_weak_demo()
+ 
+ func _sync_ocean() -> void:
+ 	var p: PackedFloat64Array = ship.wave_params()
+@@ -218,6 +247,9 @@ func _update_hud() -> void:
+ 	if typeof(s) == TYPE_DICTIONARY:
+ 		state_label.text = "tick %d · t=%.2f с\nhash %s" % [ship.tick(), s.get("time_s", 0.0), ship.state_hash()]
+ 		_update_dcc(s)
++	_update_strength()
++	if ship.is_broken() and not _debris_built:
++		_build_debris_nodes()
+ 
+ func _update_dcc(s: Dictionary) -> void:
+ 	var f = JSON.parse_string(ship.flooding_report())
+@@ -344,3 +376,212 @@ func _level_color(level: String) -> String:
+ 			return "#2E7D32"
+ 		_:
+ 			return "#1565C0"
++
++# ---------------- ПАКЕТ 010 (Фаза 5): прочность / обломки / отчёты ----------------
++
++func _build_strength_panel() -> void:
++	strength_panel = PanelContainer.new()
++	strength_panel.offset_left = 16.0
++	strength_panel.offset_top = 410.0
++	strength_panel.offset_right = 380.0
++	strength_panel.offset_bottom = 700.0
++	$HUD.add_child(strength_panel)
++	var box := VBoxContainer.new()
++	strength_panel.add_child(box)
++	var title := Label.new()
++	title.text = "ПРОЧНОСТЬ КОРПУСА — Фаза 5 (F7)"
++	box.add_child(title)
++	strength_label = RichTextLabel.new()
++	strength_label.bbcode_enabled = true
++	strength_label.fit_content = true
++	strength_label.custom_minimum_size = Vector2(340, 120)
++	box.add_child(strength_label)
++	var btns := HBoxContainer.new()
++	box.add_child(btns)
++	var b_plots := Button.new()
++	b_plots.text = "Эпюры M/V/GZ"
++	b_plots.pressed.connect(_open_plots_window)
++	btns.add_child(b_plots)
++	var b_bb := Button.new()
++	b_bb.text = "Почему это произошло?"
++	b_bb.pressed.connect(_open_blackbox_window)
++	btns.add_child(b_bb)
++	var b_replay := Button.new()
++	b_replay.text = "Replay (F9)"
++	b_replay.pressed.connect(_run_replay_verify)
++	btns.add_child(b_replay)
++	replay_label = Label.new()
++	replay_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
++	replay_label.custom_minimum_size = Vector2(340, 44)
++	replay_label.text = "Replay: запись сессии идёт с загрузки чертежа"
++	box.add_child(replay_label)
++
++func _update_strength() -> void:
++	if strength_label == null:
++		return
++	var st = JSON.parse_string(ship.structural_report())
++	if typeof(st) != TYPE_DICTIONARY:
++		strength_label.text = "[i]Прочность не подключена (attach_structure)[/i]"
++		return
++	var u: float = st.get("max_utilization", 0.0)
++	var color := "#2E7D32"
++	if u > 1.0:
++		color = "#C62828"
++	elif u > 0.75:
++		color = "#EF6C00"
++	elif u > 0.5:
++		color = "#F9A825"
++	var n_crack := 0
++	var n_rup := 0
++	for d in st.get("damage", []):
++		if d == "cracked":
++			n_crack += 1
++		elif d == "ruptured":
++			n_rup += 1
++	var txt := "Использование прочности: [color=%s]%.0f%%[/color]\n" % [color, u * 100.0]
++	txt += "Критическая станция: x = %.2f м\n" % st.get("critical_x_m", 0.0)
++	txt += "Трещины: %d · Разрывы: %d\n" % [n_crack, n_rup]
++	if ship.is_broken():
++		txt += "[color=#C62828]КОРПУС РАЗЛОМЛЕН: %d обломков[/color]\n" % ship.debris_count()
++	txt += "[i]%s[/i]" % st.get("explain", "")
++	strength_label.text = txt
++
++func _build_debris_nodes() -> void:
++	# Разлом (ПАКЕТ 005): целый меш прячем, каждый фрагмент — свой узел с мешем
++	# из лофта под-корпуса и трансформом из ядра. Физика фрагментов — в Rust.
++	_debris_built = true
++	hull.visible = false
++	_debris_root = Node3D.new()
++	_debris_root.name = "Debris"
++	add_child(_debris_root)
++	var n: int = ship.debris_count()
++	for i in range(n):
++		var mi := MeshInstance3D.new()
++		mi.mesh = ship.debris_mesh(i, 16)
++		mi.material_override = hull.material_override
++		_debris_root.add_child(mi)
++		_debris_nodes.append(mi)
++	_sync_debris()
++
++func _sync_debris() -> void:
++	for i in range(_debris_nodes.size()):
++		_debris_nodes[i].transform = ship.debris_transform(i)
++
++func _clear_debris() -> void:
++	if _debris_root:
++		_debris_root.queue_free()
++	_debris_root = null
++	_debris_nodes.clear()
++	_debris_built = false
++
++func _load_weak_demo() -> void:
++	# Демо Фазы 5 (F10): ослабленная середина (1 мм, шов 0.3) + концевой груз
++	# 2×86.1 т → перегиб → разрыв в слабой зоне → обломки тонут самостоятельно.
++	# Груз больше, чем в тестах ядра (0.7·m): мост считает по Simpson, где
++	# момент от концевых грузов меньше (защищено phase5_breakup_scenario_simpson).
++	var json := FileAccess.get_file_as_string("res://blueprints/barge_weak.json")
++	if not ship.load_blueprint(json, 123000.0, 1.5):
++		push_warning("Слабый корпус: " + ship.last_error())
++		return
++	var net_json := FileAccess.get_file_as_string("res://blueprints/barge_flooding.json")
++	if not ship.attach_flooding(net_json):
++		push_warning("Граф: " + ship.last_error())
++	var cargo_json := FileAccess.get_file_as_string("res://blueprints/barge_cargo_end.json")
++	if not ship.attach_structure(cargo_json):
++		push_warning("Грузы: " + ship.last_error())
++	ship.enable_breakup()
++	hull.mesh = ship.build_mesh(24)
++	hull.visible = true
++	_clear_debris()
++	_open_count = -1
++	_pump_count = -1
++	_build_compartment_rows()
++	_update_hud()
++
++func _make_report_window(title_text: String) -> Window:
++	if report_window and is_instance_valid(report_window):
++		report_window.queue_free()
++	report_window = Window.new()
++	report_window.title = title_text
++	report_window.size = Vector2i(760, 640)
++	report_window.initial_position = Window.WINDOW_INITIAL_POSITION_CENTER_MAIN_WINDOW_SCREEN
++	var scroll := ScrollContainer.new()
++	scroll.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
++	report_window.add_child(scroll)
++	var box := VBoxContainer.new()
++	box.name = "Box"
++	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
++	scroll.add_child(box)
++	add_child(report_window)
++	report_window.popup_centered()
++	return report_window
++
++func _plot(x: PackedFloat64Array, y: PackedFloat64Array, p_title: String, unit: String, color: Color) -> Control:
++	var p := PlotScript.new()
++	p.custom_minimum_size = Vector2(700, 200)
++	p.set_data(x, y, p_title, unit, color)
++	return p
++
++func _open_plots_window() -> void:
++	var win := _make_report_window("Эпюры корпусной балки и кривая GZ")
++	var box: VBoxContainer = win.get_node("Box")
++	var st = JSON.parse_string(ship.structural_report())
++	if typeof(st) == TYPE_DICTIONARY:
++		var x := PackedFloat64Array(st.get("x_m", []))
++		box.add_child(_plot(x, PackedFloat64Array(st.get("moment_knm", [])),
++			"Изгибающий момент M(x): + провис / − перегиб", "кН·м", Color("#C41E3A")))
++		box.add_child(_plot(x, PackedFloat64Array(st.get("shear_kn", [])),
++			"Поперечная сила V(x)", "кН", Color("#1565C0")))
++	var gz = JSON.parse_string(ship.gz_curve_report(90.0, 5.0))
++	if typeof(gz) == TYPE_DICTIONARY:
++		box.add_child(_plot(PackedFloat64Array(gz.get("heel_deg", [])),
++			PackedFloat64Array(gz.get("gz_m", [])),
++			"Кривая GZ(θ) — плечо остойчивости", "м", Color("#2E7D32")))
++
++func _open_blackbox_window() -> void:
++	var win := _make_report_window("Почему это произошло? — чёрный ящик")
++	var box: VBoxContainer = win.get_node("Box")
++	var bb = JSON.parse_string(ship.blackbox_report())
++	if typeof(bb) != TYPE_DICTIONARY:
++		return
++	var chain := RichTextLabel.new()
++	chain.bbcode_enabled = false
++	chain.fit_content = true
++	chain.custom_minimum_size = Vector2(700, 150)
++	chain.text = str(bb.get("causal_chain", ""))
++	box.add_child(chain)
++	var frames: Array = bb.get("frames", [])
++	if frames.is_empty():
++		return
++	var t := PackedFloat64Array()
++	var draft := PackedFloat64Array()
++	var gm := PackedFloat64Array()
++	var water := PackedFloat64Array()
++	var util := PackedFloat64Array()
++	for fr in frames:
++		t.append(fr.get("time_s", 0.0))
++		draft.append(fr.get("draft_m", 0.0))
++		gm.append(fr.get("gm_fluid_m", 0.0))
++		water.append(fr.get("total_water_m3", 0.0))
++		util.append(fr.get("max_utilization", 0.0) * 100.0)
++	box.add_child(_plot(t, draft, "Осадка(t)", "м", Color("#1565C0")))
++	box.add_child(_plot(t, gm, "GM со свободными поверхностями(t)", "м", Color("#2E7D32")))
++	box.add_child(_plot(t, water, "Затопленная вода(t)", "м³", Color("#C41E3A")))
++	box.add_child(_plot(t, util, "Использование прочности(t)", "%", Color("#EF6C00")))
++
++func _run_replay_verify() -> void:
++	# Replay-сверка (ПАКЕТ 004/010): ядро пересобирает мир из рецепта и
++	# покадрово сверяет state_hash. Живой мир не затрагивается.
++	var v = JSON.parse_string(ship.replay_verify())
++	if typeof(v) != TYPE_DICTIONARY:
++		replay_label.text = "Replay: нет ответа моста"
++		return
++	if v.get("ok", false):
++		replay_label.text = "Replay: %d тиков совпали ✓" % int(v.get("ticks_compared", 0))
++	else:
++		var mm = v.get("first_mismatch", null)
++		if mm == null:
++			replay_label.text = "Replay: ошибка — %s" % str(v.get("error", "?"))
++		else:
++			replay_label.text = "Replay: расхождение на тике %d" % int(mm)
++	print(replay_label.text)
+diff --git a/repo/shipyard-godot/scripts/plot.gd b/repo/shipyard-godot/scripts/plot.gd
+new file mode 100644
+index 0000000..328a7e4
+--- /dev/null
++++ b/repo/shipyard-godot/scripts/plot.gd
+@@ -0,0 +1,91 @@
++extends Control
++## ПАКЕТ 010 (Фаза 5): простой график для отчёта «Почему это произошло?».
++## Рисует ТОЛЬКО числа из DTO ядра (эпюры M/V, кривая GZ, ряды самописца) —
++## никакой физики GDScript не считает (AGENTS.md, v9).
++
++var x_data: PackedFloat64Array = PackedFloat64Array()
++var y_data: PackedFloat64Array = PackedFloat64Array()
++var title: String = ""
++var y_unit: String = ""
++var line_color: Color = Color("#1565C0")
++var zero_line: bool = true
++
++const MARGIN_L := 56.0
++const MARGIN_R := 12.0
++const MARGIN_T := 24.0
++const MARGIN_B := 28.0
++const BG := Color("#F5F5F0")
++const GRID := Color("#E0E0E0")
++const AXIS := Color("#B0B0B0")
++const TEXT := Color("#37474F")
++
++func set_data(x: PackedFloat64Array, y: PackedFloat64Array, p_title: String, p_unit: String, p_color: Color) -> void:
++	x_data = x
++	y_data = y
++	title = p_title
++	y_unit = p_unit
++	line_color = p_color
++	queue_redraw()
++
++func _draw() -> void:
++	draw_rect(Rect2(Vector2.ZERO, size), BG)
++	var plot := Rect2(MARGIN_L, MARGIN_T, size.x - MARGIN_L - MARGIN_R, size.y - MARGIN_T - MARGIN_B)
++	if plot.size.x <= 0.0 or plot.size.y <= 0.0:
++		return
++	var font := ThemeDB.fallback_font
++	draw_string(font, Vector2(MARGIN_L, 16), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, TEXT)
++	if x_data.is_empty() or y_data.is_empty() or x_data.size() != y_data.size():
++		draw_string(font, plot.position + plot.size * 0.5, "нет данных", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, AXIS)
++		return
++	var x_min: float = x_data[0]
++	var x_max: float = x_data[0]
++	var y_min: float = 0.0
++	var y_max: float = 0.0
++	for i in range(x_data.size()):
++		x_min = minf(x_min, x_data[i])
++		x_max = maxf(x_max, x_data[i])
++		y_min = minf(y_min, y_data[i])
++		y_max = maxf(y_max, y_data[i])
++	if x_max - x_min < 1e-12:
++		x_max = x_min + 1.0
++	if y_max - y_min < 1e-12:
++		y_max = y_min + 1.0
++	var pad := (y_max - y_min) * 0.08
++	y_min -= pad
++	y_max += pad
++	# Сетка: 4 горизонтали + 5 вертикалей с подписями.
++	for g in range(5):
++		var fy := float(g) / 4.0
++		var py := plot.position.y + plot.size.y * (1.0 - fy)
++		draw_line(Vector2(plot.position.x, py), Vector2(plot.end.x, py), GRID, 1.0)
++		var val := lerpf(y_min, y_max, fy)
++		draw_string(font, Vector2(4, py + 4), _fmt(val), HORIZONTAL_ALIGNMENT_LEFT, MARGIN_L - 8, 10, TEXT)
++	for g in range(6):
++		var fx := float(g) / 5.0
++		var px := plot.position.x + plot.size.x * fx
++		draw_line(Vector2(px, plot.position.y), Vector2(px, plot.end.y), GRID, 1.0)
++		var valx := lerpf(x_min, x_max, fx)
++		draw_string(font, Vector2(px - 14, plot.end.y + 16), _fmt(valx), HORIZONTAL_ALIGNMENT_LEFT, 40, 10, TEXT)
++	draw_rect(plot, AXIS, false, 1.0)
++	# Нулевая линия (для эпюр M/V и GZ знак важен).
++	if zero_line and y_min < 0.0 and y_max > 0.0:
++		var zy := plot.position.y + plot.size.y * (1.0 - (0.0 - y_min) / (y_max - y_min))
++		draw_line(Vector2(plot.position.x, zy), Vector2(plot.end.x, zy), AXIS, 1.5)
++	# Ломаная данных.
++	var pts := PackedVector2Array()
++	for i in range(x_data.size()):
++		var fx := (x_data[i] - x_min) / (x_max - x_min)
++		var fy := (y_data[i] - y_min) / (y_max - y_min)
++		pts.append(Vector2(plot.position.x + plot.size.x * fx, plot.position.y + plot.size.y * (1.0 - fy)))
++	if pts.size() >= 2:
++		draw_polyline(pts, line_color, 2.0, true)
++	elif pts.size() == 1:
++		draw_circle(pts[0], 3.0, line_color)
++	draw_string(font, Vector2(plot.end.x - 60, plot.position.y + 12), y_unit, HORIZONTAL_ALIGNMENT_LEFT, 60, 11, TEXT)
++
++func _fmt(v: float) -> String:
++	if absf(v) >= 1000.0:
++		return "%.0f" % v
++	if absf(v) >= 10.0:
++		return "%.1f" % v
++	return "%.2f" % v
+diff --git a/repo/shipyard-godot/scripts/plot.gd.uid b/repo/shipyard-godot/scripts/plot.gd.uid
+new file mode 100644
+index 0000000..d6dfe1a
+--- /dev/null
++++ b/repo/shipyard-godot/scripts/plot.gd.uid
+@@ -0,0 +1 @@
++uid://tvqum4orw487
+diff --git a/repo/shipyard-godot/tests/acceptance_phase5.tscn b/repo/shipyard-godot/tests/acceptance_phase5.tscn
+new file mode 100644
+index 0000000..8d7cc98
+--- /dev/null
++++ b/repo/shipyard-godot/tests/acceptance_phase5.tscn
+@@ -0,0 +1,6 @@
++[gd_scene load_steps=2 format=3]
++
++[ext_resource type="Script" path="res://tests/acceptance_phase5_scene.gd" id="1_acc5"]
++
++[node name="Acceptance" type="Node"]
++script = ExtResource("1_acc5")
+diff --git a/repo/shipyard-godot/tests/acceptance_phase5_scene.gd b/repo/shipyard-godot/tests/acceptance_phase5_scene.gd
+new file mode 100644
+index 0000000..47630bc
+--- /dev/null
++++ b/repo/shipyard-godot/tests/acceptance_phase5_scene.gd
+@@ -0,0 +1,198 @@
++extends Node
++## ПАКЕТ 010 (Фаза 5): приёмка прочности/разлома/обломков/«чёрного ящика»/replay.
++## Канон — scene-mode (ADR-0006): godot --headless --path shipyard-godot
++##   res://tests/acceptance_phase5.tscn
++## Часть A: ослабленный корпус + концевой груз → разрыв ТОЛЬКО в слабой зоне →
++## обломки (самостоятельные тела) → вода через срезы → самописец и эпюры.
++## Часть B: целая баржа + пробоина/приказы/груз/волна → GM со свободными
++## поверхностями в hydro_report → replay-сверка всех тиков сессии.
++## Детерминизм: два полных прогона → идентичные state_hash на каждом чекпоинте.
++## Числа сценария A защищены тестом ядра phase5_breakup_scenario_simpson.
++
++func _ready() -> void:
++	var ship = ClassDB.instantiate("ShipSim")
++	if ship == null:
++		printerr("FAIL: ShipSim not found - GDExtension not loaded")
++		get_tree().quit(1)
++		return
++	var bjson := FileAccess.get_file_as_string("res://blueprints/barge.json")
++	var wjson := FileAccess.get_file_as_string("res://blueprints/barge_weak.json")
++	var fjson := FileAccess.get_file_as_string("res://blueprints/barge_flooding.json")
++	var cjson := FileAccess.get_file_as_string("res://blueprints/barge_cargo_end.json")
++	var r1 := run_scenario(ship, bjson, wjson, fjson, cjson, true)
++	var r2 := run_scenario(ship, bjson, wjson, fjson, cjson, false)
++	var ok: bool = r1.ok and r2.ok
++	ok = ok and expect(r1.hashes == r2.hashes, "детерминизм: хеши двух прогонов различаются")
++	if r1.hashes == r2.hashes:
++		print("determinism: %d checkpoints identical" % r1.hashes.size())
++	ship.free()
++	print("ACCEPTANCE PHASE 5: ", "PASS" if ok else "FAIL")
++	get_tree().quit(0 if ok else 1)
++
++func expect(cond: bool, msg: String) -> bool:
++	if not cond:
++		printerr("FAIL: " + msg)
++	return cond
++
++func near(a: float, b: float, tol: float) -> bool:
++	return absf(a - b) <= tol
++
++func run_scenario(ship, bjson: String, wjson: String, fjson: String, cjson: String, verbose: bool) -> Dictionary:
++	var ok := true
++	var hashes: Array = []
++
++	# ---------- Часть A: прочность → разлом → обломки ----------
++	ok = ok and expect(ship.load_blueprint(wjson, 123000.0, 1.5), "load_blueprint (слабый корпус)")
++	ok = ok and expect(near(ship.draft(), 1.0, 1e-6), "осадка до затопления = 1.0")
++	ok = ok and expect(ship.attach_flooding(fjson), "attach_flooding: " + ship.last_error())
++	# Негатив: битый JSON грузов не должен терять мир.
++	var h0: String = ship.state_hash()
++	ok = ok and expect(not ship.attach_structure("{не json"), "битый JSON грузов отвергнут")
++	ok = ok and expect(ship.state_hash() == h0, "битый attach_structure не изменил мир")
++	ok = ok and expect(not ship.attach_structure('[{"x": 0.0, "force_n": 1e309}]'),
++		"бесконечная сила отвергнута")
++	ok = ok and expect(ship.attach_structure(cjson), "attach_structure: " + ship.last_error())
++	ok = ok and expect(ship.has_structure(), "has_structure")
++	ok = ok and expect(not ship.breakup_enabled(), "разлом до enable_breakup выключен")
++	ok = ok and expect(ship.enable_breakup(), "enable_breakup")
++	ok = ok and expect(ship.breakup_enabled(), "breakup_enabled")
++	ok = ok and expect(not ship.is_broken(), "до шага корпус цел")
++
++	ship.advance_ticks(1)  # первый шаг: балка рвёт ослабленную зону
++	var st = JSON.parse_string(ship.structural_report())
++	ok = ok and expect(typeof(st) == TYPE_DICTIONARY, "structural_report — JSON")
++	var crit_x: float = st.get("critical_x_m", 999.0)
++	ok = ok and expect(absf(crit_x) <= 1.0 + 1e-9,
++		"критическая станция в слабой зоне (x = %.2f)" % crit_x)
++	var n_rup := 0
++	for d in st.get("damage", []):
++		if d == "ruptured":
++			n_rup += 1
++	ok = ok and expect(n_rup >= 1, "есть разрывы сечения")
++	ok = ok and expect(ship.is_broken(), "корпус разломлен")
++	var n_frag: int = ship.debris_count()
++	ok = ok and expect(n_frag >= 2 and n_frag <= 4, "обломков 2..4 (получено %d)" % n_frag)
++	hashes.append(ship.state_hash())
++
++	var debris = JSON.parse_string(ship.debris_report())
++	ok = ok and expect(typeof(debris) == TYPE_ARRAY, "debris_report — JSON-массив")
++	ok = ok and expect(debris.size() == n_frag, "debris_report по числу фрагментов")
++	var sum_mass := 0.0
++	var x_lo: float = debris[0].get("x_min_m", 0.0)
++	var x_hi: float = debris[-1].get("x_max_m", 0.0)
++	ok = ok and expect(near(x_lo, -10.0, 1e-9) and near(x_hi, 10.0, 1e-9),
++		"обломки покрывают корпус −10..10")
++	for i in range(debris.size()):
++		var fr: Dictionary = debris[i]
++		sum_mass += fr.get("mass_t", 0.0)
++		ok = ok and expect(fr.get("mass_t", 0.0) > 0.0, "масса фрагмента > 0")
++		if i > 0:
++			ok = ok and expect(near(debris[i - 1].get("x_max_m", 0.0), fr.get("x_min_m", 0.0), 1e-9),
++				"границы фрагментов без дыр")
++	ok = ok and expect(sum_mass > 100.0, "суммарная сухая масса обломков сохранена (>100 т)")
++	# Меши и трансформы обломков — для рендера.
++	ok = ok and expect(ship.debris_mesh(0, 12) != null, "debris_mesh(0) построен")
++	ok = ok and expect(ship.debris_mesh(99, 12) == null, "debris_mesh(99) = null")
++	ok = ok and expect(ship.debris_mesh(-1, 12) == null, "debris_mesh(−1) = null")
++	var tr0: Transform3D = ship.debris_transform(0)
++	ok = ok and expect(tr0.origin.is_finite(), "debris_transform(0) конечен")
++	ok = ok and expect(ship.debris_transform(99) == Transform3D.IDENTITY, "debris_transform(99) = identity")
++
++	ship.advance_ticks(600)  # t = 5 с: срезы открыты морю, обломки принимают воду
++	debris = JSON.parse_string(ship.debris_report())
++	var water_sum := 0.0
++	for fr in debris:
++		water_sum += fr.get("total_water_m3", 0.0)
++	ok = ok and expect(water_sum > 0.0, "обломки принимают воду через срезы (t=5)")
++	ok = ok and expect(ship.tick() == 601, "tick A = 601")
++	hashes.append(ship.state_hash())
++	if verbose:
++		print("A: fragments = %d, critical x = %.2f m, ruptures = %d" % [n_frag, crit_x, n_rup])
++		print("A: debris water5s = %.3f m3, dry mass = %.2f t" % [water_sum, sum_mass])
++
++	# «Чёрный ящик»: кадры каждого тика + события разлома + цепочка причин.
++	var bb = JSON.parse_string(ship.blackbox_report())
++	ok = ok and expect(typeof(bb) == TYPE_DICTIONARY, "blackbox_report — JSON")
++	ok = ok and expect(bb.get("frames", []).size() == 601, "самописец: 601 кадр (шаг 1)")
++	var kinds: Array = []
++	for e in bb.get("events", []):
++		kinds.append(e.get("kind", ""))
++	ok = ok and expect("rupture" in kinds, "в ленте есть разрыв")
++	ok = ok and expect("breakup" in kinds, "в ленте есть разлом")
++	ok = ok and expect(str(bb.get("causal_chain", "")).contains("Цепочка причин"), "цепочка причин читаема")
++	ok = ok and expect(ship.causal_chain().contains("обломков"), "causal_chain упоминает обломки")
++	if verbose:
++		print("A: blackbox frames = %d, events = %d" % [bb.get("frames", []).size(), bb.get("events", []).size()])
++
++	# Кривая GZ и эпюры — данные для графиков «Почему это произошло?».
++	var gz = JSON.parse_string(ship.gz_curve_report(60.0, 5.0))
++	ok = ok and expect(typeof(gz) == TYPE_DICTIONARY, "gz_curve_report — JSON")
++	ok = ok and expect(gz.get("heel_deg", []).size() == 13, "GZ: 13 точек 0..60°")
++	ok = ok and expect(absf(gz.get("gz_m", [1.0])[0]) < 1e-9, "GZ(0) = 0")
++	ok = ok and expect(gz.get("max_gz_m", 0.0) > 0.0, "max GZ > 0")
++	ok = ok and expect(ship.gz_curve_report(0.0, 5.0) == "{}", "GZ: max_deg=0 отвергнут")
++	ok = ok and expect(ship.last_error() != "", "GZ: last_error заполнен")
++
++	# ---------- Часть B: GM свободных поверхностей + replay всей сессии ----------
++	ok = ok and expect(ship.load_blueprint(bjson, 123000.0, 1.5), "reload (часть B)")
++	ok = ok and expect(ship.attach_flooding(fjson), "attach_flooding (часть B)")
++	ok = ok and expect(not ship.has_structure(), "новая сессия без прочности")
++	ok = ok and expect(ship.replay_ticks() == 0, "запись replay начата с нуля")
++	var br: int = ship.make_breach(1, 0.06, 0.0)
++	ok = ok and expect(br == 2, "make_breach вернул индекс 2")
++	ship.advance_ticks(3600)  # t = 30
++	ok = ok and expect(ship.order_opening(0, false, -1.0), "приказ: дверь (5 с)")
++	ship.advance_ticks(1201)  # t = 40.008: дверь закрыта на тике 4201
++	var f = JSON.parse_string(ship.flooding_report())
++	ok = ok and expect(not f.get("openings", [])[0].get("open", true), "дверь закрыта")
++	ok = ok and expect(ship.order_pump(1, true, -1.0), "приказ: насос (10 с)")
++	ship.advance_ticks(1201)  # t = 50.017: насос включён на тике 6002
++	f = JSON.parse_string(ship.flooding_report())
++	ok = ok and expect(f.get("pumps", [])[1].get("on", false), "насос включён")
++	ship.shift_cargo(5000.0, 1.0)
++	ship.set_wave(0.2, 20.0, 0.0)
++	ship.advance_ticks(1198)  # t = 60
++	ship.set_calm()
++	ship.advance_ticks(600)  # t = 65 (тик 7800)
++	ok = ok and expect(ship.tick() == 7800, "tick B = 7800")
++	hashes.append(ship.state_hash())
++
++	# ПАКЕТ 010: поправка свободных поверхностей ВНУТРИ hydro_report.
++	var h = JSON.parse_string(ship.hydro_report())
++	f = JSON.parse_string(ship.flooding_report())
++	var gm: float = h.get("gm_m", 0.0)
++	var gm_fluid: float = h.get("gm_fluid_m", 0.0)
++	var fs: float = f.get("free_surface_loss_gm_m", 0.0)
++	ok = ok and expect(fs > 0.0, "свободные поверхности есть (вода в отсеках)")
++	ok = ok and expect(near(h.get("free_surface_loss_gm_m", 0.0), fs, 1e-9),
++		"hydro_report.free_surface_loss совпадает с flooding_report")
++	ok = ok and expect(near(gm_fluid, gm - fs, 1e-9),
++		"gm_fluid = gm − ΔGM: %.6f vs %.6f − %.6f" % [gm_fluid, gm, fs])
++	if verbose:
++		print("B: gm_fluid = %.6f m (gm %.6f - fs %.6f)" % [gm_fluid, gm, fs])
++
++	# Replay: все входы сессии (пробоина/приказы/груз/волна) воспроизводятся покадрово.
++	ok = ok and expect(ship.replay_ticks() == 7800, "replay_ticks = 7800")
++	var h_before: String = ship.state_hash()
++	var v = JSON.parse_string(ship.replay_verify())
++	ok = ok and expect(typeof(v) == TYPE_DICTIONARY, "replay_verify — JSON")
++	ok = ok and expect(v.get("ok", false), "replay: хеши совпали на всех тиках (first_mismatch=%s)" % str(v.get("first_mismatch", null)))
++	ok = ok and expect(v.get("ticks_compared", 0) == 7800, "replay: сверено 7800 тиков")
++	ok = ok and expect(ship.state_hash() == h_before, "replay_verify не тронул живой мир")
++	var log = JSON.parse_string(ship.replay_log())
++	ok = ok and expect(typeof(log) == TYPE_DICTIONARY, "replay_log — JSON")
++	ok = ok and expect(log.get("inputs", []).size() == 6,
++		"replay: 6 входов (пробоина, 2 приказа, груз, 2 моря), получено %d" % log.get("inputs", []).size())
++	ok = ok and expect(log.get("hashes", []).size() == 7800, "replay_log: 7800 хешей")
++	if verbose:
++		print("B: replay ok = %s, ticks = %d, inputs = %d" % [str(v.get("ok", false)), v.get("ticks_compared", 0), log.get("inputs", []).size()])
++
++	# ---------- Негативные проверки сессии B ----------
++	ok = ok and expect(not ship.attach_structure("{не json"), "битый JSON грузов отвергнут (B)")
++	ok = ok and expect(ship.state_hash() == h_before, "негативные вызовы не изменили state_hash")
++	ok = ok and expect(ship.debris_report() == "[]", "без разлома debris_report пуст")
++	ok = ok and expect(ship.debris_mesh(0, 12) == null, "без разлома debris_mesh = null")
++	ok = ok and expect(ship.structural_report() == "{}", "без прочности structural_report пуст")
++	if verbose:
++		print("C: negatives passed, hash stable %s" % h_before)
++	return {"ok": ok, "hashes": hashes}
+diff --git a/repo/shipyard-godot/tests/acceptance_phase5_scene.gd.uid b/repo/shipyard-godot/tests/acceptance_phase5_scene.gd.uid
+new file mode 100644
+index 0000000..7a1148d
+--- /dev/null
++++ b/repo/shipyard-godot/tests/acceptance_phase5_scene.gd.uid
+@@ -0,0 +1 @@
++uid://b5hnemb4lsek8
+diff --git a/repo/tools/diff_acceptance.py b/repo/tools/diff_acceptance.py
+index 5974708..11ad204 100644
+--- a/repo/tools/diff_acceptance.py
++++ b/repo/tools/diff_acceptance.py
+@@ -12,9 +12,9 @@
+ import re
+ import sys
+ 
+-# Значимые строки приёмки Фазы 2 и Фазы 4 (детерминированный вывод).
++# Значимые строки приёмки Фаз 2, 4 и 5 (детерминированный вывод).
+ KEEP = re.compile(
+-    r"^(draft|hash|tick|GM|mesh|outward|A:|B:|determinism|ACCEPTANCE)"
++    r"^(draft|hash|tick|GM|mesh|outward|A:|B:|C:|determinism|ACCEPTANCE)"
+ )
+ VOLATILE = re.compile(r"(Godot Engine|OpenGL|Vulkan|WARNING|at: |ERROR)")
+ 
+-- 
+2.39.5
+
