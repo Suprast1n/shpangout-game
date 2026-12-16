@@ -1,6 +1,7 @@
 extends Control
 
 func _ready() -> void:
+	TrialSession.reset()
 	%Build.pressed.connect(_open_scene.bind("res://scenes/editor.tscn"))
 	%Sandbox.pressed.connect(_open_scene.bind("res://scenes/damage_control.tscn"))
 	%Exit.pressed.connect(func(): get_tree().quit())

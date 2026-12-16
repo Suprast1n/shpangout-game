@@ -9,7 +9,6 @@ extends Control
 ## debounce 100 мс; undo/redo — снимки канонического JSON.
 
 const ViewScript := preload("res://scripts/blueprint_view.gd")
-const HANDOFF_PATH := "user://editor_handoff.json"
 const UNDO_CAP := 100
 
 var ship = null                    ## ShipSim: статические отчёты + «Проба» (вне дерева)
@@ -53,7 +52,10 @@ func _ready() -> void:
 	add_child(_refresh_timer)
 	for n in ship.preset_names():
 		_preset_menu.add_item(n)
-	load_preset("Баржа")
+	if TrialSession.blueprint.is_empty():
+		load_preset("Баржа")
+	else:
+		load_json(TrialSession.blueprint)
 
 
 func _exit_tree() -> void:
@@ -453,6 +455,7 @@ func _restore() -> void:
 
 ## Синхронный пересчёт панели (DTO ядра). Возвращает design_hydro_report.
 func refresh_panel() -> Dictionary:
+	design = {}
 	if ship == null or canonical == "":
 		return {}
 	var rep = JSON.parse_string(ship.design_hydro_report(canonical))
@@ -564,9 +567,7 @@ func run_probe(seconds: float) -> Dictionary:
 	if design.is_empty() or canonical == "":
 		_probe_label.text = "Проба: чертёж невалиден"
 		return {"ok": false}
-	var mass: float = design.displacement_t * 1000.0
-	var kg := _depth() * 0.5
-	if not ship.load_blueprint(canonical, mass, kg):
+	if not ship.load_design(canonical):
 		_probe_label.text = "Проба: " + ship.last_error()
 		return {"ok": false}
 	var ticks := int(round(seconds * 120.0))
@@ -575,7 +576,7 @@ func run_probe(seconds: float) -> Dictionary:
 	var state = JSON.parse_string(ship.state_report())
 	var res := {
 		"ok": true, "draft": hydro.draft_m, "gm": hydro.gm_m,
-		"tick": state.tick, "hash": state.state_hash,
+		"tick": state.tick, "hash": ship.state_hash(),
 	}
 	_probe_label.text = "Проба %.0f с: осадка %.3f м · GM %.3f м · tick %d · hash %s" % [
 		seconds, res.draft, res.gm, res.tick, res.hash]
@@ -584,23 +585,14 @@ func run_probe(seconds: float) -> Dictionary:
 
 ## Передача чертежа в greybox-сцену: проектная масса/KG + канонический JSON.
 func handoff_to_simulation() -> void:
-	if design.is_empty():
-		refresh_panel()
+	_refresh_timer.stop()
+	refresh_panel()
 	if canonical == "" or design.is_empty():
 		_status.text = "В симуляцию: чертёж невалиден"
 		return
-	var payload := {
-		"blueprint": canonical,
-		"mass_kg": design.displacement_t * 1000.0,
-		"kg": _depth() * 0.5,
-	}
-	var f := FileAccess.open(HANDOFF_PATH, FileAccess.WRITE)
-	if f == null:
-		_status.text = "Не удалось записать %s" % HANDOFF_PATH
-		return
-	f.store_string(JSON.stringify(payload))
-	f.close()
-	get_tree().change_scene_to_file("res://scenes/damage_control.tscn")
+	var result := TrialSession.launch(canonical)
+	if result != OK:
+		_status.text = error_string(result)
 
 
 func _confirm_main_menu() -> void:

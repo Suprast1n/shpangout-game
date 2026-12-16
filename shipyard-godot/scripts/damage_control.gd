@@ -44,27 +44,21 @@ const KIND_RU := {
 
 func _ready() -> void:
 	$Sun.rotation_degrees = Vector3(-55, 35, 0)
-	var json := FileAccess.get_file_as_string("res://blueprints/barge.json")
-	var mass := 123000.0
-	var kg := 1.5
-	# ПАКЕТ 011 (Фаза 3): чертёж из редактора («В симуляцию», F11) — проектная
-	# масса/KG. Файл-передача одноразовый; без него сцена живёт как прежде.
-	if FileAccess.file_exists("user://editor_handoff.json"):
-		var hj = JSON.parse_string(FileAccess.get_file_as_string("user://editor_handoff.json"))
-		DirAccess.remove_absolute("user://editor_handoff.json")
-		if typeof(hj) == TYPE_DICTIONARY and hj.has("blueprint"):
-			json = hj.blueprint
-			mass = float(hj.get("mass_kg", mass))
-			kg = float(hj.get("kg", kg))
-	if not ship.load_blueprint(json, mass, kg):
+	var json := TrialSession.blueprint
+	if json.is_empty():
+		json = FileAccess.get_file_as_string("res://blueprints/barge.json")
+	var custom := not TrialSession.blueprint.is_empty()
+	var loaded: bool = ship.load_design(json) if custom else ship.load_blueprint(json, 123000.0, 1.5)
+	if not loaded:
 		push_error("Чертёж не загружен: " + ship.last_error())
 		return
 	hull.mesh = ship.build_mesh(24)
 	var net_json := FileAccess.get_file_as_string("res://blueprints/barge_flooding.json")
-	if not ship.attach_flooding(net_json):
+	var attached: bool = ship.attach_design_layout(net_json) if custom else ship.attach_flooding(net_json)
+	if not attached:
 		push_error("Граф затопления не подключён: " + ship.last_error())
 	# Фаза 5: корпусная балка с умеренным палубным грузом (2×15 т на ±8 м).
-	var cargo_json := FileAccess.get_file_as_string("res://blueprints/barge_cargo.json")
+	var cargo_json := "[]" if custom else FileAccess.get_file_as_string("res://blueprints/barge_cargo.json")
 	if not ship.attach_structure(cargo_json):
 		push_warning("Прочность не подключена: " + ship.last_error())
 	ship.set_blackbox_stride(12)  # самописец 10 Гц для длинной интерактивной сессии
@@ -80,6 +74,8 @@ func _process(delta: float) -> void:
 		_update_hud()
 
 func _physics_process(_delta: float) -> void:
+	if not ship.can_process():
+		return
 	var thrust := 0.0
 	if Input.is_key_pressed(KEY_W):
 		thrust = 20000.0
@@ -96,7 +92,11 @@ func _physics_process(_delta: float) -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
+		if not ship.can_process() and event.keycode not in [KEY_P, KEY_F11, KEY_ESCAPE, KEY_F8, KEY_F9]:
+			return
 		match event.keycode:
+			KEY_P:
+				_toggle_pause()
 			KEY_F1:
 				ship.set_calm()
 				_sync_ocean()
@@ -394,6 +394,13 @@ func _level_color(level: String) -> String:
 
 # ---------------- ПАКЕТ 010 (Фаза 5): прочность / обломки / отчёты ----------------
 
+var pause_button: Button
+
+func _toggle_pause() -> void:
+	var paused := ship.process_mode != Node.PROCESS_MODE_DISABLED
+	ship.process_mode = Node.PROCESS_MODE_DISABLED if paused else Node.PROCESS_MODE_INHERIT
+	pause_button.text = "Продолжить (P)" if paused else "Пауза (P)"
+
 func _build_strength_panel() -> void:
 	strength_panel = PanelContainer.new()
 	strength_panel.offset_left = 16.0
@@ -403,6 +410,16 @@ func _build_strength_panel() -> void:
 	$HUD.add_child(strength_panel)
 	var box := VBoxContainer.new()
 	strength_panel.add_child(box)
+	var actions := HBoxContainer.new()
+	box.add_child(actions)
+	pause_button = Button.new()
+	pause_button.text = "Пауза (P)"
+	pause_button.pressed.connect(_toggle_pause)
+	actions.add_child(pause_button)
+	var restart := Button.new()
+	restart.text = "Начать заново"
+	restart.pressed.connect(func(): get_tree().reload_current_scene())
+	actions.add_child(restart)
 	var title := Label.new()
 	title.text = "ПРОЧНОСТЬ КОРПУСА — Фаза 5 (F7)"
 	box.add_child(title)
@@ -561,7 +578,7 @@ func _open_plots_window() -> void:
 
 func _open_blackbox_window() -> void:
 	var win := _make_report_window("Почему это произошло? — чёрный ящик")
-	var box: VBoxContainer = win.get_node("Box")
+	var box: VBoxContainer = win.get_node("Scroll/Box")
 	var bb = JSON.parse_string(ship.blackbox_report())
 	if typeof(bb) != TYPE_DICTIONARY:
 		return
