@@ -1043,6 +1043,9 @@ impl ShipWorld {
             };
             for c in &net.compartments {
                 mix(c.water.to_bits());
+                if c.smoke_kg > 0. {
+                    mix(c.smoke_kg.to_bits());
+                }
             }
             mix(net.time.to_bits());
             mix(net.openings.len() as u64);

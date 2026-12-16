@@ -684,6 +684,14 @@ impl ShipSim {
     /// отметка центра Z (корабельная СК). Тонкая обёртка `FloodingNetwork::breach`
     /// (Cd 0.7). Возвращает индекс отверстия в графе (для приказов) или −1.
     #[func]
+    fn smoke_test(&mut self, index:i64)->bool {
+        let cell=index as usize;
+        if !self.world.as_mut().and_then(|w|w.flooding.as_mut()).is_some_and(|net|net.smoke_test(cell)){return false;}
+        self.record_input(ReplayInput::SmokeTest{cell});
+        true
+    }
+
+    #[func]
     fn make_breach(&mut self, compartment: i64, area_m2: f64, z_m: f64) -> i64 {
         self.last_error.clear();
         let Some(w) = self.world.as_mut() else {

@@ -11,6 +11,7 @@
 //!   интегрируется по высоте в Фазе 4;
 //! * уровень моря один на судно (волновой профиль по длине — Фаза 4).
 
+mod air;
 mod build;
 mod hydraulics;
 mod impact;
@@ -49,6 +50,8 @@ pub struct Compartment {
     pub height: f64,
     /// Объём воды, м³.
     pub water: f64,
+    #[serde(default)]
+    pub smoke_kg: f64,
     /// Сообщается с атмосферой (открытые люки/вентиляция).
     pub vented: bool,
     /// Показатель политропы воздуха (1.0 = изотерма, 1.4 = адиабата).
@@ -84,6 +87,7 @@ impl Compartment {
             base_z,
             height,
             water: 0.0,
+            smoke_kg: 0.,
             vented: true,
             gamma: AIR_GAMMA,
             air_volume0: volume,
@@ -715,6 +719,8 @@ impl FloodingNetwork {
             if !(c.x_start.is_finite()
                 && c.y_center.is_finite()
                 && c.base_z.is_finite()
+                && c.smoke_kg.is_finite()
+                && c.smoke_kg >= 0.
                 && c.water >= 0.0
                 && c.water.is_finite()
                 && c.water <= c.volume() + 1e-9)

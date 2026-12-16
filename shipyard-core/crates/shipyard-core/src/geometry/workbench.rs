@@ -15,7 +15,7 @@ pub enum Component {
     Window,
     Hatch,
     Stairs,
-    Vent,
+    Decor,
     Pump,
     Battery,
     Switch,
@@ -85,6 +85,7 @@ impl Block {
         self.size.iter().map(|&s| s as f64).product::<f64>() * GRID.powi(3) / 0.25
             * self.material.surface_density()
     }
+
     fn supports(&self, channel: Channel) -> bool {
         use Component::*;
         match channel {
@@ -100,7 +101,7 @@ impl Block {
                 Battery | Light | Motor | Pump | Sensor | Display | Switch
             ),
             Channel::Fluid | Channel::Steam => matches!(self.kind, Pump | Valve | Motor),
-            Channel::Air => matches!(self.kind, Vent | Valve | Pump),
+            Channel::Air => matches!(self.kind, Valve | Pump),
             Channel::Torque => matches!(self.kind, Shaft | Motor | Pump),
         }
     }
@@ -212,11 +213,10 @@ impl Workbench {
                         Tool::Window
                     }
                 }
-                Hatch | Vent | Stairs => {
+                Hatch | Stairs => {
                     b[2] = a[2];
                     match block.kind {
                         Hatch => Tool::Hatch,
-                        Vent => Tool::Vent,
                         _ => Tool::Stairs,
                     }
                 }

@@ -20,14 +20,23 @@ pub enum ReplayInput {
     /// Задать тягу/руль (`world.controls`).
     Controls(Controls),
     /// Поставить приказ damage-control (`ShipWorld::queue_order`, ПАКЕТ 007).
-    Order { order: Order, delay_s: f64 },
+    Order {
+        order: Order,
+        delay_s: f64,
+    },
     /// Сдвинуть груз (`MassProperties::shift_cargo_transverse`, ПАКЕТ 010).
-    ShiftCargo { weight_kg: f64, dy_m: f64 },
+    ShiftCargo {
+        weight_kg: f64,
+        dy_m: f64,
+    },
     /// Пробоина напрямую (`FloodingNetwork::breach`, сценарии/отладка, ПАКЕТ 010).
     MakeBreach {
         compartment: usize,
         area_m2: f64,
         z_m: f64,
+    },
+    SmokeTest {
+        cell: usize,
     },
     /// Задать упрощённую поверхность моря (`world.sea`, ПАКЕТ 010).
     Sea(SeaSurface),
@@ -73,6 +82,12 @@ impl ReplayInput {
             }
             ReplayInput::ShiftCargo { weight_kg, dy_m } => {
                 world.mass = world.mass.shift_cargo_transverse(*weight_kg, *dy_m);
+            }
+            ReplayInput::SmokeTest { cell } => {
+                return world
+                    .flooding
+                    .as_mut()
+                    .is_some_and(|net| net.smoke_test(*cell))
             }
             ReplayInput::MakeBreach {
                 compartment,

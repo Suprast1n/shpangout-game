@@ -161,6 +161,30 @@ fn main() {
         );
     }
 
+    {
+        let mut n = FloodingNetwork::new(-1.);
+        n.spatial = true;
+        n.add_compartment(Compartment::new("каюта", 1., 1., 0., 2.));
+        n.add_opening(Opening::new(
+            "проём",
+            Port::Sea,
+            Port::Compartment(0),
+            1.,
+            2.,
+            OpeningKind::Passage,
+        ));
+        n.smoke_test(0);
+        n.step(2.);
+        add(
+            "воздух",
+            "вынос примеси за 2 с",
+            "г",
+            1000. * n.compartments[0].smoke_kg,
+            10. * (-0.15_f64).exp(),
+            1e-10,
+        );
+    }
+
     // Эталон интеграла Торричелли: 1 м ширины, нижние 0.5 м двери под водой.
     {
         let mut net = FloodingNetwork::new(1.);

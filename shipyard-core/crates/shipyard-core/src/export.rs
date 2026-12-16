@@ -233,6 +233,8 @@ pub struct DebrisDto {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CompartmentDto {
+    #[serde(default)]
+    pub smoke_g: f64,
     /// Границы расчётной ячейки для плана живучести.
     #[serde(default)]
     pub bounds_m: [f64; 6],
@@ -474,6 +476,7 @@ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> Floodi
         compartments: status
             .iter()
             .map(|c| CompartmentDto {
+                smoke_g: net.compartments[c.index].smoke_kg * 1000.,
                 bounds_m: {
                     let cell = &net.compartments[c.index];
                     [

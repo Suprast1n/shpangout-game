@@ -333,6 +333,7 @@ impl FloodingNetwork {
             self.last_net_flow[i] = (c.water - start_water[i]) / dt;
         }
         if self.spatial {
+            self.exchange_air(dt);
             self.history
                 .extend(events.iter().map(|e| (e.time, e.detail.clone())));
         }

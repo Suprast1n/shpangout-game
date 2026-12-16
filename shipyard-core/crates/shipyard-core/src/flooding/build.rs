@@ -73,6 +73,7 @@ impl FloodingNetwork {
         if let Some(w) = &hull.workbench {
             w.hydraulic_parts(&mut geometry);
         }
+        geometry.retain(|p| p.a[2] <= hull.depth() && p.b[2] >= hull.min_y());
         let parts = &geometry;
         let points = hull
             .frames
@@ -117,7 +118,10 @@ impl FloodingNetwork {
                                 && p.covers(1, xy[1])
                         })
                         .map(|p| p.a[2])
-                        .filter(|&z| horizontal(parts, xy, z) != Some(Tool::Stairs)),
+                        .filter(|&z| {
+                            horizontal(parts, xy, z) != Some(Tool::Stairs)
+                                && horizontal(parts, xy, z) != Some(Tool::Cut)
+                        }),
                 );
                 let mut column: Vec<Layer> = Vec::new();
                 for z in levels.windows(2) {
@@ -233,16 +237,14 @@ impl FloodingNetwork {
             use crate::geometry::{Channel, Component};
             for b in &w.blocks {
                 let on = b.active || w.connected(b.id, Channel::Bool, Component::Switch);
-                if matches!(b.kind, Component::Door | Component::Hatch | Component::Vent) {
+                if matches!(b.kind, Component::Door | Component::Hatch) {
                     for o in &mut net.openings {
                         let Some([x, y]) = o.xy else {
                             continue;
                         };
                         if matches!(
                             (b.kind, o.kind),
-                            (Component::Door, Kind::Door)
-                                | (Component::Hatch, Kind::Hatch)
-                                | (Component::Vent, Kind::Vent)
+                            (Component::Door, Kind::Door) | (Component::Hatch, Kind::Hatch)
                         ) && [x, y, o.z]
                             .iter()
                             .enumerate()
@@ -271,6 +273,7 @@ impl FloodingNetwork {
         let (kind, name) = match cover {
             Some(Tool::Hatch) => (Kind::Hatch, "Люк"),
             Some(Tool::Vent) => (Kind::Vent, "Вентиляция"),
+            Some(Tool::Cut) => (Kind::Passage, "Проём"),
             Some(Tool::Stairs) => (Kind::Passage, "Лестница"),
             _ => (Kind::Passage, "Открытый верх"),
         };
