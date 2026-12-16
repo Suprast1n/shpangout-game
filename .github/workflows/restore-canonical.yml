@@ -1,0 +1,56 @@
+name: Rebuild canonical source tree
+
+on:
+  push:
+    branches:
+      - ops/restore-canonical-runner
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Rebuild the canonical tree from verified patch series
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          mkdir -p /tmp/shpangout-patches /tmp/shpangout-canonical
+          git show 96feacf3bcbaadefa79efac431a1b159a0be7c1e:PACKAGE-003-004-005-006-007-008-009-combined.patch \
+            > /tmp/shpangout-patches/003-009.patch
+          cp PACKAGE-010-phase5-structure-ui.patch /tmp/shpangout-patches/010.patch
+          cp PACKAGE-011-editor-v1.patch /tmp/shpangout-patches/011.patch
+
+          git checkout --detach 135136c0155c6b00839290f6cd4e36ae6bce15c0
+          git am /tmp/shpangout-patches/003-009.patch
+          git am /tmp/shpangout-patches/010.patch
+          test "$(git rev-parse HEAD^{tree})" = "b65190d01754613c3fd2f98e2fb3747106941a63"
+          git am /tmp/shpangout-patches/011.patch
+          test "$(git rev-parse HEAD^{tree})" = "47cf9a265ec3862524316ceb342316a44f68cdc4"
+
+          # Keep the canonical project files and root-level CI/ignore files.
+          cp -a repo/. /tmp/shpangout-canonical/
+          cp -a .github /tmp/shpangout-canonical/
+          cp .gitignore /tmp/shpangout-canonical/
+
+          # Build the restored tree as a normal commit on top of current main.
+          git fetch origin main
+          git checkout -B restore/canonical-tree origin/main
+          git ls-files -z | xargs -0 -r git rm -f --
+          git clean -fdx
+          cp -a /tmp/shpangout-canonical/. .
+          git add -A
+          git commit -m "chore: restore canonical project tree and integrate packages 003-011"
+          git push origin HEAD:refs/heads/restore/canonical-tree
