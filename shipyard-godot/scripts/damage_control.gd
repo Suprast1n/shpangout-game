@@ -128,6 +128,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_load_weak_demo()
 			KEY_F11:
 				get_tree().change_scene_to_file("res://scenes/editor.tscn")
+			KEY_ESCAPE:
+				_confirm_main_menu()
 
 func _sync_ocean() -> void:
 	var p: PackedFloat64Array = ship.wave_params()
@@ -598,3 +600,17 @@ func _run_replay_verify() -> void:
 		else:
 			replay_label.text = "Replay: расхождение на тике %d" % int(mm)
 	print(replay_label.text)
+
+
+func _confirm_main_menu() -> void:
+	if get_node_or_null("ReturnToMenu") != null:
+		return
+	var dialog := ConfirmationDialog.new()
+	dialog.name = "ReturnToMenu"
+	dialog.title = "Завершить испытание"
+	dialog.dialog_text = "Текущая симуляция будет завершена. Вернуться в меню?"
+	dialog.confirmed.connect(func(): get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
+	dialog.confirmed.connect(dialog.queue_free)
+	dialog.canceled.connect(dialog.queue_free)
+	add_child(dialog)
+	dialog.popup_centered()
