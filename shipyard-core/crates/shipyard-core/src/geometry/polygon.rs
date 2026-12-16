@@ -120,9 +120,7 @@ pub fn perimeter(poly: &[Point2D]) -> f64 {
     if n < 2 {
         return 0.0;
     }
-    (0..n)
-        .map(|i| (poly[(i + 1) % n] - poly[i]).length())
-        .sum()
+    (0..n).map(|i| (poly[(i + 1) % n] - poly[i]).length()).sum()
 }
 
 pub fn bounds(poly: &[Point2D]) -> Bounds {
@@ -193,7 +191,12 @@ pub fn mirror_starboard_half(half: &[Point2D]) -> Vec<Point2D> {
     for p in half.iter().rev() {
         let m = Point2D::new(-p.x, p.y);
         // Не дублируем точки, лежащие на ДП.
-        if m.x.abs() < 1e-12 && out.last().map(|l| (l.y - m.y).abs() < 1e-12).unwrap_or(false) {
+        if m.x.abs() < 1e-12
+            && out
+                .last()
+                .map(|l| (l.y - m.y).abs() < 1e-12)
+                .unwrap_or(false)
+        {
             continue;
         }
         out.push(m);

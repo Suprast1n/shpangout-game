@@ -77,7 +77,7 @@ impl FloodingNetwork {
         if la.max(lb) <= o.z + 1e-12 {
             return 0.0;
         }
-        self.orifice_flow(o.a, o.b, o.area, o.cd, o.z)
+        self.orifice_flow(o.a, o.b, o.effective_area(), o.cd, o.z)
     }
 
     #[inline]
@@ -129,9 +129,13 @@ impl FloodingNetwork {
     /// Перенос объёма с ограничением по донору и приёмнику. Возвращает перенесённый объём.
     fn transfer(&mut self, a: Port, b: Port, mut dv: f64, z: f64) -> f64 {
         if dv > 0.0 {
-            dv = dv.min(self.donor_available(a, z)).min(self.receiver_free(b));
+            dv = dv
+                .min(self.donor_available(a, z))
+                .min(self.receiver_free(b));
         } else if dv < 0.0 {
-            dv = -((-dv).min(self.donor_available(b, z)).min(self.receiver_free(a)));
+            dv = -((-dv)
+                .min(self.donor_available(b, z))
+                .min(self.receiver_free(a)));
         } else {
             return 0.0;
         }
@@ -175,8 +179,8 @@ impl FloodingNetwork {
             .map(|c| c.volume())
             .fold(f64::INFINITY, f64::min)
             .max(1e-6);
-        let n_sub = (((max_q * dt) / (MAX_FILL_STEP * min_vol)).ceil() as usize)
-            .clamp(1, MAX_SUBSTEPS);
+        let n_sub =
+            (((max_q * dt) / (MAX_FILL_STEP * min_vol)).ceil() as usize).clamp(1, MAX_SUBSTEPS);
         let h = dt / n_sub as f64;
 
         let start_water: Vec<f64> = self.compartments.iter().map(|c| c.water).collect();
@@ -347,10 +351,18 @@ mod tests {
         let (l, b, h0) = (4.0, 3.0, 2.0);
         let (cd, area) = (0.7, 0.02);
         let mut net = FloodingNetwork::new(0.0);
-        let tank = net.add_compartment(Compartment::new("Танк", l, b, 0.0, 3.0).with_water(l * b * h0));
+        let tank =
+            net.add_compartment(Compartment::new("Танк", l, b, 0.0, 3.0).with_water(l * b * h0));
         net.add_opening(
-            Opening::new("Донное отверстие", Port::Compartment(tank), Port::Sea, area, 0.0, OpeningKind::Valve)
-                .with_cd(cd),
+            Opening::new(
+                "Донное отверстие",
+                Port::Compartment(tank),
+                Port::Sea,
+                area,
+                0.0,
+                OpeningKind::Valve,
+            )
+            .with_cd(cd),
         );
         let t_exp = analytic_drain_time(l * b, h0, cd, area);
         let dt = 0.02;
@@ -382,7 +394,14 @@ mod tests {
         let mut net = FloodingNetwork::new(0.0);
         let a = net.add_compartment(Compartment::new("A", 4.0, 3.0, 0.0, 3.0).with_water(24.0));
         let b = net.add_compartment(Compartment::new("B", 4.0, 3.0, 0.0, 3.0).with_water(0.0));
-        net.add_opening(Opening::new("Клапан", Port::Compartment(a), Port::Compartment(b), 0.05, 0.0, OpeningKind::Valve));
+        net.add_opening(Opening::new(
+            "Клапан",
+            Port::Compartment(a),
+            Port::Compartment(b),
+            0.05,
+            0.0,
+            OpeningKind::Valve,
+        ));
         let total0 = net.total_water();
         net.run(120.0, 0.05);
         let la = net.compartments[a].level();
@@ -422,11 +441,21 @@ mod tests {
             }
         }
         let w_exp = 0.5 * (lo + hi);
-        assert!((w_num - w_exp).abs() < 1e-3 * v, "w_num={w_num} w_exp={w_exp}");
+        assert!(
+            (w_num - w_exp).abs() < 1e-3 * v,
+            "w_num={w_num} w_exp={w_exp}"
+        );
         assert!(w_num < v * 0.5, "воздушный карман должен остановить воду");
 
         // Открыли вентиляцию → отсек заполняется до ватерлинии.
-        net.add_opening(Opening::new("Вентиляция", Port::Compartment(c), Port::Sea, 0.05, height, OpeningKind::Vent));
+        net.add_opening(Opening::new(
+            "Вентиляция",
+            Port::Compartment(c),
+            Port::Sea,
+            0.05,
+            height,
+            OpeningKind::Vent,
+        ));
         net.run(900.0, 0.05);
         let level = net.compartments[c].level();
         assert!((level - sea).abs() < 0.02, "level={level} sea={sea}");
@@ -441,10 +470,17 @@ mod tests {
         net.add_bulkhead(Bulkhead::new("ПБ-1", a, b, 1.5, 0.0));
         net.breach(a, 0.08, 0.0);
         let events = net.run(400.0, 0.05);
-        assert!(events.iter().any(|e| e.kind == FloodEventKind::BulkheadDeformed));
-        let rupture = events.iter().find(|e| e.kind == FloodEventKind::BulkheadRuptured);
+        assert!(events
+            .iter()
+            .any(|e| e.kind == FloodEventKind::BulkheadDeformed));
+        let rupture = events
+            .iter()
+            .find(|e| e.kind == FloodEventKind::BulkheadRuptured);
         assert!(rupture.is_some(), "переборка должна сорваться");
-        assert!(net.compartments[b].water > 1.0, "отсек B должен затопляться");
+        assert!(
+            net.compartments[b].water > 1.0,
+            "отсек B должен затопляться"
+        );
         // Времена событий монотонны.
         for w in events.windows(2) {
             assert!(w[1].time >= w[0].time);
@@ -477,7 +513,11 @@ mod tests {
         );
         assert!(net.energy_j > 0.0);
         // Приток компенсируется насосом: уровень больше не растёт.
-        assert!(net.last_net_flow[c].abs() < 1e-3, "q={}", net.last_net_flow[c]);
+        assert!(
+            net.last_net_flow[c].abs() < 1e-3,
+            "q={}",
+            net.last_net_flow[c]
+        );
     }
 
     /// Энергобюджет режет производительность насосов.
@@ -502,7 +542,14 @@ mod tests {
         let mut net = FloodingNetwork::new(2.0);
         let a = net.add_compartment(Compartment::new("A", 4.0, 6.0, 0.0, 3.0));
         let b = net.add_compartment(Compartment::new("B", 4.0, 6.0, 0.0, 3.0));
-        net.add_opening(Opening::new("Дверь-1", Port::Compartment(a), Port::Compartment(b), 0.6, 0.0, OpeningKind::Door));
+        net.add_opening(Opening::new(
+            "Дверь-1",
+            Port::Compartment(a),
+            Port::Compartment(b),
+            0.6,
+            0.0,
+            OpeningKind::Door,
+        ));
         net.breach(a, 0.05, 0.0);
         assert!(net.set_opening_open("Дверь-1", false));
         net.run(300.0, 0.05);
@@ -521,7 +568,14 @@ mod tests {
             let mut net = FloodingNetwork::new(2.0);
             let a = net.add_compartment(Compartment::new("A", 4.0, 6.0, 0.0, 3.0));
             let b = net.add_compartment(Compartment::new("B", 5.0, 6.0, 0.0, 3.0).sealed());
-            net.add_opening(Opening::new("Дверь", Port::Compartment(a), Port::Compartment(b), 0.3, 0.2, OpeningKind::Door));
+            net.add_opening(Opening::new(
+                "Дверь",
+                Port::Compartment(a),
+                Port::Compartment(b),
+                0.3,
+                0.2,
+                OpeningKind::Door,
+            ));
             net.add_bulkhead(Bulkhead::new("ПБ", a, b, 1.2, 0.0));
             net.breach(a, 0.06, 0.0);
             net
@@ -543,7 +597,14 @@ mod tests {
         let a = net.add_compartment(Compartment::new("A", 3.0, 4.0, 0.0, 2.0));
         let b = net.add_compartment(Compartment::new("B", 3.0, 4.0, 0.0, 2.0).sealed());
         net.breach(a, 0.5, 0.0);
-        net.add_opening(Opening::new("Люк", Port::Compartment(a), Port::Compartment(b), 0.5, 0.0, OpeningKind::Hatch));
+        net.add_opening(Opening::new(
+            "Люк",
+            Port::Compartment(a),
+            Port::Compartment(b),
+            0.5,
+            0.0,
+            OpeningKind::Hatch,
+        ));
         for _ in 0..2000 {
             net.step(0.1);
             for c in &net.compartments {

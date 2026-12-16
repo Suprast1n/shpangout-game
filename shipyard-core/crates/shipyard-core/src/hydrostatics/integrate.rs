@@ -18,7 +18,9 @@ pub enum IntegrationRule {
 
 fn check(xs: &[f64], ys: &[f64], rule: IntegrationRule) -> Result<()> {
     if xs.len() != ys.len() {
-        return Err(CoreError::Invalid("длины массивов станций и значений не совпадают"));
+        return Err(CoreError::Invalid(
+            "длины массивов станций и значений не совпадают",
+        ));
     }
     if xs.len() < 2 {
         return Err(CoreError::TooFewPoints {
@@ -55,16 +57,16 @@ pub fn integrate(xs: &[f64], ys: &[f64], rule: IntegrationRule) -> Result<f64> {
     match rule {
         IntegrationRule::Trapezoid => {
             let mut s = 0.0;
-            for i in 0..n - 1 {
-                s += 0.5 * (ys[i] + ys[i + 1]) * (xs[i + 1] - xs[i]);
+            for (y, x) in ys.windows(2).zip(xs.windows(2)) {
+                s += 0.5 * (y[0] + y[1]) * (x[1] - x[0]);
             }
             Ok(s)
         }
         IntegrationRule::Simpson => {
             let h = (xs[n - 1] - xs[0]) / (n - 1) as f64;
             let mut s = ys[0] + ys[n - 1];
-            for i in 1..n - 1 {
-                s += if i % 2 == 1 { 4.0 } else { 2.0 } * ys[i];
+            for (i, &y) in ys.iter().enumerate().take(n - 1).skip(1) {
+                s += if i % 2 == 1 { 4.0 } else { 2.0 } * y;
             }
             Ok(s * h / 3.0)
         }
@@ -108,9 +110,7 @@ mod tests {
     use super::*;
 
     fn grid(a: f64, b: f64, n: usize) -> Vec<f64> {
-        (0..=n)
-            .map(|i| a + (b - a) * i as f64 / n as f64)
-            .collect()
+        (0..=n).map(|i| a + (b - a) * i as f64 / n as f64).collect()
     }
 
     /// Эталон: ∫₀¹ x² dx = 1/3. Симпсон точен, трапеции дают ровно +h²/6.
@@ -161,7 +161,11 @@ mod tests {
             let cum = cumulative(&xs, &ys, rule).unwrap();
             for (x, f) in xs.iter().zip(&cum) {
                 let exact = 1.0 - x.cos();
-                let tol = if rule == IntegrationRule::Simpson { 1e-6 } else { 1e-3 };
+                let tol = if rule == IntegrationRule::Simpson {
+                    1e-6
+                } else {
+                    1e-3
+                };
                 assert!((f - exact).abs() < tol, "rule={rule:?} x={x}");
             }
             // Кумулятивный интеграл в конце = полный интеграл.

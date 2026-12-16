@@ -6,16 +6,18 @@
 //!
 //! Запуск: `cargo run -p shipyard-harness`
 
-use shipyard_core::flooding::{Compartment, FloodingNetwork, Opening, OpeningKind, Port, Pump};
-use shipyard_core::geometry::{
-    clip_half_plane, section_properties, HalfPlane, Hull, Point2D,
+use shipyard_core::flooding::{
+    Bulkhead, Compartment, FloodingNetwork, HullStatus, ImpactEvent, ImpactField, ImpactMaterials,
+    ImpactShape, Opening, OpeningKind, Port, Pump,
 };
+use shipyard_core::geometry::{clip_half_plane, section_properties, HalfPlane, Hull, Point2D};
 use shipyard_core::hydrostatics::{
     self, compute, gz, solve_float, solve_heel, solve_sinkage, solve_trim, IntegrationRule,
     MassProperties, SeaSurface, WaterPlane,
 };
 use shipyard_core::simulation::{Damping, ShipWorld};
 use shipyard_core::structure::{thin_wall_uniform, BeamModel, PointLoad};
+use shipyard_core::wave::WaveField;
 use shipyard_core::{AIR_GAMMA, GRAVITY, P_ATM, RHO_SEAWATER};
 
 const L: f64 = 20.0;
@@ -54,8 +56,20 @@ fn mass() -> f64 {
 
 fn main() {
     let mut cases: Vec<Case> = Vec::new();
-    let mut add = |group: &'static str, name: &str, unit: &'static str, numeric: f64, analytic: f64, tol: f64| {
-        cases.push(Case { group, name: name.to_string(), unit, numeric, analytic, tol });
+    let mut add = |group: &'static str,
+                   name: &str,
+                   unit: &'static str,
+                   numeric: f64,
+                   analytic: f64,
+                   tol: f64| {
+        cases.push(Case {
+            group,
+            name: name.to_string(),
+            unit,
+            numeric,
+            analytic,
+            tol,
+        });
     };
 
     // ---------- ГЕОМЕТРИЯ ----------
@@ -66,50 +80,157 @@ fn main() {
         Point2D::new(-3.0, 3.0),
     ];
     let s = section_properties(&rect);
-    add("геометрия", "площадь прямоугольника 6×3", "м²", s.area, 18.0, 1e-12);
-    add("геометрия", "I_x прямоугольника = b·h³/12", "м⁴", s.i_about_x, 6.0 * 27.0 / 12.0, 1e-12);
-    let tri = vec![Point2D::new(0.0, 0.0), Point2D::new(4.0, 0.0), Point2D::new(0.0, 3.0)];
+    add(
+        "геометрия",
+        "площадь прямоугольника 6×3",
+        "м²",
+        s.area,
+        18.0,
+        1e-12,
+    );
+    add(
+        "геометрия",
+        "I_x прямоугольника = b·h³/12",
+        "м⁴",
+        s.i_about_x,
+        6.0 * 27.0 / 12.0,
+        1e-12,
+    );
+    let tri = vec![
+        Point2D::new(0.0, 0.0),
+        Point2D::new(4.0, 0.0),
+        Point2D::new(0.0, 3.0),
+    ];
     let st = section_properties(&tri);
-    add("геометрия", "площадь треугольника = b·h/2", "м²", st.area, 6.0, 1e-12);
-    add("геометрия", "I_x треугольника = b·h³/36", "м⁴", st.i_about_x, 4.0 * 27.0 / 36.0, 1e-12);
+    add(
+        "геометрия",
+        "площадь треугольника = b·h/2",
+        "м²",
+        st.area,
+        6.0,
+        1e-12,
+    );
+    add(
+        "геометрия",
+        "I_x треугольника = b·h³/36",
+        "м⁴",
+        st.i_about_x,
+        4.0 * 27.0 / 36.0,
+        1e-12,
+    );
     let trap = vec![
         Point2D::new(-3.0, 0.0),
         Point2D::new(3.0, 0.0),
         Point2D::new(1.0, 4.0),
         Point2D::new(-1.0, 4.0),
     ];
-    add("геометрия", "площадь трапеции = (a+b)h/2", "м²", section_properties(&trap).area, (6.0 + 2.0) * 4.0 / 2.0, 1e-12);
+    add(
+        "геометрия",
+        "площадь трапеции = (a+b)h/2",
+        "м²",
+        section_properties(&trap).area,
+        (6.0 + 2.0) * 4.0 / 2.0,
+        1e-12,
+    );
     let heel = 0.2_f64;
     let heeled = section_properties(&clip_half_plane(&rect, &HalfPlane::heeled(heel, 1.0)));
-    add("клиппинг", "накренённое сечение A = B·d/cos φ", "м²", heeled.area, 6.0 / heel.cos(), 1e-10);
-    add("клиппинг", "погружённый + надводный = полный", "м²",
+    add(
+        "клиппинг",
+        "накренённое сечение A = B·d/cos φ",
+        "м²",
+        heeled.area,
+        6.0 / heel.cos(),
+        1e-10,
+    );
+    add(
+        "клиппинг",
+        "погружённый + надводный = полный",
+        "м²",
         section_properties(&clip_half_plane(&rect, &HalfPlane::upright(1.3))).area
             + section_properties(&clip_half_plane(&rect, &HalfPlane::upright(1.3).flipped())).area,
-        18.0, 1e-9);
+        18.0,
+        1e-9,
+    );
 
     // ---------- ГИДРОСТАТИКА ----------
     let hull = barge();
     let m = mass();
     let mp = MassProperties::new(m, KG);
     let h = compute(&hull, &WaterPlane::upright(T), RULE).unwrap();
-    add("гидростатика", "объём V = L·B·T", "м³", h.volume, L * B * T, 1e-9);
+    add(
+        "гидростатика",
+        "объём V = L·B·T",
+        "м³",
+        h.volume,
+        L * B * T,
+        1e-9,
+    );
     add("гидростатика", "ЦВ: KB = T/2", "м", h.kb, T / 2.0, 1e-12);
-    add("гидростатика", "площадь ватерлинии = L·B", "м²", h.awp, L * B, 1e-9);
-    add("гидростатика", "I_T = L·B³/12", "м⁴", h.i_t, L * B.powi(3) / 12.0, 1e-8);
-    add("гидростатика", "I_L = B·L³/12", "м⁴", h.i_l, B * L.powi(3) / 12.0, 1e-7);
-    add("гидростатика", "BM = B²/(12T)", "м", h.bm_t, B * B / (12.0 * T), 1e-12);
+    add(
+        "гидростатика",
+        "площадь ватерлинии = L·B",
+        "м²",
+        h.awp,
+        L * B,
+        1e-9,
+    );
+    add(
+        "гидростатика",
+        "I_T = L·B³/12",
+        "м⁴",
+        h.i_t,
+        L * B.powi(3) / 12.0,
+        1e-8,
+    );
+    add(
+        "гидростатика",
+        "I_L = B·L³/12",
+        "м⁴",
+        h.i_l,
+        B * L.powi(3) / 12.0,
+        1e-7,
+    );
+    add(
+        "гидростатика",
+        "BM = B²/(12T)",
+        "м",
+        h.bm_t,
+        B * B / (12.0 * T),
+        1e-12,
+    );
     let draft = solve_sinkage(&hull, 0.0, 0.0, m, RHO_SEAWATER, RULE).unwrap();
-    add("гидростатика", "осадка T = m/(ρ·L·B)", "м", draft, m / (RHO_SEAWATER * L * B), 1e-9);
+    add(
+        "гидростатика",
+        "осадка T = m/(ρ·L·B)",
+        "м",
+        draft,
+        m / (RHO_SEAWATER * L * B),
+        1e-9,
+    );
     let float = solve_float(&hull, &mp, RHO_SEAWATER, RULE).unwrap();
     let gm_an = T / 2.0 + B * B / (12.0 * T) - KG;
-    add("остойчивость", "GM = KB + BM − KG", "м", float.gm, gm_an, 1e-9);
+    add(
+        "остойчивость",
+        "GM = KB + BM − KG",
+        "м",
+        float.gm,
+        gm_an,
+        1e-9,
+    );
 
     let bm = B * B / (12.0 * T);
     for deg in [10.0_f64, 15.0] {
         let a = deg.to_radians();
         let num = gz(&hull, &mp, RHO_SEAWATER, a, 0.0, RULE).unwrap();
         let exact = a.sin() * (gm_an + 0.5 * bm * a.tan().powi(2));
-        add("остойчивость", &format!("GZ wall-sided при {deg:.0}°"), "м", num, exact, 1e-8);
+        add(
+            "остойчивость",
+            &format!("GZ wall-sided при {deg:.0}°"),
+            "м",
+            num,
+            exact,
+            1e-8,
+        );
     }
 
     let (w_cargo, dy) = (10_000.0_f64, 3.0_f64);
@@ -121,9 +242,20 @@ fn main() {
     let (mut lo, mut hi) = (0.0, 1.0);
     for _ in 0..200 {
         let mid = 0.5 * (lo + hi);
-        if f(mid) > 0.0 { hi = mid } else { lo = mid }
+        if f(mid) > 0.0 {
+            hi = mid
+        } else {
+            lo = mid
+        }
     }
-    add("остойчивость", "крен от груза 10 т × 3 м", "рад", heel_num, (0.5 * (lo + hi)).atan(), 1e-7);
+    add(
+        "остойчивость",
+        "крен от груза 10 т × 3 м",
+        "рад",
+        heel_num,
+        (0.5 * (lo + hi)).atan(),
+        1e-7,
+    );
 
     let (w_l, dx) = (10_000.0_f64, 5.0_f64);
     let shifted_l = mp.shift_cargo_longitudinal(w_l, dx);
@@ -136,48 +268,123 @@ fn main() {
         tan_t = lcg / (gm_l + 0.5 * bm_l * tan_t * tan_t);
     }
     // Симпсон: ∫A·x dx квадратичен, трапеции на 11 станциях дают ~2% ошибки LCF.
-    let trim_num = solve_trim(&hull, &shifted_l, RHO_SEAWATER, 0.0, IntegrationRule::Simpson).unwrap();
-    add("остойчивость", "дифферент: tan θ·(GM_L+½BM_L tan²θ)=LCG", "рад", trim_num, tan_t.atan(), 1e-9);
+    let trim_num = solve_trim(
+        &hull,
+        &shifted_l,
+        RHO_SEAWATER,
+        0.0,
+        IntegrationRule::Simpson,
+    )
+    .unwrap();
+    add(
+        "остойчивость",
+        "дифферент: tan θ·(GM_L+½BM_L tan²θ)=LCG",
+        "рад",
+        trim_num,
+        tan_t.atan(),
+        1e-9,
+    );
     let trim_trap = solve_trim(&hull, &shifted_l, RHO_SEAWATER, 0.0, RULE).unwrap();
-    add("остойчивость", "дифферент на трапециях (11 станций)", "рад", trim_trap, tan_t.atan(), 5e-4);
+    add(
+        "остойчивость",
+        "дифферент на трапециях (11 станций)",
+        "рад",
+        trim_trap,
+        tan_t.atan(),
+        5e-4,
+    );
 
     let (tl, tb) = (6.0_f64, 4.0_f64);
     let fs = hydrostatics::rect_free_surface_inertia(tl, tb);
-    add("остойчивость", "ΔGM свободной поверхности = i/V", "м",
-        hydrostatics::free_surface_correction(fs, L * B * T), (tl * tb.powi(3) / 12.0) / (L * B * T), 1e-14);
+    add(
+        "остойчивость",
+        "ΔGM свободной поверхности = i/V",
+        "м",
+        hydrostatics::free_surface_correction(fs, L * B * T),
+        (tl * tb.powi(3) / 12.0) / (L * B * T),
+        1e-14,
+    );
 
     // ---------- ПРОЧНОСТЬ ----------
     let t_plate = 0.01;
     let shell = thin_wall_uniform(&rect, t_plate).unwrap();
     let i_an = t_plate * B * D * D / 2.0 + t_plate * D.powi(3) / 6.0;
-    add("прочность", "тонкостенный I = t·b·h²/2 + t·h³/6", "м⁴", shell.i_about_x, i_an, 1e-12);
-    add("прочность", "Z = I/(h/2)", "м³", shell.z_deck, i_an / (D / 2.0), 1e-12);
+    add(
+        "прочность",
+        "тонкостенный I = t·b·h²/2 + t·h³/6",
+        "м⁴",
+        shell.i_about_x,
+        i_an,
+        1e-12,
+    );
+    add(
+        "прочность",
+        "Z = I/(h/2)",
+        "м³",
+        shell.z_deck,
+        i_an / (D / 2.0),
+        1e-12,
+    );
 
     let q0 = 1e5_f64;
     let k = std::f64::consts::TAU / L;
     let xs: Vec<f64> = (0..=200).map(|i| L * i as f64 / 200.0).collect();
     let u: Vec<f64> = xs.iter().map(|x| q0 * (k * x).cos()).collect();
-    let (_, mom) = shipyard_core::structure::shear_moment(&xs, &u, IntegrationRule::Simpson).unwrap();
+    let (_, mom) =
+        shipyard_core::structure::shear_moment(&xs, &u, IntegrationRule::Simpson).unwrap();
     let m_mid_exact = 2.0 * q0 / (k * k);
     // Ошибка ~1.6e-8 отн. — это двойное кумулятивное интегрирование Симпсоном.
-    add("прочность", "M на миделе = 2q₀/k² (эпюра)", "Н·м", mom[100], m_mid_exact, 1e-7 * m_mid_exact);
+    add(
+        "прочность",
+        "M на миделе = 2q₀/k² (эпюра)",
+        "Н·м",
+        mom[100],
+        m_mid_exact,
+        1e-7 * m_mid_exact,
+    );
 
     let hull21 = Hull::barge("Баржа-21", L, B, D, 21);
     let loads = vec![
         PointLoad::from_mass(-L / 2.0, m * 0.45),
         PointLoad::from_mass(L / 2.0, m * 0.45),
     ];
-    let model = BeamModel::from_hull(&hull21, &WaterPlane::upright(T), &SeaSurface::Calm, &loads, RHO_SEAWATER, RULE).unwrap();
+    let model = BeamModel::from_hull(
+        &hull21,
+        &WaterPlane::upright(T),
+        &SeaSurface::Calm,
+        &loads,
+        RHO_SEAWATER,
+        RULE,
+    )
+    .unwrap();
     let rep = model.analyze(RULE).unwrap();
     let mid = rep.x.len() / 2;
-    add("прочность", "σ = M/Z на миделе", "Па", rep.sigma_deck[mid], -rep.moment[mid] / shell.z_deck, 1e-3);
+    add(
+        "прочность",
+        "σ = M/Z на миделе",
+        "Па",
+        rep.sigma_deck[mid],
+        -rep.moment[mid] / shell.z_deck,
+        1e-3,
+    );
 
     // ---------- ЗАТОПЛЕНИЕ ----------
     let (tl2, tb2, h0) = (4.0_f64, 3.0_f64, 2.0_f64);
     let (cd, hole) = (0.7_f64, 0.02_f64);
     let mut net = FloodingNetwork::new(0.0);
-    let tank = net.add_compartment(Compartment::new("Танк", tl2, tb2, 0.0, 3.0).with_water(tl2 * tb2 * h0));
-    net.add_opening(Opening::new("Дно", Port::Compartment(tank), Port::Sea, hole, 0.0, OpeningKind::Valve).with_cd(cd));
+    let tank = net
+        .add_compartment(Compartment::new("Танк", tl2, tb2, 0.0, 3.0).with_water(tl2 * tb2 * h0));
+    net.add_opening(
+        Opening::new(
+            "Дно",
+            Port::Compartment(tank),
+            Port::Sea,
+            hole,
+            0.0,
+            OpeningKind::Valve,
+        )
+        .with_cd(cd),
+    );
     let t_an = 2.0 * tl2 * tb2 * h0.sqrt() / (cd * hole * (2.0 * GRAVITY).sqrt());
     let dt = 0.02;
     let mut t_num = 0.0;
@@ -185,7 +392,14 @@ fn main() {
         net.step(dt);
         t_num += dt;
     }
-    add("затопление", "время слива (Торричелли)", "с", t_num, t_an, 0.01 * t_an);
+    add(
+        "затопление",
+        "время слива (Торричелли)",
+        "с",
+        t_num,
+        t_an,
+        0.01 * t_an,
+    );
 
     let (cl, cb, ch, sea) = (4.0_f64, 5.0_f64, 3.0_f64, 3.0_f64);
     let mut sealed = FloodingNetwork::new(sea);
@@ -193,13 +407,27 @@ fn main() {
     sealed.breach(sc, 0.05, 0.0);
     sealed.run(600.0, 0.05);
     let v = cl * cb * ch;
-    let fe = |w: f64| w / (cl * cb) + (P_ATM * (v / (v - w)).powf(AIR_GAMMA) - P_ATM) / (RHO_SEAWATER * GRAVITY) - sea;
+    let fe = |w: f64| {
+        w / (cl * cb) + (P_ATM * (v / (v - w)).powf(AIR_GAMMA) - P_ATM) / (RHO_SEAWATER * GRAVITY)
+            - sea
+    };
     let (mut a, mut b) = (0.0, v * 0.999);
     for _ in 0..200 {
         let mid = 0.5 * (a + b);
-        if fe(mid) > 0.0 { b = mid } else { a = mid }
+        if fe(mid) > 0.0 {
+            b = mid
+        } else {
+            a = mid
+        }
     }
-    add("затопление", "воздушный карман: объём воды", "м³", sealed.compartments[sc].water, 0.5 * (a + b), 1e-3 * v);
+    add(
+        "затопление",
+        "воздушный карман: объём воды",
+        "м³",
+        sealed.compartments[sc].water,
+        0.5 * (a + b),
+        1e-3 * v,
+    );
 
     let (cd2, area2, qp, sea2) = (0.7_f64, 0.03_f64, 0.05_f64, 2.0_f64);
     let mut pumped = FloodingNetwork::new(sea2);
@@ -210,12 +438,26 @@ fn main() {
     pumped.set_pump_on("Насос", true);
     pumped.run(4800.0, 0.1);
     let dh2 = (qp / (cd2 * area2)).powi(2) / (2.0 * GRAVITY);
-    add("затопление", "насос держит уровень = z_моря − Δh", "м",
-        pumped.compartments[pc].level(), sea2 - dh2, 0.02 * dh2);
+    add(
+        "затопление",
+        "насос держит уровень = z_моря − Δh",
+        "м",
+        pumped.compartments[pc].level(),
+        sea2 - dh2,
+        0.02 * dh2,
+    );
 
     // ---------- СИМУЛЯЦИЯ ----------
-    let mut world = ShipWorld::at_equilibrium(barge(), mp, RHO_SEAWATER, 1.0 / 240.0, RULE).unwrap();
-    add("симуляция", "равновесная осадка = m/(ρLB)", "м", world.draft(), m / (RHO_SEAWATER * L * B), 1e-8);
+    let mut world =
+        ShipWorld::at_equilibrium(barge(), mp, RHO_SEAWATER, 1.0 / 240.0, RULE).unwrap();
+    add(
+        "симуляция",
+        "равновесная осадка = m/(ρLB)",
+        "м",
+        world.draft(),
+        m / (RHO_SEAWATER * L * B),
+        1e-8,
+    );
     let t_heave = std::f64::consts::TAU * (m / (RHO_SEAWATER * GRAVITY * L * B)).sqrt();
     world.body.position.z += 0.15;
     let z_eq = -T + KG;
@@ -232,17 +474,1051 @@ fn main() {
     }
     let periods: Vec<f64> = cross.windows(2).map(|w| w[1] - w[0]).collect();
     let t_num = periods.iter().sum::<f64>() / periods.len().max(1) as f64;
-    add("симуляция", "период качки 2π√(m/ρgA)", "с", t_num, t_heave, 0.02 * t_heave);
+    add(
+        "симуляция",
+        "период качки 2π√(m/ρgA)",
+        "с",
+        t_num,
+        t_heave,
+        0.02 * t_heave,
+    );
 
-    let mut damped = ShipWorld::at_equilibrium(barge(), mp, RHO_SEAWATER, 1.0 / 240.0, RULE).unwrap();
+    let mut damped =
+        ShipWorld::at_equilibrium(barge(), mp, RHO_SEAWATER, 1.0 / 240.0, RULE).unwrap();
     damped.damping.linear.z = Damping::heave_fraction(m, RHO_SEAWATER, L * B, 0.5);
     damped.body.position.z += 0.3;
     damped.run(60.0);
-    add("симуляция", "затухание к аналитической осадке", "м", damped.draft(), T, 1e-3);
+    add(
+        "симуляция",
+        "затухание к аналитической осадке",
+        "м",
+        damped.draft(),
+        T,
+        1e-3,
+    );
+
+    // ---------- ВОЛНЕНИЕ (Герстнер) ----------
+    // Золотые значения вычислены независимо (Python, замкнутые формулы) для одной
+    // монохроматической компоненты: λ=12 м, θ=0, A=0.5 м, Q=0.6, φ=0; ω=√(g·k).
+    let wf = WaveField::monochromatic(12.0, 0.0, 0.5, 0.6, 0.0);
+    add(
+        "волнение",
+        "η(2,0,0) = A·cos(k·x)",
+        "м",
+        wf.elevation(2.0, 0.0, 0.0),
+        0.25000000000000006,
+        1e-12,
+    );
+    add(
+        "волнение",
+        "displacement_x(2,0,0) Герстнер",
+        "м",
+        wf.displacement(2.0, 0.0, 0.0)[0],
+        2.2598076211353315,
+        1e-12,
+    );
+    add(
+        "волнение",
+        "normal_z(2,0,0) аналитическая",
+        "—",
+        wf.normal(2.0, 0.0, 0.0)[2],
+        0.9786112175129585,
+        1e-12,
+    );
+    add(
+        "волнение",
+        "орбитальная v_z(2,0,0) = ∂η/t",
+        "м/с",
+        wf.orbital_velocity(2.0, 0.0, 0.0)[2],
+        0.9812062027857336,
+        1e-12,
+    );
+    add(
+        "волнение",
+        "η(0,0,1) = A·cos(−ω)",
+        "м",
+        wf.elevation(0.0, 0.0, 1.0),
+        -0.32027041506887327,
+        1e-12,
+    );
+
+    // ---------- УДАР / ЗАТОПЛЕНИЕ (ПАКЕТ 003) ----------
+    // Эталонный сценарий: баржа 20×6×3, три отсека, попадание 20 кг · 300 м/с
+    // в борт среднего отсека (снаряд, сталь 12 мм). Часть проверок — замкнутые
+    // формулы (радиус пробоя, Торричелли, число отсеков); времена затопления и
+    // потеря GM — золотые регрессионные значения связанной симуляции (6DOF + граф).
+    {
+        let hull = barge();
+        let mp = MassProperties::new(mass(), KG);
+        let mut w = ShipWorld::at_equilibrium(hull, mp, RHO_SEAWATER, 1.0 / 120.0, RULE).unwrap();
+        w.damping.linear.z = Damping::heave_fraction(mass(), RHO_SEAWATER, L * B, 0.5);
+        w.damping.angular.x = 3e6;
+        let mut net = FloodingNetwork::new(T);
+        let l = L / 3.0;
+        net.add_compartment(Compartment::new("Корма", l, B, 0.0, D).at_x(-L / 2.0));
+        net.add_compartment(Compartment::new("Средний", l, B, 0.0, D).at_x(-L / 2.0 + l));
+        net.add_compartment(Compartment::new("Нос", l, B, 0.0, D).at_x(-L / 2.0 + 2.0 * l));
+        net.add_bulkhead(Bulkhead::new("ПБ-1", 0, 1, 1.5, 0.0));
+        net.add_bulkhead(Bulkhead::new("ПБ-2", 1, 2, 1.5, 0.0));
+        let mut w = w.with_flooding(net, ImpactMaterials::default());
+
+        let ev = ImpactEvent {
+            position: shipyard_core::hydrostatics::Vec3::new(0.0, B / 2.0, 0.5),
+            normal: shipyard_core::hydrostatics::Vec3::new(0.0, 1.0, 0.0),
+            velocity_ms: shipyard_core::hydrostatics::Vec3::new(0.0, -300.0, 0.0),
+            mass_kg: 20.0,
+            shape: ImpactShape::Shell,
+            timestamp_s: 0.0,
+        };
+        let out = w.queue_impact(ev).unwrap();
+        let primary = out.breaches.iter().find(|b| b.primary).unwrap();
+
+        // Радиус главной пробоины — замкнутая формула (независимый эталон).
+        let e_primary =
+            ev.normal_energy() * (1.0 - ImpactField::default().fragment_energy_fraction);
+        let r_analytic = Compartment::puncture_radius(
+            e_primary,
+            &ImpactMaterials::default().hull,
+            ImpactMaterials::default().hull_thickness_m,
+            ev.shape.form_factor(),
+        );
+        add(
+            "удар",
+            "радиус главной пробоины (энергия → дыра)",
+            "м",
+            primary.radius_m,
+            r_analytic,
+            1e-12,
+        );
+        // Число пробитых отсеков: главный + два соседа (конструкция конуса).
+        add(
+            "удар",
+            "пробито отсеков (главный + 2 соседа)",
+            "шт",
+            out.breached_compartments.len() as f64,
+            3.0,
+            0.0,
+        );
+
+        // Начальный приток — Торричелли по главной пробоине (независимый эталон).
+        w.step();
+        let q_num = w.flooding.as_ref().unwrap().breach_inflow();
+        let dh0 = T - 0.0; // уровень моря 1 м, вода в отсеке ещё ~0
+        let q_analytic = 0.7 * primary.area_m2 * (2.0 * GRAVITY * dh0).sqrt();
+        add(
+            "удар",
+            "начальный приток (Торричелли)",
+            "м³/с",
+            q_num,
+            q_analytic,
+            0.05 * q_analytic,
+        );
+
+        // Связанная симуляция: время до 70% заполнения среднего и до Critical.
+        let dt = w.clock.dt;
+        let mut t70 = f64::NAN;
+        let mut gm_loss70 = f64::NAN;
+        let mut tcrit = f64::NAN;
+        for _ in 0..(3000.0 / dt) as usize {
+            w.step();
+            let net = w.flooding.as_ref().unwrap();
+            let fill = net.compartments[1].fill_fraction();
+            if t70.is_nan() && fill >= 0.70 {
+                t70 = w.clock.time();
+                let fs = net.free_surface_moment_sum();
+                gm_loss70 =
+                    shipyard_core::hydrostatics::free_surface_correction(fs, w.last_hydro.volume);
+            }
+            if tcrit.is_nan() && w.hull_status == HullStatus::Critical {
+                tcrit = w.clock.time();
+                break;
+            }
+        }
+        println!(
+            "[сценарий удара] t70={t70:.10} с, gm_loss70={gm_loss70:.10} м, tcrit={tcrit:.10} с"
+        );
+        // Золотые регрессионные значения связанной симуляции (зафиксированы один раз,
+        // сверяются при каждом прогоне; физика внутри проверяется аналитикой выше).
+        add(
+            "удар",
+            "время до 70% среднего отсека",
+            "с",
+            t70,
+            649.0666666667,
+            0.01,
+        );
+        add(
+            "удар",
+            "потеря GM на свободные поверхности (70%)",
+            "м",
+            gm_loss70,
+            1.4215058930,
+            1e-4,
+        );
+        add(
+            "удар",
+            "время до Critical (потеря запаса)",
+            "с",
+            tcrit,
+            1238.0500000000,
+            0.01,
+        );
+    }
+
+    // ---------- ПРОЧНОСТЬ / РАЗЛОМ / REPLAY (ПАКЕТ 004) ----------
+    // Эталонный сценарий: баржа 20×6×3 с ослабленной серединой (обшивка 1 мм, шов 0.3),
+    // груз по концам → перегиб. Разрыв только там, где σ > ultimate (не заскриптован).
+    // Часть проверок — аналитика (масса сегментов, наследование скорости), часть —
+    // золотые регрессионные (разлом в слабой зоне, replay покадрово).
+    {
+        use shipyard_core::hydrostatics::Vec3;
+        use shipyard_core::simulation::{record, replay, BlackBox, ReplayInput, ScheduledInput};
+        use shipyard_core::structure::DamageKind;
+
+        let weak_world = |with_flood: bool| -> ShipWorld {
+            let mut hull = Hull::barge("Слабая баржа", L, B, D, 21);
+            for f in &mut hull.frames[9..=11] {
+                f.plate_thickness = 0.001;
+                f.weld_quality = 0.3;
+            }
+            let mp = MassProperties::new(mass(), KG);
+            let w = ShipWorld::at_equilibrium(hull, mp, RHO_SEAWATER, 1.0 / 120.0, RULE).unwrap();
+            let cargo = vec![
+                PointLoad::from_mass(-L / 2.0, mass() * 0.5),
+                PointLoad::from_mass(L / 2.0, mass() * 0.5),
+            ];
+            let w = if with_flood {
+                let mut net = FloodingNetwork::new(T);
+                let l = L / 3.0;
+                net.add_compartment(Compartment::new("Корма", l, B, 0.0, D).at_x(-L / 2.0));
+                net.add_compartment(Compartment::new("Средний", l, B, 0.0, D).at_x(-L / 2.0 + l));
+                net.add_compartment(Compartment::new("Нос", l, B, 0.0, D).at_x(-L / 2.0 + 2.0 * l));
+                w.with_flooding(net, ImpactMaterials::default())
+            } else {
+                w
+            };
+            w.with_structure(cargo).unwrap()
+        };
+
+        // 1. Разрыв только в ослабленной зоне (σ > ultimate), не заскриптован.
+        let mut w = weak_world(false);
+        w.step();
+        let st = w.structure.as_ref().unwrap();
+        let out_of_zone = st
+            .log
+            .iter()
+            .filter(|e| !(9..=11).contains(&e.station_index))
+            .count();
+        let rupt_in_zone = st
+            .log
+            .iter()
+            .filter(|e| e.kind == DamageKind::Rupture && (9..=11).contains(&e.station_index))
+            .count();
+        let max_u = st.last_report.as_ref().unwrap().max_utilization;
+        add(
+            "прочность",
+            "повреждений вне ослабленной зоны",
+            "шт",
+            out_of_zone as f64,
+            0.0,
+            0.0,
+        );
+        add(
+            "прочность",
+            "разрыв в слабой зоне (σ>ultimate)",
+            "шт",
+            (rupt_in_zone >= 1) as u64 as f64,
+            1.0,
+            0.0,
+        );
+        add(
+            "прочность",
+            "использование прочности > предела",
+            "шт",
+            (max_u > 1.0) as u64 as f64,
+            1.0,
+            0.0,
+        );
+        println!("[сценарий разлома] max_utilization={max_u:.6}, разрывов в зоне={rupt_in_zone}, станции разрыва={:?}", st.beam.rupture_stations());
+
+        // 2. Разрыв сечения открывает пробоину по линии разрыва → затопление.
+        let mut wf = weak_world(true);
+        wf.step();
+        let has_breach = wf
+            .flooding
+            .as_ref()
+            .unwrap()
+            .openings
+            .iter()
+            .any(|o| o.kind == OpeningKind::Breach);
+        add(
+            "прочность",
+            "пробоина по линии разрыва открыта",
+            "шт",
+            has_breach as u64 as f64,
+            1.0,
+            0.0,
+        );
+        wf.run(5.0);
+        let water = wf.flooding.as_ref().unwrap().total_water();
+        add(
+            "прочность",
+            "затопление после разрыва (вода>0)",
+            "шт",
+            (water > 0.0) as u64 as f64,
+            1.0,
+            0.0,
+        );
+        println!("[сценарий разлома] вода после разрыва={water:.6} м³");
+
+        // 3. Кинематика разлома: масса сегментов = вес балки/g; скорость v + ω×r.
+        let mut wk = weak_world(false);
+        wk.step();
+        wk.body.velocity = Vec3::new(1.0, 0.0, -0.5);
+        wk.body.angular_velocity = Vec3::new(0.0, 0.1, 0.0);
+        let segs = wk.breakup_segments();
+        let seg_mass: f64 = segs.iter().map(|s| s.mass_kg).sum();
+        let stk = wk.structure.as_ref().unwrap();
+        let xs: Vec<f64> = stk.beam.stations.iter().map(|s| s.x).collect();
+        let wpm: Vec<f64> = stk.beam.stations.iter().map(|s| s.weight_per_m).collect();
+        let full_mass = hydrostatics::integrate(&xs, &wpm, RULE).unwrap() / GRAVITY;
+        add(
+            "прочность",
+            "масса сегментов = вес балки/g",
+            "кг",
+            seg_mass,
+            full_mass,
+            1e-6 * full_mass,
+        );
+        let mut v_err = 0.0_f64;
+        for s in &segs {
+            let cg = Vec3::new(s.cg_ship[0], s.cg_ship[1], s.cg_ship[2]);
+            let cgw = wk.origin_world() + wk.body.orientation.transform_vector(&cg);
+            let vexp = wk.body.velocity + wk.body.angular_velocity.cross(&(cgw - wk.body.position));
+            v_err = v_err
+                .max((s.velocity[0] - vexp.x).abs())
+                .max((s.velocity[1] - vexp.y).abs())
+                .max((s.velocity[2] - vexp.z).abs());
+        }
+        add(
+            "прочность",
+            "наследование скорости сегментов (v+ω×r)",
+            "м/с",
+            v_err,
+            0.0,
+            1e-9,
+        );
+
+        // 4. Replay: покадровая хеш-сверка двух прогонов (удар + прочность + затопление).
+        let build_replay = || weak_world(true);
+        let inputs = vec![ScheduledInput {
+            tick: 0,
+            input: ReplayInput::Impact(ImpactEvent {
+                position: Vec3::new(0.0, B / 2.0, 0.5),
+                normal: Vec3::new(0.0, 1.0, 0.0),
+                velocity_ms: Vec3::new(0.0, -300.0, 0.0),
+                mass_kg: 20.0,
+                shape: ImpactShape::Shell,
+                timestamp_s: 0.0,
+            }),
+        }];
+        let mut wr = build_replay();
+        let log = record(&mut wr, 240, &inputs);
+        let v = replay(build_replay, &log);
+        add(
+            "прочность",
+            "replay: покадровых расхождений",
+            "шт",
+            if v.ok { 0.0 } else { 1.0 },
+            0.0,
+            0.0,
+        );
+        add(
+            "прочность",
+            "replay: тиков сверено",
+            "шт",
+            v.ticks_compared as f64,
+            240.0,
+            0.0,
+        );
+
+        // 5. Чёрный ящик: кадры + цепочка причин.
+        let mut wb = weak_world(true);
+        let mut bb = BlackBox::new();
+        for _ in 0..120 {
+            wb.step();
+            bb.record(&wb);
+        }
+        add(
+            "прочность",
+            "чёрный ящик: кадров записано",
+            "шт",
+            bb.frames.len() as f64,
+            120.0,
+            0.0,
+        );
+        add(
+            "прочность",
+            "чёрный ящик: цепочка причин не пуста",
+            "шт",
+            (!bb.events.is_empty()) as u64 as f64,
+            1.0,
+            0.0,
+        );
+        println!(
+            "[чёрный ящик] событий={}, кадров={}",
+            bb.events.len(),
+            bb.frames.len()
+        );
+    }
+
+    // ---------- ОБЛОМКИ: L1-ДИНАМИКА ФРАГМЕНТОВ (ПАКЕТ 005) ----------
+    // После разлома фрагменты — самостоятельные тела: своя плавучесть, затопление,
+    // осадка. Сценарий: баржа 20×6×3, ослабленный шпангоут 10 (1 мм, шов 0.3), груз у
+    // середины → прогиб; срез каждого обломка уходит под воду → независимое затопление.
+    // Контакты обломков (L2/Rapier) — v9, вне пакета.
+    {
+        use shipyard_core::export::ship_state;
+        use shipyard_core::hydrostatics::Vec3;
+        use shipyard_core::simulation::{record, replay, BlackBox, DebrisField};
+
+        let debris_world = || -> ShipWorld {
+            let mut hull = Hull::barge("Слабая баржа", L, B, D, 21);
+            hull.frames[10].plate_thickness = 0.001;
+            hull.frames[10].weld_quality = 0.3;
+            let mp = MassProperties::new(mass(), KG);
+            let mut w =
+                ShipWorld::at_equilibrium(hull, mp, RHO_SEAWATER, 1.0 / 120.0, RULE).unwrap();
+            w.damping.linear.z = Damping::heave_fraction(mp.mass, RHO_SEAWATER, L * B, 0.5);
+            w.damping.angular = Vec3::new(3e6, 3e6, 1e6);
+            let mut net = FloodingNetwork::new(T);
+            let l = L / 3.0;
+            net.add_compartment(Compartment::new("Корма", l, B, 0.0, D).at_x(-L / 2.0));
+            net.add_compartment(Compartment::new("Средний", l, B, 0.0, D).at_x(-L / 2.0 + l));
+            net.add_compartment(Compartment::new("Нос", l, B, 0.0, D).at_x(-L / 2.0 + 2.0 * l));
+            let cargo = vec![
+                PointLoad::from_mass(-L / 100.0, mass() * 0.5),
+                PointLoad::from_mass(L / 100.0, mass() * 0.5),
+            ];
+            w.with_flooding(net, ImpactMaterials::default())
+                .with_structure(cargo)
+                .unwrap()
+                .with_breakup()
+        };
+
+        // 1. Разлом порождает фрагменты; число = разрезов + 1.
+        let mut w = debris_world();
+        w.step();
+        let field = w.debris.as_ref().expect("разлом должен породить обломки");
+        let n = field.fragments.len();
+        let cuts = w.structure.as_ref().unwrap().beam.rupture_stations().len();
+        add(
+            "обломки",
+            "число фрагментов = разрезов + 1",
+            "шт",
+            n as f64,
+            (cuts + 1) as f64,
+            0.0,
+        );
+        println!(
+            "[сценарий обломков] фрагментов={n}, разрезов={cuts}, разлом в {:.3} с",
+            field.broken_at_s
+        );
+
+        // 2. Сохранение сухой массы: Σ масс фрагментов = вес балки / g.
+        let stk = w.structure.as_ref().unwrap();
+        let xs: Vec<f64> = stk.beam.stations.iter().map(|s| s.x).collect();
+        let wpm: Vec<f64> = stk.beam.stations.iter().map(|s| s.weight_per_m).collect();
+        let full_mass = hydrostatics::integrate(&xs, &wpm, RULE).unwrap() / GRAVITY;
+        add(
+            "обломки",
+            "сохранение сухой массы",
+            "кг",
+            field.total_dry_mass(),
+            full_mass,
+            1e-6 * full_mass,
+        );
+
+        // 3. Наследование скорости v + ω×r: строим фрагменты напрямую (без интеграции).
+        let mut wk = debris_world();
+        wk.step();
+        wk.body.velocity = Vec3::new(1.0, 0.0, -0.5);
+        wk.body.angular_velocity = Vec3::new(0.0, 0.1, 0.0);
+        let cuts_k = wk.structure.as_ref().unwrap().beam.rupture_stations();
+        let field_k = DebrisField::from_world(&wk, &cuts_k).unwrap();
+        let mut v_err = 0.0_f64;
+        for f in &field_k.fragments {
+            let vexp = wk.body.velocity
+                + wk.body
+                    .angular_velocity
+                    .cross(&(f.body.position - wk.body.position));
+            v_err = v_err
+                .max((f.body.velocity.x - vexp.x).abs())
+                .max((f.body.velocity.y - vexp.y).abs())
+                .max((f.body.velocity.z - vexp.z).abs());
+        }
+        add(
+            "обломки",
+            "наследование скорости (v+ω×r)",
+            "м/с",
+            v_err,
+            0.0,
+            1e-9,
+        );
+
+        // 4–5. Независимое затопление и погружение фрагментов через срез.
+        let mut ws = debris_world();
+        ws.run(30.0);
+        let fs = ws.debris.as_ref().unwrap();
+        let water = fs.total_water();
+        let big_draft = fs.largest().unwrap().draft();
+        add(
+            "обломки",
+            "независимое затопление (вода>0)",
+            "шт",
+            (water > 0.0) as u64 as f64,
+            1.0,
+            0.0,
+        );
+        add(
+            "обломки",
+            "фрагмент тонет (осадка>T)",
+            "шт",
+            (big_draft > T + 0.05) as u64 as f64,
+            1.0,
+            0.0,
+        );
+        println!("[сценарий обломков] вода={water:.3} м³, осадка крупнейшего={big_draft:.3} м");
+
+        // 6. Детерминизм: два прогона → идентичный state_hash покадрово.
+        let mut a = debris_world();
+        let mut b = debris_world();
+        let mut hash_mismatch = 0.0_f64;
+        for _ in 0..720 {
+            a.step();
+            b.step();
+            if a.state_hash() != b.state_hash() {
+                hash_mismatch += 1.0;
+            }
+        }
+        add(
+            "обломки",
+            "детерминизм: расхождений хеша",
+            "шт",
+            hash_mismatch,
+            0.0,
+            0.0,
+        );
+
+        // 7. Replay через разлом: покадровая хеш-сверка.
+        let mut wr = debris_world();
+        let log = record(&mut wr, 240, &[]);
+        let v = replay(debris_world, &log);
+        add(
+            "обломки",
+            "replay: покадровых расхождений",
+            "шт",
+            if v.ok { 0.0 } else { 1.0 },
+            0.0,
+            0.0,
+        );
+        add(
+            "обломки",
+            "replay: тиков сверено",
+            "шт",
+            v.ticks_compared as f64,
+            240.0,
+            0.0,
+        );
+
+        // 8. DTO несёт обломки (для рендера в движке) и статус broken.
+        let dto = ship_state(&ws);
+        let dto_ok = !dto.debris.is_empty()
+            && dto
+                .flooding
+                .as_ref()
+                .map(|f| f.hull_status == "broken")
+                .unwrap_or(false);
+        add(
+            "обломки",
+            "DTO: обломки и статус broken",
+            "шт",
+            dto_ok as u64 as f64,
+            1.0,
+            0.0,
+        );
+
+        // 9. Чёрный ящик: событие разлома + число тел в кадрах.
+        let mut wb = debris_world();
+        let mut bb = BlackBox::new();
+        for _ in 0..120 {
+            wb.step();
+            bb.record(&wb);
+        }
+        let breakup_events = bb.events.iter().filter(|e| e.kind == "breakup").count();
+        let frag_in_frames = bb.frames.iter().any(|f| f.fragments > 1);
+        add(
+            "обломки",
+            "чёрный ящик: событие разлома",
+            "шт",
+            (breakup_events >= 1) as u64 as f64,
+            1.0,
+            0.0,
+        );
+        add(
+            "обломки",
+            "чёрный ящик: фрагменты в кадрах",
+            "шт",
+            frag_in_frames as u64 as f64,
+            1.0,
+            0.0,
+        );
+        println!(
+            "[обломки чёрный ящик] событий={}, кадров={}",
+            bb.events.len(),
+            bb.frames.len()
+        );
+    }
+
+    // ---------- БОРЬБА ЗА ЖИВУЧЕСТЬ: ПРИКАЗЫ С ЗАДЕРЖКОЙ (ПАКЕТ 007) ----------
+    // Приказ исполняется в модельном времени через задержку (дверь ~5 с, насос ~10 с,
+    // CONTEXT §4.8). Детерминирован, воспроизводится через replay, виден в «чёрном ящике».
+    {
+        use shipyard_core::simulation::{
+            record, replay, BlackBox, Order, ReplayInput, ScheduledInput,
+        };
+
+        let dc_world = || -> ShipWorld {
+            let hull = Hull::barge("Баржа", L, B, D, 11);
+            let mp = MassProperties::new(mass(), KG);
+            let w = ShipWorld::at_equilibrium(hull, mp, RHO_SEAWATER, 1.0 / 120.0, RULE).unwrap();
+            let mut net = FloodingNetwork::new(T);
+            let l = L / 3.0;
+            net.add_compartment(Compartment::new("Корма", l, B, 0.0, D).at_x(-L / 2.0));
+            net.add_compartment(Compartment::new("Средний", l, B, 0.0, D).at_x(-L / 2.0 + l));
+            net.add_compartment(Compartment::new("Нос", l, B, 0.0, D).at_x(-L / 2.0 + 2.0 * l));
+            net.add_opening(Opening::new(
+                "Пробоина",
+                Port::Sea,
+                Port::Compartment(1),
+                0.5,
+                0.0,
+                OpeningKind::Breach,
+            ));
+            net.add_opening(Opening::new(
+                "Дверь в нос",
+                Port::Compartment(1),
+                Port::Compartment(2),
+                1.0,
+                0.0,
+                OpeningKind::Door,
+            ));
+            net.add_pump(Pump::new("Насос среднего", 1, Port::Sea, 0.5, 5000.0));
+            w.with_flooding(net, ImpactMaterials::default())
+        };
+
+        // 1. Задержки по умолчанию (CONTEXT §4.8) и исполнение ровно через задержку.
+        let door = Order::SetOpening {
+            index: 1,
+            open: false,
+        };
+        let mut w = dc_world();
+        let exec = w.queue_order(door, door.default_delay_s()).unwrap();
+        add(
+            "приказы",
+            "задержка двери по умолчанию",
+            "с",
+            exec,
+            5.0,
+            1e-12,
+        );
+        add(
+            "приказы",
+            "задержка насоса по умолчанию",
+            "с",
+            Order::SetPump { index: 0, on: true }.default_delay_s(),
+            10.0,
+            1e-12,
+        );
+        w.run(6.0);
+        let closed_after = !w.flooding.as_ref().unwrap().openings[1].open;
+        add(
+            "приказы",
+            "дверь закрыта после задержки",
+            "шт",
+            closed_after as u64 as f64,
+            1.0,
+            0.0,
+        );
+
+        // 2. Закрытая дверь останавливает переток воды в носовой отсек.
+        let mut ws = dc_world();
+        ws.queue_order(
+            Order::SetOpening {
+                index: 1,
+                open: false,
+            },
+            5.0,
+        )
+        .unwrap();
+        ws.run(6.0);
+        let bow_6 = ws.flooding.as_ref().unwrap().compartments[2].water;
+        ws.run(3.0);
+        let bow_9 = ws.flooding.as_ref().unwrap().compartments[2].water;
+        add(
+            "приказы",
+            "переток остановлен после закрытия",
+            "шт",
+            ((bow_9 - bow_6).abs() < 1e-6) as u64 as f64,
+            1.0,
+            0.0,
+        );
+        println!("[приказы] носовой отсек: до={bow_6:.3} после={bow_9:.3} м³");
+
+        // 3. Невалидный индекс отвергается (CoreError, не паника).
+        let mut we = dc_world();
+        add(
+            "приказы",
+            "невалидный индекс отвергнут",
+            "шт",
+            we.queue_order(
+                Order::SetOpening {
+                    index: 99,
+                    open: false,
+                },
+                5.0,
+            )
+            .is_err() as u64 as f64,
+            1.0,
+            0.0,
+        );
+
+        // 4. Детерминизм: два прогона с приказами → идентичный хеш покадрово.
+        let mut a = dc_world();
+        let mut b = dc_world();
+        for q in [&mut a, &mut b] {
+            q.queue_order(
+                Order::SetOpening {
+                    index: 1,
+                    open: false,
+                },
+                5.0,
+            )
+            .unwrap();
+            q.queue_order(Order::SetPump { index: 0, on: true }, 10.0)
+                .unwrap();
+        }
+        let mut mism = 0.0_f64;
+        for _ in 0..1800 {
+            a.step();
+            b.step();
+            if a.state_hash() != b.state_hash() {
+                mism += 1.0;
+            }
+        }
+        add(
+            "приказы",
+            "детерминизм: расхождений хеша",
+            "шт",
+            mism,
+            0.0,
+            0.0,
+        );
+
+        // 5. Replay с приказами — покадровая хеш-сверка.
+        let inputs = vec![
+            ScheduledInput {
+                tick: 0,
+                input: ReplayInput::Order {
+                    order: Order::SetOpening {
+                        index: 1,
+                        open: false,
+                    },
+                    delay_s: 5.0,
+                },
+            },
+            ScheduledInput {
+                tick: 120,
+                input: ReplayInput::Order {
+                    order: Order::SetPump { index: 0, on: true },
+                    delay_s: 10.0,
+                },
+            },
+        ];
+        let mut wr = dc_world();
+        let log = record(&mut wr, 1800, &inputs);
+        let v = replay(dc_world, &log);
+        add(
+            "приказы",
+            "replay: покадровых расхождений",
+            "шт",
+            if v.ok { 0.0 } else { 1.0 },
+            0.0,
+            0.0,
+        );
+        add(
+            "приказы",
+            "replay: тиков сверено",
+            "шт",
+            v.ticks_compared as f64,
+            1800.0,
+            0.0,
+        );
+
+        // 6. Чёрный ящик: событие исполнения приказа в ленте причин.
+        let mut wb = dc_world();
+        wb.queue_order(
+            Order::SetOpening {
+                index: 1,
+                open: false,
+            },
+            5.0,
+        )
+        .unwrap();
+        let mut bb = BlackBox::new();
+        for _ in 0..1200 {
+            wb.step();
+            bb.record(&wb);
+        }
+        let order_events = bb.events.iter().filter(|e| e.kind == "order").count();
+        add(
+            "приказы",
+            "чёрный ящик: событие приказа",
+            "шт",
+            (order_events >= 1) as u64 as f64,
+            1.0,
+            0.0,
+        );
+        println!("[приказы чёрный ящик] событий приказов={order_events}");
+    }
+
+    // ---------- ПЛАСТЫРЬ: ЗАДЕЛКА ПРОБОИН С ЗАДЕРЖКОЙ (ПАКЕТ 008) ----------
+    // Пластырь уменьшает эффективную площадь пробоины до доли factor (Торричелли
+    // Q = Cd·A_eff·√(2gΔh)), исполняется через задержку ~60 с (CONTEXT §4.8).
+    {
+        use shipyard_core::simulation::{record, replay, Order, ReplayInput, ScheduledInput};
+
+        let patch_world = || -> ShipWorld {
+            let hull = Hull::barge("Баржа", L, B, D, 11);
+            let mp = MassProperties::new(mass(), KG);
+            let w = ShipWorld::at_equilibrium(hull, mp, RHO_SEAWATER, 1.0 / 120.0, RULE).unwrap();
+            let mut net = FloodingNetwork::new(T);
+            let l = L / 3.0;
+            net.add_compartment(Compartment::new("Корма", l, B, 0.0, D).at_x(-L / 2.0));
+            net.add_compartment(Compartment::new("Средний", l, B, 0.0, D).at_x(-L / 2.0 + l));
+            net.add_compartment(Compartment::new("Нос", l, B, 0.0, D).at_x(-L / 2.0 + 2.0 * l));
+            net.add_opening(Opening::new(
+                "Пробоина",
+                Port::Sea,
+                Port::Compartment(1),
+                0.5,
+                0.0,
+                OpeningKind::Breach,
+            ));
+            net.add_opening(Opening::new(
+                "Дверь в нос",
+                Port::Compartment(1),
+                Port::Compartment(2),
+                1.0,
+                0.0,
+                OpeningKind::Door,
+            ));
+            w.with_flooding(net, ImpactMaterials::default())
+        };
+
+        // 1. Задержка по умолчанию 60 с.
+        let patch = Order::PatchBreach {
+            index: 0,
+            factor: 0.3,
+        };
+        add(
+            "пластырь",
+            "задержка по умолчанию",
+            "с",
+            patch.default_delay_s(),
+            60.0,
+            1e-12,
+        );
+
+        // 2. Приток снижается пропорционально фактору (аналитика Торричелли).
+        let mut w = patch_world();
+        let q_open = {
+            let net = w.flooding.as_ref().unwrap();
+            net.opening_flow(&net.openings[0])
+        };
+        {
+            let net = w.flooding.as_mut().unwrap();
+            Order::PatchBreach {
+                index: 0,
+                factor: 0.3,
+            }
+            .apply(net);
+        }
+        let q_patched = {
+            let net = w.flooding.as_ref().unwrap();
+            net.opening_flow(&net.openings[0])
+        };
+        add(
+            "пластырь",
+            "приток × фактор (Торричелли)",
+            "шт",
+            q_patched / q_open,
+            0.3,
+            1e-9,
+        );
+        println!("[пластырь] приток: до={q_open:.4} после={q_patched:.4} м³/с (×0.3)");
+
+        // 3. Полная заделка (factor=0) прекращает приток.
+        let mut ws = patch_world();
+        {
+            let net = ws.flooding.as_mut().unwrap();
+            Order::PatchBreach {
+                index: 0,
+                factor: 0.0,
+            }
+            .apply(net);
+        }
+        let q_sealed = ws.flooding.as_ref().unwrap().breach_inflow();
+        add(
+            "пластырь",
+            "полная заделка: приток",
+            "м³/с",
+            q_sealed,
+            0.0,
+            1e-12,
+        );
+
+        // 4. Исполнение ровно через задержку.
+        let mut wt = patch_world();
+        wt.queue_order(
+            Order::PatchBreach {
+                index: 0,
+                factor: 0.25,
+            },
+            2.0,
+        )
+        .unwrap();
+        wt.run(1.9);
+        let before = wt.flooding.as_ref().unwrap().openings[0].patch_factor;
+        wt.run(0.2);
+        let after = wt.flooding.as_ref().unwrap().openings[0].patch_factor;
+        add("пластырь", "фактор до задержки", "шт", before, 1.0, 0.0);
+        add(
+            "пластырь",
+            "фактор после задержки",
+            "шт",
+            after,
+            0.25,
+            1e-12,
+        );
+
+        // 5. Валидация: фактор > 1 и пластырь на дверь отвергаются.
+        let mut we = patch_world();
+        add(
+            "пластырь",
+            "фактор > 1 отвергнут",
+            "шт",
+            we.queue_order(
+                Order::PatchBreach {
+                    index: 0,
+                    factor: 1.5,
+                },
+                60.0,
+            )
+            .is_err() as u64 as f64,
+            1.0,
+            0.0,
+        );
+        add(
+            "пластырь",
+            "пластырь на дверь отвергнут",
+            "шт",
+            we.queue_order(
+                Order::PatchBreach {
+                    index: 1,
+                    factor: 0.3,
+                },
+                60.0,
+            )
+            .is_err() as u64 as f64,
+            1.0,
+            0.0,
+        );
+
+        // 6. Детерминизм: два прогона с пластырем → идентичный хеш покадрово.
+        let mut a = patch_world();
+        let mut b = patch_world();
+        a.queue_order(
+            Order::PatchBreach {
+                index: 0,
+                factor: 0.3,
+            },
+            5.0,
+        )
+        .unwrap();
+        b.queue_order(
+            Order::PatchBreach {
+                index: 0,
+                factor: 0.3,
+            },
+            5.0,
+        )
+        .unwrap();
+        let mut mism = 0.0_f64;
+        for _ in 0..1200 {
+            a.step();
+            b.step();
+            if a.state_hash() != b.state_hash() {
+                mism += 1.0;
+            }
+        }
+        add(
+            "пластырь",
+            "детерминизм: расхождений хеша",
+            "шт",
+            mism,
+            0.0,
+            0.0,
+        );
+
+        // 7. Replay с пластырем — покадровая хеш-сверка.
+        let inputs = vec![ScheduledInput {
+            tick: 0,
+            input: ReplayInput::Order {
+                order: Order::PatchBreach {
+                    index: 0,
+                    factor: 0.3,
+                },
+                delay_s: 5.0,
+            },
+        }];
+        let mut wr = patch_world();
+        let log = record(&mut wr, 1200, &inputs);
+        let v = replay(patch_world, &log);
+        add(
+            "пластырь",
+            "replay: покадровых расхождений",
+            "шт",
+            if v.ok { 0.0 } else { 1.0 },
+            0.0,
+            0.0,
+        );
+        add(
+            "пластырь",
+            "replay: тиков сверено",
+            "шт",
+            v.ticks_compared as f64,
+            1200.0,
+            0.0,
+        );
+    }
 
     // ---------- ОТЧЁТ ----------
     println!("DIFFERENTIAL HARNESS «Шпангоут»: ядро против аналитических эталонов");
-    println!("{:<14} {:<42} {:>14} {:>14} {:>11} {:>10}  {}", "группа", "проверка", "численно", "эталон", "ошибка", "допуск", "статус");
+    println!(
+        "{:<14} {:<42} {:>14} {:>14} {:>11} {:>10}  статус",
+        "группа", "проверка", "численно", "эталон", "ошибка", "допуск"
+    );
     println!("{}", "-".repeat(122));
     let mut failed = 0;
     let mut group = "";
@@ -250,10 +1526,22 @@ fn main() {
         if c.group != group {
             group = c.group;
         }
-        let status = if c.ok() { "OK" } else { failed += 1; "ПРОВАЛ" };
+        let status = if c.ok() {
+            "OK"
+        } else {
+            failed += 1;
+            "ПРОВАЛ"
+        };
         println!(
             "{:<14} {:<42} {:>14.6} {:>14.6} {:>11.2e} {:>10.1e}  {} {}",
-            c.group, c.name, c.numeric, c.analytic, c.err(), c.tol, status, c.unit
+            c.group,
+            c.name,
+            c.numeric,
+            c.analytic,
+            c.err(),
+            c.tol,
+            status,
+            c.unit
         );
     }
     println!("{}", "-".repeat(122));

@@ -1,0 +1,107 @@
+{
+  "compartments": [
+    {
+      "name": "Корма",
+      "length": 6.666666666666667,
+      "breadth": 6.0,
+      "base_z": 0.0,
+      "height": 3.0,
+      "water": 0.0,
+      "vented": true,
+      "gamma": 1.4,
+      "air_volume0": 120.0,
+      "x_start": -10.0
+    },
+    {
+      "name": "Средний",
+      "length": 6.666666666666667,
+      "breadth": 6.0,
+      "base_z": 0.0,
+      "height": 3.0,
+      "water": 0.0,
+      "vented": true,
+      "gamma": 1.4,
+      "air_volume0": 120.0,
+      "x_start": -3.3333333333333335
+    },
+    {
+      "name": "Нос",
+      "length": 6.666666666666667,
+      "breadth": 6.0,
+      "base_z": 0.0,
+      "height": 3.0,
+      "water": 0.0,
+      "vented": true,
+      "gamma": 1.4,
+      "air_volume0": 120.0,
+      "x_start": 3.3333333333333335
+    }
+  ],
+  "sea_level": 1.0,
+  "openings": [
+    {
+      "name": "Дверь в корму",
+      "a": { "Compartment": 1 },
+      "b": { "Compartment": 0 },
+      "area": 0.4,
+      "cd": 0.7,
+      "z": 0.1,
+      "kind": "Door",
+      "open": true
+    },
+    {
+      "name": "Контрзатопление",
+      "a": "Sea",
+      "b": { "Compartment": 0 },
+      "area": 0.05,
+      "cd": 0.7,
+      "z": 0.2,
+      "kind": "Valve",
+      "open": false
+    }
+  ],
+  "bulkheads": [
+    {
+      "name": "ПБ-1",
+      "a": 0,
+      "b": 1,
+      "limit_head": 1.5,
+      "leak_area": 0.002,
+      "rupture_area": 0.5,
+      "z": 0.0,
+      "cd": 0.7
+    },
+    {
+      "name": "ПБ-2",
+      "a": 1,
+      "b": 2,
+      "limit_head": 1.5,
+      "leak_area": 0.002,
+      "rupture_area": 0.5,
+      "z": 0.0,
+      "cd": 0.7
+    }
+  ],
+  "pumps": [
+    {
+      "name": "Носовой насос",
+      "from": 2,
+      "to": "Sea",
+      "capacity_m3s": 0.08,
+      "power_w": 6000.0,
+      "on": false
+    },
+    {
+      "name": "Средний насос",
+      "from": 1,
+      "to": "Sea",
+      "capacity_m3s": 0.08,
+      "power_w": 6000.0,
+      "on": false
+    }
+  ],
+  "power_budget_w": 50000.0,
+  "rho": 1025.0,
+  "time": 0.0,
+  "energy_j": 0.0
+}

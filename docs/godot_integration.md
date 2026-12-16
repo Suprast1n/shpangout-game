@@ -187,18 +187,20 @@ func _process(_d: float) -> void:
 | Разъезд визуала и физики воды | единый источник: массив компонентов Герстнера из ядра (v5) |
 | Соблазн считать физику в GDScript | запрещено `AGENTS.md`; мост не имеет права менять состояние, только читать DTO и передавать `Controls` |
 
-## 8. Статус реализации (Фаза 2, код готов)
+## 8. Статус реализации (Фаза 2 закрыта, `v0.2-phase2`)
 
-Мост `shipyard-gdext` и Godot-проект `shipyard-godot` написаны и проверены:
+Мост `shipyard-gdext` и Godot-проект `shipyard-godot` написаны, собраны и **приняты**:
 - `cargo check` моста — зелёный (точный API gdext 0.5.6);
 - математика конверсии осей проверена независимо (крен + → правый борт вниз,
   дифферент + → нос вниз, `R_godot = M·R·Mᵀ`, det = +1);
-- GDScript-скрипты прошли `godot --check-only`; сцена и шейдер грузятся в Godot 4.5
-  headless (единственная ошибка без `.so` — `Cannot get class ShipSim`, ожидаемо).
+- **приёмка PASS** на Windows/Godot 4.5: осадка 1.000 м, GM 2.0, tick 7200,
+  хеш `b17deaa8baf4ec81`, меш 264 вершины, доля наружных нормалей 1.000.
 
-**Финальная приёмка** (запуск сцены с собранным `.so`, осадка/детерминизм/нормали)
-выполняется на dev-машине: `bash tools/build_gdext.sh`, затем
-`godot --headless --path shipyard-godot --script res://tests/acceptance_phase2.gd`.
+**Каноническая приёмка** — scene-mode (ADR-0006): `bash tools/build_gdext.sh`, затем
+`godot --headless --path shipyard-godot --import` (или создать `.godot/extension_list.cfg`)
+и `godot --headless --path shipyard-godot res://tests/acceptance_phase2.tscn`.
+Ранние headless-сбои были из-за отсутствующего `extension_list.cfg`, а не `--script`-режима.
+CI (`.github/workflows/ci.yml`) гоняет сцену дважды и сверяет `tools/diff_acceptance.py`.
 
 ### Реализованный API ShipSim (gdext)
 
@@ -209,8 +211,13 @@ func _process(_d: float) -> void:
 | `hydro_report() -> String` | JSON `hydro_snapshot` (динамическое состояние) |
 | `state_report() -> String` | JSON `ship_state` (tick/time/hash) |
 | `set_controls(thrust_n, rudder_rad)` | тяга/руль → `Controls` |
-| `set_wave(a, λ, φ)` / `set_calm()` | `SeaSurface::Sine`/`Calm` |
-| `wave_params() -> [a, λ, φ]` | единый источник волны для шейдера |
+| `set_wave(a, λ, φ)` / `set_calm()` | упрощённая `SeaSurface::Sine`/`Calm` |
+| `wave_params() -> [a, λ, φ]` | параметры упрощённой волны для шейдера |
+| `set_wave_spectrum(model, U, F, seed) -> bool` | `WaveField` из спектра PM/JONSWAP-lite (ПАКЕТ 002) |
+| `clear_wave_field()` | вернуться к упрощённой `sea` |
+| `wave_count() -> int` | число компонент Герстнера |
+| `wave_uniforms_a() / wave_uniforms_b() -> PackedFloat32Array` | юниформы `(dir,A,Q)` / `(k,ω,φ)` (v6 §9.7) |
+| `wave_uniforms_json() -> String` | JSON-контракт юниформов (отладка/реплей) |
 | `shift_cargo(w, dy)` | сдвиг груза → крен (физика в ядре) |
 | `advance_ticks(n)` / `advance_seconds(s)` | детерминированный прогон для headless-приёмки |
 | `draft()` / `tick()` / `state_hash()` / `last_error()` | доступ к состоянию |
@@ -229,3 +236,67 @@ func _process(_d: float) -> void:
    нормалями. Это также экономит память при сборке.
 5. **Сборка в 1 ГБ**: полная сборка godot-core невозможна (OOM на кодогенерации);
    `cargo check` проходит. `.so` собирается на dev-машине (`tools/build_gdext.sh`).
+
+## 9. Фаза 4: Damage Control Console (ПАКЕТ 009, ADR-0012)
+
+Основная сцена — `scenes/damage_control.tscn` (greybox + консоль справа).
+Граф затопления — данные: `blueprints/barge_flooding.json` (3 отсека по L/3,
+переборки 1.5 м, дверь средний→корма открыта, клапан контрзатопления закрыт,
+2 насоса 0.08 м³/с). Подключение: `ship.attach_flooding(json)` после
+`load_blueprint` (уровень моря = текущая осадка).
+
+Консоль (`scripts/damage_control.gd`) не считает физику: читает
+`flooding_report()`/`state_report()` (debounce 100 мс) и рисует DTO — сводка
+(hull_status/вода/приток/ΔGM/энергия), отсеки (бар заполнения, уровень, дебит,
+прогноз `time_to_full_s`, напор ПБ), отверстия (кнопки приказов), насосы,
+очередь приказов с отсчётом (`pending_orders`), журнал (события + `order_log`).
+
+Приказы и задержки (CONTEXT §4.8): дверь/люк — 5 с (`delay_s = -1` → default),
+насос — 10 с, пластырь ×0.3 — 60 с, контрзатопление (клапан) — явные 90 с.
+**Тиковая семантика**: приказ, отданный на тике K с задержкой d, исполняется
+в шаге, НАЧИНАЮЩЕМСЯ на тике `K + ceil(d/dt)` (`tick_orders` до инкремента тика),
+и тот же шаг сразу пропускает воду через открывшееся отверстие (`tick_damage`).
+Приёмка это учитывает: «исполнен» проверяется на тике `K + ceil(d/dt) + 1`.
+
+Горячие клавиши: F4 — консоль, F5 — удар (эталон 003: снаряд 20 кг·300 м/с
+в борт среднего, оси Godot `pos=(0,0.5,−3)`, `normal=(0,0,−1)`), F6 — учебная
+пробоина 0.06 м² в днище среднего. W/S/A/D/F1/F2/F3 — как в greybox.
+
+Приёмка Фазы 4 (scene-mode, ADR-0006): `tests/acceptance_phase4.tscn` —
+часть A (удар → радиус 0.235415 → 3 отсека → пластырь на все пробоины →
+приток ×0.3) + часть B (пробоина → дверь 5 с замораживает корму → насос 10 с
+снижает дебит → клапан 90 с контрзатапливает) + негативные проверки +
+детерминизм (два прогона, 7 чекпоинтов, tick 21600). Таймлайн защищён также
+тестом ядра `phase4_dc_console_scenario_timeline`. Запуск (машина >1 ГБ):
+
+```bash
+bash tools/build_gdext.sh
+godot --headless --path shipyard-godot --import
+godot --headless --path shipyard-godot res://tests/acceptance_phase4.tscn
+```
+
+## 10. Фаза 3: редактор корпусов (ПАКЕТ 011)
+
+Отдельная сцена `res://scenes/editor.tscn` (запуск: `godot --path shipyard-godot
+res://scenes/editor.tscn`, из greybox — F11). GDScript не считает физику:
+редактирует JSON чертежа, рисует его и читает DTO ядра через `ShipSim`.
+
+- **Виды** (`scripts/blueprint_view.gd`): «Сечение» (корпусной план), «Бок»
+  (профиль), «Полуширота» — на миллиметровке в скине blueprint-lite: фон `#F5F5F0`,
+  сетка `#E0E0E0`/`#B0B0B0`, шпангоуты `#C41E3A` 1.5px, ватерлиния синим пунктиром.
+- **Правки**: перетаскивание точек сечения со снапом 0.1/0.25/0.5/1.0 м; симметрия —
+  зеркальная пара точки (семантика `mirror_starboard_half`); станция/обшивка/шов
+  выбранного шпангоута; добавление/удаление шпангоута; undo/redo — снимки
+  канонического JSON (cap 100). Правки применяет `edit_blueprint` в Rust (GDScript
+  не пересериализует f64 — `JSON.stringify` обрезает точность до ~14 цифр).
+- **Панель жизнеспособности**: водоизмещение/осадка/KG/KB/BM/GM с барами и список
+  предупреждений из `design_hydro_report` (`HydroSnapshot`, конвенция CLI: масса
+  0.35·ρ·V, KG = D/2, трапеции — `hydrostatics::design_float`); debounce 100 мс.
+- **Save/load**: `normalize_blueprint` (канонический `Hull::to_json`) — файлы
+  сохраняются и загружаются бит-в-бит; `validate_blueprint` — ошибки ядра на русском.
+- **«Проба 60 с»**: `load_blueprint` + `advance_ticks(7200)` на проектную массу/KG —
+  осадка/GM/хеш живого мира (Simpson + демпфирование greybox).
+- **«В симуляцию»**: канонический JSON + проектная масса/KG пишутся в
+  `user://editor_handoff.json` (одноразово), сцена переключается на
+  `scenes/damage_control.tscn`, которая подхватывает чертёж при старте.
+- Приёмка: `res://tests/acceptance_phase3.tscn` (headless, ×2 + diff в CI).

@@ -1,0 +1,599 @@
+extends Control
+## ПАКЕТ 011 (Фаза 3): редактор корпусов v1 + панель жизнеспособности.
+##
+## Принцип (AGENTS.md): GDScript не считает физику и не сериализует f64 —
+## правки уходят в ядро (`edit_blueprint`), обратно приходит канонический JSON
+## (`Hull::to_json`, побитовая точность). Рабочая копия `hull` — разбор канона
+## для рисования; `canonical` всегда синхронен с ней. Панель жизнеспособности
+## читает DTO `design_hydro_report` (конвенция CLI: 0.35·ρ·V, KG = D/2, трапеции),
+## debounce 100 мс; undo/redo — снимки канонического JSON.
+
+const ViewScript := preload("res://scripts/blueprint_view.gd")
+const HANDOFF_PATH := "user://editor_handoff.json"
+const UNDO_CAP := 100
+
+var ship = null                    ## ShipSim: статические отчёты + «Проба» (вне дерева)
+var hull: Dictionary = {}          ## разобранный канонический JSON (для рисования)
+var canonical: String = ""         ## канонический JSON (Hull::to_json) текущего состояния
+var undo_stack: Array = []
+var redo_stack: Array = []
+var selected_frame: int = 0
+var snap_step: float = 0.25
+var symmetry: bool = true
+var design: Dictionary = {}        ## последний design_hydro_report
+
+var _view: Control = null
+var _status: Label = null
+var _probe_label: Label = null
+var _refresh_timer: Timer = null
+var _metrics: Dictionary = {}      ## имя -> {label, bar}
+var _warnings_box: VBoxContainer = null
+var _frame_spin: SpinBox = null
+var _station_spin: SpinBox = null
+var _plate_spin: SpinBox = null
+var _weld_spin: SpinBox = null
+var _preset_menu: OptionButton = null
+
+const LEVEL_COLORS := {
+	"green": Color("#2E7D32"), "yellow": Color("#F9A825"), "orange": Color("#EF6C00"),
+	"red": Color("#C62828"), "info": Color("#1565C0"),
+}
+
+
+func _ready() -> void:
+	ship = ClassDB.instantiate("ShipSim")
+	_build_ui()
+	if ship == null:
+		_status.text = "GDExtension не загружен: редактор недоступен (соберите shipyard-gdext)"
+		return
+	_refresh_timer = Timer.new()
+	_refresh_timer.wait_time = 0.1   # debounce 100 мс (критерий Фазы 3)
+	_refresh_timer.one_shot = true
+	_refresh_timer.timeout.connect(refresh_panel)
+	add_child(_refresh_timer)
+	for n in ship.preset_names():
+		_preset_menu.add_item(n)
+	load_preset("Баржа")
+
+
+func _exit_tree() -> void:
+	if ship != null:
+		ship.free()
+		ship = null
+
+
+# ---------------- UI ----------------
+
+func _build_ui() -> void:
+	var margin := MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	for side in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 8)
+	add_child(margin)
+	var root := VBoxContainer.new()
+	root.add_theme_constant_override("separation", 6)
+	margin.add_child(root)
+
+	var bar := HBoxContainer.new()
+	bar.add_theme_constant_override("separation", 6)
+	root.add_child(bar)
+	_preset_menu = OptionButton.new()
+	_preset_menu.item_selected.connect(func(i: int): load_preset(_preset_menu.get_item_text(i)))
+	bar.add_child(_preset_menu)
+	bar.add_child(VSeparator.new())
+	var group := ButtonGroup.new()
+	for m in ["Сечение", "Бок", "Полуширота"]:
+		var b := Button.new()
+		b.text = m
+		b.toggle_mode = true
+		b.button_group = group
+		b.pressed.connect(func(): _set_mode(["Сечение", "Бок", "Полуширота"].find(m)))
+		bar.add_child(b)
+		if m == "Сечение":
+			b.button_pressed = true
+	bar.add_child(VSeparator.new())
+	var snap_menu := OptionButton.new()
+	for s in ["0.1", "0.25", "0.5", "1.0"]:
+		snap_menu.add_item("снап " + s + " м")
+	snap_menu.select(1)
+	snap_menu.item_selected.connect(func(i: int): set_snap([0.1, 0.25, 0.5, 1.0][i]))
+	bar.add_child(snap_menu)
+	var sym := CheckButton.new()
+	sym.text = "Симметрия"
+	sym.button_pressed = true
+	sym.toggled.connect(func(on: bool): symmetry = on; _view.symmetry = on; _view.queue_redraw())
+	bar.add_child(sym)
+	bar.add_child(VSeparator.new())
+	var undo_b := Button.new()
+	undo_b.text = "↶ Отмена"
+	undo_b.pressed.connect(undo)
+	bar.add_child(undo_b)
+	var redo_b := Button.new()
+	redo_b.text = "↷ Повтор"
+	redo_b.pressed.connect(redo)
+	bar.add_child(redo_b)
+	bar.add_child(VSeparator.new())
+	var save_b := Button.new()
+	save_b.text = "Сохранить…"
+	save_b.pressed.connect(_save_dialog)
+	bar.add_child(save_b)
+	var load_b := Button.new()
+	load_b.text = "Открыть…"
+	load_b.pressed.connect(_load_dialog)
+	bar.add_child(load_b)
+	var probe_b := Button.new()
+	probe_b.text = "Проба 60 с"
+	probe_b.pressed.connect(func(): run_probe(60.0))
+	bar.add_child(probe_b)
+	var sim_b := Button.new()
+	sim_b.text = "В симуляцию →"
+	sim_b.pressed.connect(handoff_to_simulation)
+	bar.add_child(sim_b)
+
+	var frow := HBoxContainer.new()
+	frow.add_theme_constant_override("separation", 6)
+	root.add_child(frow)
+	frow.add_child(_lbl("Шпангоут:"))
+	_frame_spin = SpinBox.new()
+	_frame_spin.min_value = 0
+	_frame_spin.max_value = 0
+	_frame_spin.value_changed.connect(func(v: float): select_frame(int(v)))
+	frow.add_child(_frame_spin)
+	frow.add_child(_lbl("Станция X, м:"))
+	_station_spin = SpinBox.new()
+	_station_spin.min_value = -200.0
+	_station_spin.max_value = 200.0
+	_station_spin.step = 0.25
+	_station_spin.value_changed.connect(_on_station)
+	frow.add_child(_station_spin)
+	frow.add_child(_lbl("Обшивка, м:"))
+	_plate_spin = SpinBox.new()
+	_plate_spin.min_value = 0.001
+	_plate_spin.max_value = 0.2
+	_plate_spin.step = 0.001
+	_plate_spin.value_changed.connect(_on_plate)
+	frow.add_child(_plate_spin)
+	frow.add_child(_lbl("Шов 0..1:"))
+	_weld_spin = SpinBox.new()
+	_weld_spin.min_value = 0.0
+	_weld_spin.max_value = 1.0
+	_weld_spin.step = 0.05
+	_weld_spin.value_changed.connect(_on_weld)
+	frow.add_child(_weld_spin)
+	var add_b := Button.new()
+	add_b.text = "+ шпангоут"
+	add_b.pressed.connect(add_frame)
+	frow.add_child(add_b)
+	var del_b := Button.new()
+	del_b.text = "− шпангоут"
+	del_b.pressed.connect(remove_frame)
+	frow.add_child(del_b)
+
+	var split := HSplitContainer.new()
+	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	split.split_offset = 700
+	root.add_child(split)
+	_view = ViewScript.new()
+	_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_view.edit_started.connect(begin_edit)
+	_view.point_dragged.connect(func(fi: int, pi: int, pos: Vector2): move_point(fi, pi, pos, false))
+	_view.frame_clicked.connect(select_frame)
+	split.add_child(_view)
+
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(340, 0)
+	split.add_child(panel)
+	var pv := VBoxContainer.new()
+	pv.add_theme_constant_override("separation", 4)
+	panel.add_child(pv)
+	pv.add_child(_lbl("ЖИЗНЕСПОСОБНОСТЬ (проектная проба: 0.35·ρ·V, KG = D/2)"))
+	for m in ["displacement", "draft", "kg", "kb", "bm", "gm"]:
+		var row := VBoxContainer.new()
+		var l := Label.new()
+		l.add_theme_font_size_override("font_size", 12)
+		row.add_child(l)
+		var pbar := ProgressBar.new()
+		pbar.custom_minimum_size = Vector2(0, 10)
+		pbar.show_percentage = false
+		row.add_child(pbar)
+		pv.add_child(row)
+		_metrics[m] = {"label": l, "bar": pbar}
+	pv.add_child(HSeparator.new())
+	pv.add_child(_lbl("Предупреждения:"))
+	_warnings_box = VBoxContainer.new()
+	_warnings_box.add_theme_constant_override("separation", 2)
+	pv.add_child(_warnings_box)
+	pv.add_child(HSeparator.new())
+	_probe_label = Label.new()
+	_probe_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_probe_label.add_theme_font_size_override("font_size", 12)
+	_probe_label.text = "Проба: не запускалась"
+	pv.add_child(_probe_label)
+
+	_status = Label.new()
+	_status.add_theme_font_size_override("font_size", 12)
+	root.add_child(_status)
+
+
+func _lbl(text: String) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", 12)
+	return l
+
+
+func _set_mode(m: int) -> void:
+	_view.mode = m
+	_view.queue_redraw()
+
+
+# ---------------- загрузка / канонический JSON ----------------
+
+func load_preset(name: String) -> bool:
+	if ship == null:
+		return false
+	var pj: String = ship.preset_json(name)
+	if pj == "":
+		_status.text = "Пресет: " + ship.last_error()
+		return false
+	return load_json(pj)
+
+
+func load_json(json: String) -> bool:
+	if ship == null:
+		return false
+	if not ship.validate_blueprint(json):
+		_status.text = "Чертёж: " + ship.last_error()
+		return false
+	canonical = ship.normalize_blueprint(json)
+	if canonical == "":
+		_status.text = "Чертёж: " + ship.last_error()
+		return false
+	hull = JSON.parse_string(canonical)
+	undo_stack.clear()
+	redo_stack.clear()
+	selected_frame = hull.frames.size() >> 1
+	_sync_frame_ui()
+	refresh_panel()
+	_status.text = "Чертёж «%s»: %d шпангоутов" % [hull.get("name", "?"), hull.frames.size()]
+	return true
+
+
+func current_json() -> String:
+	return canonical
+
+
+func _depth() -> float:
+	var d := 0.0
+	for f in hull.get("frames", []):
+		for p in f.section:
+			d = maxf(d, p.y)
+	return d
+
+
+# ---------------- правки (сериализация f64 — в ядре) ----------------
+
+func select_frame(i: int) -> void:
+	var n: int = hull.get("frames", []).size()
+	if n == 0:
+		return
+	selected_frame = clampi(i, 0, n - 1)
+	_view.selected_frame = selected_frame
+	_sync_frame_ui()
+	_view.queue_redraw()
+
+
+func set_snap(step: float) -> void:
+	snap_step = step
+	_view.snap_step = step
+	_view.queue_redraw()
+
+
+func begin_edit() -> void:
+	_push_undo()
+
+
+## Правка точки сечения: снап к сетке (UI), симметрия — зеркальная пара
+## (семантика mirror_starboard_half ядра). push_snapshot=false — непрерывное
+## перетаскивание (снимок undo уже сделан в begin_edit).
+func move_point(fi: int, pi: int, pos: Vector2, push_snapshot: bool = true) -> bool:
+	if ship == null:
+		return false
+	var frames: Array = hull.get("frames", [])
+	if fi < 0 or fi >= frames.size():
+		return false
+	var sec: Array = frames[fi].section
+	if pi < 0 or pi >= sec.size():
+		return false
+	var old := Vector2(sec[pi].x, sec[pi].y)
+	var np := Vector2(roundf(pos.x / snap_step) * snap_step, roundf(pos.y / snap_step) * snap_step)
+	if symmetry:
+		if absf(old.x) < 1e-9:
+			np.x = 0.0   # точка на ДП движется только вертикально
+		else:
+			np.x = maxf(np.x, 0.0)
+	if push_snapshot:
+		_push_undo()
+	var edit := {
+		"kind": "point", "frame": fi, "point": pi,
+		"x": np.x, "y": np.y, "symmetry": symmetry,
+	}
+	return _apply_edit(edit)
+
+
+func _on_station(v: float) -> void:
+	if hull.get("frames", []).is_empty():
+		return
+	_push_undo()
+	if _apply_edit({"kind": "frame_params", "frame": selected_frame, "station": v}):
+		# Сохраняем выбранный шпангоут после сортировки по станции.
+		for i in range(hull.frames.size()):
+			if absf(hull.frames[i].station - v) < 1e-9:
+				selected_frame = i
+				break
+		_sync_frame_ui()
+		_view.selected_frame = selected_frame
+		_view.queue_redraw()
+
+
+func _on_plate(v: float) -> void:
+	if hull.get("frames", []).is_empty():
+		return
+	_push_undo()
+	_apply_edit({"kind": "frame_params", "frame": selected_frame, "plate": v})
+
+
+func _on_weld(v: float) -> void:
+	if hull.get("frames", []).is_empty():
+		return
+	_push_undo()
+	_apply_edit({"kind": "frame_params", "frame": selected_frame, "weld": v})
+
+
+func add_frame() -> bool:
+	var frames: Array = hull.get("frames", [])
+	if frames.is_empty():
+		return false
+	var next_x: float = frames[selected_frame].station + 1.0
+	if selected_frame + 1 < frames.size():
+		next_x = (frames[selected_frame].station + frames[selected_frame + 1].station) * 0.5
+	_push_undo()
+	if not _apply_edit({"kind": "add_frame", "frame": selected_frame}):
+		return false
+	for i in range(hull.frames.size()):
+		if absf(hull.frames[i].station - next_x) < 1e-9:
+			selected_frame = i
+			break
+	_sync_frame_ui()
+	_view.selected_frame = selected_frame
+	_view.queue_redraw()
+	return true
+
+
+func remove_frame() -> bool:
+	if hull.get("frames", []).size() <= 2:
+		_status.text = "Нужно минимум 2 шпангоута"
+		return false
+	_push_undo()
+	return _apply_edit({"kind": "remove_frame", "frame": selected_frame})
+
+
+## Правка уходит в ядро: канонический JSON — единственный источник истины.
+func _apply_edit(edit: Dictionary) -> bool:
+	var res: String = ship.edit_blueprint(canonical, JSON.stringify(edit))
+	if res == "":
+		_status.text = "Правка: " + ship.last_error()
+		return false
+	canonical = res
+	hull = JSON.parse_string(canonical)
+	selected_frame = clampi(selected_frame, 0, hull.frames.size() - 1)
+	_sync_frame_ui()
+	_view.hull = hull
+	_view.selected_frame = selected_frame
+	_view.queue_redraw()
+	_refresh_timer.start(0.1)   # debounce 100 мс
+	return true
+
+
+func _sync_frame_ui() -> void:
+	var frames: Array = hull.get("frames", [])
+	_frame_spin.max_value = maxi(frames.size() - 1, 0)
+	_frame_spin.set_value_no_signal(selected_frame)
+	if frames.is_empty():
+		return
+	var f: Dictionary = frames[selected_frame]
+	_station_spin.set_value_no_signal(f.station)
+	_plate_spin.set_value_no_signal(f.plate_thickness)
+	_weld_spin.set_value_no_signal(f.weld_quality)
+
+
+# ---------------- undo/redo (снимки канонического JSON) ----------------
+
+func _push_undo() -> void:
+	undo_stack.append(canonical)
+	if undo_stack.size() > UNDO_CAP:
+		undo_stack.pop_front()
+	redo_stack.clear()
+
+
+func undo() -> bool:
+	if undo_stack.is_empty():
+		return false
+	redo_stack.append(canonical)
+	canonical = undo_stack.pop_back()
+	_restore()
+	return true
+
+
+func redo() -> bool:
+	if redo_stack.is_empty():
+		return false
+	undo_stack.append(canonical)
+	canonical = redo_stack.pop_back()
+	_restore()
+	return true
+
+
+func _restore() -> void:
+	hull = JSON.parse_string(canonical)
+	selected_frame = clampi(selected_frame, 0, hull.frames.size() - 1)
+	_sync_frame_ui()
+	_view.hull = hull
+	_view.selected_frame = selected_frame
+	_view.queue_redraw()
+	refresh_panel()
+
+
+# ---------------- панель жизнеспособности ----------------
+
+## Синхронный пересчёт панели (DTO ядра). Возвращает design_hydro_report.
+func refresh_panel() -> Dictionary:
+	if ship == null or canonical == "":
+		return {}
+	var rep = JSON.parse_string(ship.design_hydro_report(canonical))
+	if typeof(rep) != TYPE_DICTIONARY or rep.is_empty():
+		_status.text = "Проектная проба: " + ship.last_error()
+		return {}
+	design = rep
+	var wl = JSON.parse_string(ship.design_waterline_report(canonical))
+	_view.waterline = wl if typeof(wl) == TYPE_ARRAY else []
+	_view.design_draft = design.draft_m
+	_view.hull = hull
+	_view.queue_redraw()
+	var depth := _depth()
+	var kg := depth * 0.5
+	var reserve: float = design.get("reserve_buoyancy_pct", 0.0)
+	var full_t: float = design.displacement_t / maxf(0.05, 1.0 - reserve / 100.0)
+	_set_metric("displacement", "Водоизмещение %.2f т" % design.displacement_t,
+		design.displacement_t / full_t, Color("#1565C0"))
+	_set_metric("draft", "Осадка %.3f м" % design.draft_m, design.draft_m / maxf(depth, 1e-6),
+		Color("#1565C0"))
+	_set_metric("kg", "KG %.3f м (D/2)" % kg, kg / maxf(depth, 1e-6), Color("#6A1B9A"))
+	_set_metric("kb", "KB %.3f м" % design.kb_m, design.kb_m / maxf(depth, 1e-6), Color("#00838F"))
+	_set_metric("bm", "BM %.3f м" % design.bm_t_m, design.bm_t_m / maxf(5.0, design.bm_t_m),
+		Color("#00838F"))
+	var gm: float = design.gm_m
+	var gm_color: Color = LEVEL_COLORS["green"]
+	if gm < 0.0:
+		gm_color = LEVEL_COLORS["red"]
+	elif gm < 0.15:
+		gm_color = LEVEL_COLORS["orange"]
+	elif gm < 0.30:
+		gm_color = LEVEL_COLORS["yellow"]
+	_set_metric("gm", "GM %.3f м" % gm, gm / maxf(3.0, gm), gm_color)
+	for c in _warnings_box.get_children():
+		c.queue_free()
+	for w in design.get("warnings", []):
+		var l := Label.new()
+		l.text = "• " + w.message
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.add_theme_font_size_override("font_size", 11)
+		l.add_theme_color_override("font_color", LEVEL_COLORS.get(w.level, Color.GRAY))
+		_warnings_box.add_child(l)
+	return design
+
+
+func _set_metric(key: String, text: String, frac: float, color: Color) -> void:
+	var m: Dictionary = _metrics[key]
+	m.label.text = text
+	m.bar.max_value = 1.0
+	m.bar.value = clampf(frac, 0.0, 1.0)
+	m.bar.modulate = color
+
+
+# ---------------- save/load ----------------
+
+func save_to(path: String) -> bool:
+	if canonical == "":
+		_status.text = "Сохранение отклонено: чертёж невалиден"
+		return false
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		_status.text = "Не удалось открыть %s для записи" % path
+		return false
+	f.store_string(canonical)
+	f.close()
+	_status.text = "Сохранено: %s (%d байт)" % [path, canonical.to_utf8_buffer().size()]
+	return true
+
+
+func load_from(path: String) -> bool:
+	if not FileAccess.file_exists(path):
+		_status.text = "Файл не найден: %s" % path
+		return false
+	return load_json(FileAccess.get_file_as_string(path))
+
+
+func _save_dialog() -> void:
+	var d := FileDialog.new()
+	d.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+	d.access = FileDialog.ACCESS_FILESYSTEM
+	d.filters = PackedStringArray(["*.json ; Чертежи JSON"])
+	d.current_path = "user://blueprint.json"
+	d.file_selected.connect(func(path: String): save_to(path); d.queue_free())
+	d.canceled.connect(func(): d.queue_free())
+	add_child(d)
+	d.popup_centered(Vector2i(720, 480))
+
+
+func _load_dialog() -> void:
+	var d := FileDialog.new()
+	d.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	d.access = FileDialog.ACCESS_FILESYSTEM
+	d.filters = PackedStringArray(["*.json ; Чертежи JSON"])
+	d.file_selected.connect(func(path: String): load_from(path); d.queue_free())
+	d.canceled.connect(func(): d.queue_free())
+	add_child(d)
+	d.popup_centered(Vector2i(720, 480))
+
+
+# ---------------- проба и передача в симуляцию ----------------
+
+## «Проба 60 с»: динамический прогон чертежа в живом мире (Simpson, демпфирование
+## greybox) — осадка/GM/хеш после N тиков. Мир статических отчётов не затрагивает.
+func run_probe(seconds: float) -> Dictionary:
+	if ship == null:
+		return {"ok": false}
+	if design.is_empty():
+		refresh_panel()
+	if design.is_empty() or canonical == "":
+		_probe_label.text = "Проба: чертёж невалиден"
+		return {"ok": false}
+	var mass: float = design.displacement_t * 1000.0
+	var kg := _depth() * 0.5
+	if not ship.load_blueprint(canonical, mass, kg):
+		_probe_label.text = "Проба: " + ship.last_error()
+		return {"ok": false}
+	var ticks := int(round(seconds * 120.0))
+	ship.advance_ticks(ticks)
+	var hydro = JSON.parse_string(ship.hydro_report())
+	var state = JSON.parse_string(ship.state_report())
+	var res := {
+		"ok": true, "draft": hydro.draft_m, "gm": hydro.gm_m,
+		"tick": state.tick, "hash": state.state_hash,
+	}
+	_probe_label.text = "Проба %.0f с: осадка %.3f м · GM %.3f м · tick %d · hash %s" % [
+		seconds, res.draft, res.gm, res.tick, res.hash]
+	return res
+
+
+## Передача чертежа в greybox-сцену: проектная масса/KG + канонический JSON.
+func handoff_to_simulation() -> void:
+	if design.is_empty():
+		refresh_panel()
+	if canonical == "" or design.is_empty():
+		_status.text = "В симуляцию: чертёж невалиден"
+		return
+	var payload := {
+		"blueprint": canonical,
+		"mass_kg": design.displacement_t * 1000.0,
+		"kg": _depth() * 0.5,
+	}
+	var f := FileAccess.open(HANDOFF_PATH, FileAccess.WRITE)
+	if f == null:
+		_status.text = "Не удалось записать %s" % HANDOFF_PATH
+		return
+	f.store_string(JSON.stringify(payload))
+	f.close()
+	get_tree().change_scene_to_file("res://scenes/damage_control.tscn")

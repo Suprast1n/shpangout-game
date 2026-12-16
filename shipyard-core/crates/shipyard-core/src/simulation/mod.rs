@@ -2,10 +2,20 @@
 //! плавучесть по сечениям. Уровень 1 по roadmap (без добавленной массы и
 //! Фруд–Крылова — они приходят в Фазе 2/уровне 2).
 
+mod blackbox;
 mod body;
 mod clock;
+mod debris;
+mod orders;
+mod replay;
 mod world;
 
+pub use blackbox::{BlackBox, BlackBoxEvent, BlackBoxFrame};
 pub use body::{box_inertia, RigidBody6};
 pub use clock::FixedClock;
-pub use world::{Controls, Damping, ShipWorld, StepReport};
+pub use debris::DebrisField;
+pub use orders::{Order, OrderRecord, ScheduledOrder};
+pub use replay::{record, replay, ReplayInput, ReplayLog, ReplayVerification, ScheduledInput};
+pub use world::{
+    Controls, Damping, HullSegment, ShipWorld, StepReport, StructuralEvent, StructureState,
+};

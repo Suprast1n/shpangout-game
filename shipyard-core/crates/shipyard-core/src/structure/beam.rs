@@ -5,8 +5,8 @@ use super::{thin_wall_uniform, StructuralProperties};
 use crate::error::{CoreError, Result};
 use crate::geometry::Hull;
 use crate::hydrostatics::{
-    buoyancy_per_meter, cumulative, integrate, submerged_sections, IntegrationRule, SeaSurface,
-    WaterPlane,
+    buoyancy_per_meter, cumulative, integrate, submerged_sections_with_profile, IntegrationRule,
+    SeaSurface, WaterPlane,
 };
 use crate::materials::Material;
 use crate::GRAVITY;
@@ -130,7 +130,11 @@ impl AnalysisReport {
     pub fn explain(&self) -> String {
         let i = self.critical_station;
         let m = self.moment[i];
-        let mode = if m < 0.0 { "перегиб/hogging" } else { "провис/sagging" };
+        let mode = if m < 0.0 {
+            "перегиб/hogging"
+        } else {
+            "провис/sagging"
+        };
         let u = self.utilization[i];
         let state = match self.damage[i] {
             SectionDamage::Intact => "конструкция целая",
@@ -230,7 +234,25 @@ impl BeamModel {
         rho: f64,
         rule: IntegrationRule,
     ) -> Result<Self> {
-        let sections = submerged_sections(hull, plane, sea)?;
+        let profile: Vec<f64> = hull
+            .frames
+            .iter()
+            .map(|f| sea.elevation(f.station))
+            .collect();
+        Self::from_hull_profile(hull, plane, &profile, loads, rho, rule)
+    }
+
+    /// Балка по явному волновому профилю η на станциях (из `WaveField::profile_along_hull`).
+    /// Знаки моментов — ADR-0002 (провис M>0, перегиб M<0), не меняются.
+    pub fn from_hull_profile(
+        hull: &Hull,
+        plane: &WaterPlane,
+        elevations: &[f64],
+        loads: &[PointLoad],
+        rho: f64,
+        rule: IntegrationRule,
+    ) -> Result<Self> {
+        let sections = submerged_sections_with_profile(hull, plane, elevations)?;
         let buoy = buoyancy_per_meter(&sections, rho);
         let xs = hull.stations();
         // Проверяем сетку станций под выбранное правило интегрирования заранее,
@@ -292,7 +314,11 @@ impl BeamModel {
             let sigma_max = sigma_deck[i].abs().max(sigma_keel[i].abs());
             let ay = s.allow_yield();
             let au = s.allow_ultimate();
-            utilization[i] = if ay > 0.0 { sigma_max / ay } else { f64::INFINITY };
+            utilization[i] = if ay > 0.0 {
+                sigma_max / ay
+            } else {
+                f64::INFINITY
+            };
 
             let mut state = s.damage;
             if s.damage == SectionDamage::Ruptured {
@@ -392,7 +418,11 @@ mod tests {
             let v_exp = q0 * (k * x).sin() / k;
             let m_exp = q0 * (1.0 - (k * x).cos()) / (k * k);
             assert!((v[i] - v_exp).abs() < 1e-3 * q0 / k, "V at {x}");
-            assert!((m[i] - m_exp).abs() < 1e-6 * q0 / (k * k), "M at {x}: {} vs {m_exp}", m[i]);
+            assert!(
+                (m[i] - m_exp).abs() < 1e-6 * q0 / (k * k),
+                "M at {x}: {} vs {m_exp}",
+                m[i]
+            );
         }
         // Свободные концы.
         assert!(v[0].abs() < 1e-9 && v[xs.len() - 1].abs() < 1e-3);
@@ -439,7 +469,10 @@ mod tests {
         let q = distribute_point_loads(&xs, &loads).unwrap();
         let total = integrate(&xs, &q, IntegrationRule::Trapezoid).unwrap();
         let expected: f64 = loads.iter().map(|l| l.force_n).sum();
-        assert!((total - expected).abs() < 1e-6 * expected, "{total} vs {expected}");
+        assert!(
+            (total - expected).abs() < 1e-6 * expected,
+            "{total} vs {expected}"
+        );
     }
 
     /// Баржа на спокойной воде с равномерным грузом: момент ≈ 0.
@@ -508,7 +541,11 @@ mod tests {
         .unwrap();
         let rep = model.analyze(IntegrationRule::Trapezoid).unwrap();
         let mid = rep.x.len() / 2;
-        assert!(rep.moment[mid] < 0.0, "ожидался перегиб, M={}", rep.moment[mid]);
+        assert!(
+            rep.moment[mid] < 0.0,
+            "ожидался перегиб, M={}",
+            rep.moment[mid]
+        );
         assert_eq!(rep.critical_station, mid);
         // Палуба растянута при перегибе.
         assert!(rep.sigma_deck[mid] > 0.0);
@@ -556,19 +593,49 @@ mod tests {
             .iter()
             .map(|&x| PointLoad::from_mass(x, mass / hull.frames.len() as f64))
             .collect();
-        let crest = SeaSurface::Sine { amplitude: 0.6, length: l, phase: 0.0 };
-        let trough = SeaSurface::Sine { amplitude: 0.6, length: l, phase: std::f64::consts::PI };
+        let crest = SeaSurface::Sine {
+            amplitude: 0.6,
+            length: l,
+            phase: 0.0,
+        };
+        let trough = SeaSurface::Sine {
+            amplitude: 0.6,
+            length: l,
+            phase: std::f64::consts::PI,
+        };
         let mid = hull.frames.len() / 2;
-        let a = BeamModel::from_hull(&hull, &WaterPlane::upright(1.0), &crest, &loads, RHO_SEAWATER, IntegrationRule::Trapezoid)
-            .unwrap()
-            .analyze(IntegrationRule::Trapezoid)
-            .unwrap();
-        let b_rep = BeamModel::from_hull(&hull, &WaterPlane::upright(1.0), &trough, &loads, RHO_SEAWATER, IntegrationRule::Trapezoid)
-            .unwrap()
-            .analyze(IntegrationRule::Trapezoid)
-            .unwrap();
-        assert!(a.moment[mid] < 0.0, "гребень → перегиб, M={}", a.moment[mid]);
-        assert!(b_rep.moment[mid] > 0.0, "подошва → провис, M={}", b_rep.moment[mid]);
+        let a = BeamModel::from_hull(
+            &hull,
+            &WaterPlane::upright(1.0),
+            &crest,
+            &loads,
+            RHO_SEAWATER,
+            IntegrationRule::Trapezoid,
+        )
+        .unwrap()
+        .analyze(IntegrationRule::Trapezoid)
+        .unwrap();
+        let b_rep = BeamModel::from_hull(
+            &hull,
+            &WaterPlane::upright(1.0),
+            &trough,
+            &loads,
+            RHO_SEAWATER,
+            IntegrationRule::Trapezoid,
+        )
+        .unwrap()
+        .analyze(IntegrationRule::Trapezoid)
+        .unwrap();
+        assert!(
+            a.moment[mid] < 0.0,
+            "гребень → перегиб, M={}",
+            a.moment[mid]
+        );
+        assert!(
+            b_rep.moment[mid] > 0.0,
+            "подошва → провис, M={}",
+            b_rep.moment[mid]
+        );
     }
 
     /// Разрушение не заскриптовано: разрыв там, где σ превысила ultimate.
@@ -577,22 +644,33 @@ mod tests {
         let (l, b, d) = (20.0, 6.0, 3.0);
         let mut hull = Hull::barge("Слабая баржа", l, b, d, 21);
         // Ослабляем середину: обшивка 1 мм вместо 10 мм + качество шва 0.3.
-        for i in 9..=11 {
-            hull.frames[i].plate_thickness = 0.001;
-            hull.frames[i].weld_quality = 0.3;
+        for f in &mut hull.frames[9..=11] {
+            f.plate_thickness = 0.001;
+            f.weld_quality = 0.3;
         }
         let mass = RHO_SEAWATER * l * b * 1.0;
         let loads = vec![
             PointLoad::from_mass(-l / 2.0, mass * 0.5),
             PointLoad::from_mass(l / 2.0, mass * 0.5),
         ];
-        let mut model = BeamModel::from_hull(&hull, &WaterPlane::upright(1.0), &SeaSurface::Calm, &loads, RHO_SEAWATER, IntegrationRule::Trapezoid).unwrap();
+        let mut model = BeamModel::from_hull(
+            &hull,
+            &WaterPlane::upright(1.0),
+            &SeaSurface::Calm,
+            &loads,
+            RHO_SEAWATER,
+            IntegrationRule::Trapezoid,
+        )
+        .unwrap();
         let rep = model.analyze(IntegrationRule::Trapezoid).unwrap();
         assert!(rep.max_utilization > 1.0, "u={}", rep.max_utilization);
         assert!(rep.events.iter().any(|e| e.kind == DamageKind::Rupture));
         // Все события — в ослабленной зоне.
         for e in &rep.events {
-            assert!((9..=11).contains(&e.station_index), "событие вне слабой зоны: {e:?}");
+            assert!(
+                (9..=11).contains(&e.station_index),
+                "событие вне слабой зоны: {e:?}"
+            );
         }
         model.apply_damage(&rep);
         assert!(!model.rupture_stations().is_empty());
@@ -613,7 +691,15 @@ mod tests {
             PointLoad::from_mass(-l / 2.0, mass * 0.3),
             PointLoad::from_mass(l / 2.0, mass * 0.3),
         ];
-        let mut model = BeamModel::from_hull(&hull, &WaterPlane::upright(1.0), &SeaSurface::Calm, &loads, RHO_SEAWATER, IntegrationRule::Trapezoid).unwrap();
+        let mut model = BeamModel::from_hull(
+            &hull,
+            &WaterPlane::upright(1.0),
+            &SeaSurface::Calm,
+            &loads,
+            RHO_SEAWATER,
+            IntegrationRule::Trapezoid,
+        )
+        .unwrap();
         let before = model.analyze(IntegrationRule::Trapezoid).unwrap();
         let mid = model.stations.len() / 2;
         model.stations[mid].damage = SectionDamage::Cracked;

@@ -54,8 +54,8 @@ step "differential harness"
 cargo run -j1 -q -p shipyard-harness && ok "harness" || fail "harness"
 
 if [[ $QUICK -eq 0 ]]; then
-  step "CLI smoke: barge | beam | flood | sim"
-  for cmd in barge beam flood sim; do
+  step "CLI smoke: barge | beam | flood | sim | presets"
+  for cmd in barge beam flood sim presets; do
     cargo run -j1 -q -p shipyard-cli -- "$cmd" >/dev/null || fail "cli $cmd"
   done
   ok "cli"

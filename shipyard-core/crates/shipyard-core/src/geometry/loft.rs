@@ -100,7 +100,11 @@ fn resample(section: &[Point2D], n: usize) -> Vec<Point2D> {
             let a = section[lo];
             let b = section[(lo + 1) % m];
             let seg = cum[lo + 1] - cum[lo];
-            let t = if seg > 1e-12 { (target - cum[lo]) / seg } else { 0.0 };
+            let t = if seg > 1e-12 {
+                (target - cum[lo]) / seg
+            } else {
+                0.0
+            };
             a.lerp(b, t.clamp(0.0, 1.0))
         })
         .collect()
@@ -170,7 +174,9 @@ pub fn is_watertight(mesh: &LoftMesh) -> bool {
         }
     }
     counts.values().all(|&c| c == 1)
-        && counts.iter().all(|(&(a, b), _)| counts.contains_key(&(b, a)))
+        && counts
+            .iter()
+            .all(|(&(a, b), _)| counts.contains_key(&(b, a)))
 }
 
 #[cfg(test)]

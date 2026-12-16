@@ -6,8 +6,8 @@ use shipyard_core::flooding::{
     Bulkhead, Compartment, FloodingNetwork, Opening, OpeningKind, Port, Pump,
 };
 use shipyard_core::hydrostatics::{
-    self, compute, gz_curve, solve_float, stability_warnings, FloatState, Hydrostatics,
-    IntegrationRule, MassProperties, SeaSurface, WaterPlane,
+    self, compute, design_float, gz_curve, solve_float, stability_warnings, FloatState,
+    Hydrostatics, IntegrationRule, MassProperties, SeaSurface, WaterPlane,
 };
 use shipyard_core::simulation::{Damping, ShipWorld};
 use shipyard_core::structure::{BeamModel, PointLoad};
@@ -33,12 +33,15 @@ fn main() {
             flood();
             sim();
         }
+        "presets" => presets(),
         "json" => {
-            let path = std::env::args().nth(2).expect("usage: json <путь к чертежу>");
+            let path = std::env::args()
+                .nth(2)
+                .expect("usage: json <путь к чертежу>");
             from_json(&path);
         }
         other => {
-            eprintln!("Неизвестная команда: {other}. Доступно: barge | beam | flood | sim | all | json <file>");
+            eprintln!("Неизвестная команда: {other}. Доступно: barge | beam | flood | sim | all | json <file> | presets");
             std::process::exit(2);
         }
     }
@@ -82,7 +85,10 @@ fn barge() {
     );
 
     header("КРИВАЯ GZ (плечо остойчивости)");
-    let angles: Vec<f64> = (0..=40).step_by(5).map(|d| (d as f64).to_radians()).collect();
+    let angles: Vec<f64> = (0..=40)
+        .step_by(5)
+        .map(|d| (d as f64).to_radians())
+        .collect();
     let curve = gz_curve(&hull, &mp, RHO_SEAWATER, &angles, RULE).unwrap();
     let bm = st.hydro.bm_t;
     let limit = (T.min(D - 1.0) / (B / 2.0)).atan().to_degrees();
@@ -103,14 +109,31 @@ fn barge() {
 fn print_hydro(st: &FloatState, mp: &MassProperties) {
     let h: &Hydrostatics = &st.hydro;
     println!("  Осадка на миделе:      {:.4} м", st.draft_midship());
-    println!("  Водоизмещение:         {:.1} т ({:.0} кН)", h.displacement_kg(RHO_SEAWATER) / 1000.0, h.displacement_n(RHO_SEAWATER) / 1e3);
+    println!(
+        "  Водоизмещение:         {:.1} т ({:.0} кН)",
+        h.displacement_kg(RHO_SEAWATER) / 1000.0,
+        h.displacement_n(RHO_SEAWATER) / 1e3
+    );
     println!("  Объём погружённый:     {:.3} м³", h.volume);
-    println!("  ЦВ (x, y, z):          ({:.3}, {:.3}, {:.3}) м", h.cb.x, h.cb.y, h.cb.z);
-    println!("  Площадь ватерлинии:    {:.3} м² (Cwp = {:.3})", h.awp, h.cwp);
-    println!("  KB / BM / KM:          {:.3} / {:.3} / {:.3} м", h.kb, h.bm_t, h.km_t);
+    println!(
+        "  ЦВ (x, y, z):          ({:.3}, {:.3}, {:.3}) м",
+        h.cb.x, h.cb.y, h.cb.z
+    );
+    println!(
+        "  Площадь ватерлинии:    {:.3} м² (Cwp = {:.3})",
+        h.awp, h.cwp
+    );
+    println!(
+        "  KB / BM / KM:          {:.3} / {:.3} / {:.3} м",
+        h.kb, h.bm_t, h.km_t
+    );
     println!("  GM = KB + BM − KG:     {:.3} м", h.gm(mp.kg));
     println!("  GM_L (дифферент):      {:.2} м", h.gm_longitudinal(mp.kg));
-    println!("  Крен / дифферент:      {:.3}° / {:.3}°", st.heel.to_degrees(), st.trim.to_degrees());
+    println!(
+        "  Крен / дифферент:      {:.3}° / {:.3}°",
+        st.heel.to_degrees(),
+        st.trim.to_degrees()
+    );
 }
 
 fn beam() {
@@ -121,7 +144,15 @@ fn beam() {
         PointLoad::from_mass(-L / 2.0, mass * 0.45),
         PointLoad::from_mass(L / 2.0, mass * 0.45),
     ];
-    let model = BeamModel::from_hull(&hull, &WaterPlane::upright(T), &SeaSurface::Calm, &loads, RHO_SEAWATER, RULE).unwrap();
+    let model = BeamModel::from_hull(
+        &hull,
+        &WaterPlane::upright(T),
+        &SeaSurface::Calm,
+        &loads,
+        RHO_SEAWATER,
+        RULE,
+    )
+    .unwrap();
     let rep = model.analyze(RULE).unwrap();
     println!("   x, м     V, кН      M, кН·м    σ_палуба, МПа   использ.");
     for i in (0..rep.x.len()).step_by(2) {
@@ -142,8 +173,20 @@ fn beam() {
         .iter()
         .map(|&x| PointLoad::from_mass(x, mass / hull.frames.len() as f64))
         .collect();
-    let sea = SeaSurface::Sine { amplitude: 0.6, length: L, phase: 0.0 };
-    let wave = BeamModel::from_hull(&hull, &WaterPlane::upright(T), &sea, &uniform, RHO_SEAWATER, RULE).unwrap();
+    let sea = SeaSurface::Sine {
+        amplitude: 0.6,
+        length: L,
+        phase: 0.0,
+    };
+    let wave = BeamModel::from_hull(
+        &hull,
+        &WaterPlane::upright(T),
+        &sea,
+        &uniform,
+        RHO_SEAWATER,
+        RULE,
+    )
+    .unwrap();
     let rep2 = wave.analyze(RULE).unwrap();
     println!("  {}", rep2.explain());
 }
@@ -156,8 +199,15 @@ fn flood() {
     let aft = net.add_compartment(Compartment::new("Кормовой", 6.0, 6.0, 0.0, 3.0).sealed());
     net.add_bulkhead(Bulkhead::new("ПБ-1", nose, mid, 1.5, 0.0));
     net.add_opening(
-        Opening::new("Дверь в корму", Port::Compartment(mid), Port::Compartment(aft), 0.4, 0.1, OpeningKind::Door)
-            .closed(),
+        Opening::new(
+            "Дверь в корму",
+            Port::Compartment(mid),
+            Port::Compartment(aft),
+            0.4,
+            0.1,
+            OpeningKind::Door,
+        )
+        .closed(),
     );
     net.add_pump(Pump::new("Носовой насос", nose, Port::Sea, 0.08, 6_000.0));
     net.breach(nose, 0.06, 0.0);
@@ -182,10 +232,16 @@ fn flood() {
         }
         if step == 1200 {
             net.set_pump_on("Носовой насос", true);
-            println!("  t={:6.1} с  ПРИКАЗ: включить носовой насос (0.08 м³/с)", net.time);
+            println!(
+                "  t={:6.1} с  ПРИКАЗ: включить носовой насос (0.08 м³/с)",
+                net.time
+            );
         }
     }
-    println!("  Свободные поверхности: Σi = {:.2} м⁴", net.free_surface_moment_sum());
+    println!(
+        "  Свободные поверхности: Σi = {:.2} м⁴",
+        net.free_surface_moment_sum()
+    );
     let hull = Hull::barge("Баржа-1", L, B, D, 11);
     let h = compute(&hull, &WaterPlane::upright(T), RULE).unwrap();
     println!(
@@ -213,23 +269,50 @@ fn sim() {
         if i % 4 == 0 {
             println!(
                 "  {:6.2}   {:10.4}  {:7.3}  {:11.3}  {:9.1}",
-                r.time, r.draft, r.heel.to_degrees(), r.trim.to_degrees(), r.force_z / 1e3
+                r.time,
+                r.draft,
+                r.heel.to_degrees(),
+                r.trim.to_degrees(),
+                r.force_z / 1e3
             );
         }
     }
-    println!("  Итог: судно село на аналитическую осадку 1.0000 м (ошибка {:.2e} м)", (w.draft() - 1.0).abs());
+    println!(
+        "  Итог: судно село на аналитическую осадку 1.0000 м (ошибка {:.2e} м)",
+        (w.draft() - 1.0).abs()
+    );
 }
 
 fn from_json(path: &str) {
     let text = std::fs::read_to_string(path).expect("не удалось прочитать чертёж");
     let hull = Hull::from_json(&text).expect("невалидный JSON чертежа");
-    hull.validate().expect("чертёж не прошёл проверку");
-    header(&format!("ЧЕРТЁЖ: {} ({} шпангоутов)", hull.name, hull.frames.len()));
-    let mass = RHO_SEAWATER * hull.enclosed_volume() * 0.35;
-    let mp = MassProperties::new(mass, hull.depth() * 0.5);
-    let st = solve_float(&hull, &mp, RHO_SEAWATER, RULE).unwrap();
+    // Проектная проба — единый источник с панелью жизнеспособности редактора
+    // (design_float): масса 0.35·ρ·V, KG = D/2, трапеции. Предупреждения совпадают.
+    let (st, mp) = design_float(&hull).expect("проектная проба чертежа");
+    header(&format!(
+        "ЧЕРТЁЖ: {} ({} шпангоутов)",
+        hull.name,
+        hull.frames.len()
+    ));
     print_hydro(&st, &mp);
     for w in stability_warnings(&hull, &st.hydro, &mp, 0.0) {
         println!("  [{:?}] {}", w.level, w.message);
+    }
+}
+
+/// Пресеты редактора (Фаза 3): проектная проба каждого + предупреждения.
+fn presets() {
+    for name in shipyard_core::geometry::preset_names() {
+        let hull = shipyard_core::geometry::preset(name).expect("пресет должен существовать");
+        let (st, mp) = design_float(&hull).expect("проектная проба пресета");
+        header(&format!(
+            "ПРЕСЕТ: {} ({} шпангоутов)",
+            hull.name,
+            hull.frames.len()
+        ));
+        print_hydro(&st, &mp);
+        for w in stability_warnings(&hull, &st.hydro, &mp, 0.0) {
+            println!("  [{:?}] {}", w.level, w.message);
+        }
     }
 }

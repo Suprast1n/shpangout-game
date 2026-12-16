@@ -56,7 +56,12 @@ impl RigidBody6 {
         self.velocity += force_world * (dt / self.mass);
         self.position += self.velocity * dt;
         self.angular_velocity += self.inv_inertia_world() * torque_world * dt;
-        let w = nalgebra::Quaternion::new(0.0, self.angular_velocity.x, self.angular_velocity.y, self.angular_velocity.z);
+        let w = nalgebra::Quaternion::new(
+            0.0,
+            self.angular_velocity.x,
+            self.angular_velocity.y,
+            self.angular_velocity.z,
+        );
         let q = self.orientation.into_inner();
         let dq = (w * q) * (0.5 * dt);
         self.orientation = UnitQuaternion::new_normalize(nalgebra::Quaternion::from_parts(
@@ -72,7 +77,8 @@ impl RigidBody6 {
 
     #[inline]
     pub fn world_to_body(&self, p: Vec3) -> Vec3 {
-        self.orientation.inverse_transform_vector(&(p - self.position))
+        self.orientation
+            .inverse_transform_vector(&(p - self.position))
     }
 
     /// Мировой «верх», выраженный в связанных осях.
@@ -84,7 +90,9 @@ impl RigidBody6 {
 
     pub fn kinetic_energy(&self) -> f64 {
         let lin = 0.5 * self.mass * self.velocity.norm_squared();
-        let w = self.orientation.inverse_transform_vector(&self.angular_velocity);
+        let w = self
+            .orientation
+            .inverse_transform_vector(&self.angular_velocity);
         let rot = 0.5
             * (self.inertia_body.x * w.x * w.x
                 + self.inertia_body.y * w.y * w.y
@@ -102,10 +110,19 @@ impl RigidBody6 {
             }
         };
         for v in [
-            self.position.x, self.position.y, self.position.z,
-            self.velocity.x, self.velocity.y, self.velocity.z,
-            self.orientation.i, self.orientation.j, self.orientation.k, self.orientation.w,
-            self.angular_velocity.x, self.angular_velocity.y, self.angular_velocity.z,
+            self.position.x,
+            self.position.y,
+            self.position.z,
+            self.velocity.x,
+            self.velocity.y,
+            self.velocity.z,
+            self.orientation.i,
+            self.orientation.j,
+            self.orientation.k,
+            self.orientation.w,
+            self.angular_velocity.x,
+            self.angular_velocity.y,
+            self.angular_velocity.z,
         ] {
             push(v);
         }
@@ -137,10 +154,17 @@ mod tests {
         let err1 = (b.position.z + 0.5 * GRAVITY * t * t).abs();
         let mut c = RigidBody6::new(1000.0, Vec3::new(1.0, 1.0, 1.0));
         for _ in 0..(n * 10) {
-            c.integrate(dt / 10.0, Vec3::new(0.0, 0.0, -1000.0 * GRAVITY), Vec3::zeros());
+            c.integrate(
+                dt / 10.0,
+                Vec3::new(0.0, 0.0, -1000.0 * GRAVITY),
+                Vec3::zeros(),
+            );
         }
         let err2 = (c.position.z + 0.5 * GRAVITY * t * t).abs();
-        assert!(err2 < err1 / 5.0, "первый порядок сходимости: {err1} → {err2}");
+        assert!(
+            err2 < err1 / 5.0,
+            "первый порядок сходимости: {err1} → {err2}"
+        );
     }
 
     /// Эталон: свободное вращение вокруг главной оси — ω постоянна,

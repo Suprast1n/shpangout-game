@@ -1,0 +1,600 @@
+extends Node3D
+## ПАКЕТ 009 (Фаза 4): Damage Control Console поверх greybox-баржи.
+## ПАКЕТ 010 (Фаза 5): панель прочности, эпюры M/V/GZ, «чёрный ящик»,
+## обломки после разлома и replay-сверка — всё из DTO ядра.
+## Вся физика — в Rust (ShipSim). GDScript только рисует DTO и отдаёт приказы.
+## Контракт: flooding_report() / state_report() (JSON ядра), приказы order_*
+## исполняются в модельном времени с задержкой (дверь 5 с, насос 10 с,
+## пластырь 60 с, контрзатопление 90 с — CONTEXT §4.8).
+
+@onready var ship: Node3D = $Ship
+@onready var hull: MeshInstance3D = $Ship/Hull
+@onready var report: RichTextLabel = $HUD/Panel/VBox/Report
+@onready var state_label: Label = $HUD/Panel/VBox/State
+@onready var ocean: MeshInstance3D = $Ocean
+@onready var dcc: PanelContainer = $HUD/DCC
+@onready var summary: RichTextLabel = $HUD/DCC/Scroll/DCCBox/Summary
+@onready var comp_box: VBoxContainer = $HUD/DCC/Scroll/DCCBox/Compartments
+@onready var open_box: VBoxContainer = $HUD/DCC/Scroll/DCCBox/Openings
+@onready var pump_box: VBoxContainer = $HUD/DCC/Scroll/DCCBox/Pumps
+@onready var pending_label: Label = $HUD/DCC/Scroll/DCCBox/Pending
+@onready var log_view: RichTextLabel = $HUD/DCC/Scroll/DCCBox/Log
+
+var _hud_accum := 0.0
+var _comp_rows: Array = []   # [{name: Label, bar: ProgressBar, info: Label}]
+var _open_rows: Array = []   # [{state: Label, button: Button, patch: Button, kind: String}]
+var _pump_rows: Array = []   # [{state: Label, button: Button}]
+var _open_count := -1
+var _pump_count := -1
+
+# ---- ПАКЕТ 010 (Фаза 5) ----
+const PlotScript := preload("res://scripts/plot.gd")
+var strength_panel: PanelContainer = null
+var strength_label: RichTextLabel = null
+var replay_label: Label = null
+var report_window: Window = null
+var _debris_root: Node3D = null
+var _debris_nodes: Array = []
+var _debris_built := false
+
+const KIND_RU := {
+	"breach": "пробоина", "door": "дверь", "hatch": "люк",
+	"valve": "клапан", "vent": "вентиляция", "bulkhead_rupture": "пролом переборки",
+}
+
+func _ready() -> void:
+	$Sun.rotation_degrees = Vector3(-55, 35, 0)
+	var json := FileAccess.get_file_as_string("res://blueprints/barge.json")
+	var mass := 123000.0
+	var kg := 1.5
+	# ПАКЕТ 011 (Фаза 3): чертёж из редактора («В симуляцию», F11) — проектная
+	# масса/KG. Файл-передача одноразовый; без него сцена живёт как прежде.
+	if FileAccess.file_exists("user://editor_handoff.json"):
+		var hj = JSON.parse_string(FileAccess.get_file_as_string("user://editor_handoff.json"))
+		DirAccess.remove_absolute("user://editor_handoff.json")
+		if typeof(hj) == TYPE_DICTIONARY and hj.has("blueprint"):
+			json = hj.blueprint
+			mass = float(hj.get("mass_kg", mass))
+			kg = float(hj.get("kg", kg))
+	if not ship.load_blueprint(json, mass, kg):
+		push_error("Чертёж не загружен: " + ship.last_error())
+		return
+	hull.mesh = ship.build_mesh(24)
+	var net_json := FileAccess.get_file_as_string("res://blueprints/barge_flooding.json")
+	if not ship.attach_flooding(net_json):
+		push_error("Граф затопления не подключён: " + ship.last_error())
+	# Фаза 5: корпусная балка с умеренным палубным грузом (2×15 т на ±8 м).
+	var cargo_json := FileAccess.get_file_as_string("res://blueprints/barge_cargo.json")
+	if not ship.attach_structure(cargo_json):
+		push_warning("Прочность не подключена: " + ship.last_error())
+	ship.set_blackbox_stride(12)  # самописец 10 Гц для длинной интерактивной сессии
+	_build_strength_panel()
+	_sync_ocean()
+	_build_compartment_rows()
+	_update_hud()
+
+func _process(delta: float) -> void:
+	_hud_accum += delta
+	if _hud_accum >= 0.1:  # debounce 100 мс (конвенция Фазы 3)
+		_hud_accum = 0.0
+		_update_hud()
+
+func _physics_process(_delta: float) -> void:
+	var thrust := 0.0
+	if Input.is_key_pressed(KEY_W):
+		thrust = 20000.0
+	elif Input.is_key_pressed(KEY_S):
+		thrust = -10000.0
+	var rudder := 0.0
+	if Input.is_key_pressed(KEY_A):
+		rudder = -0.35
+	elif Input.is_key_pressed(KEY_D):
+		rudder = 0.35
+	ship.set_controls(thrust, rudder)
+	if _debris_built:
+		_sync_debris()
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		match event.keycode:
+			KEY_F1:
+				ship.set_calm()
+				_sync_ocean()
+			KEY_F2:
+				ship.set_wave(0.3, 20.0, 0.0)
+				_sync_ocean()
+			KEY_F3:
+				ship.shift_cargo(10000.0, 3.0)
+			KEY_F4:
+				dcc.visible = not dcc.visible
+			KEY_F5:
+				# Удар в правый борт среднего отсека (оси Godot: z = −Y).
+				# Снаряд 20 кг · 300 м/с — эталонный сценарий ПАКЕТА 003.
+				if not ship.queue_impact(20.0, 300.0, Vector3(0, 0.5, -3), Vector3(0, 0, -1), "shell"):
+					push_warning("Удар: " + ship.last_error())
+			KEY_F6:
+				# Учебная пробоина в днище среднего отсека (как CLI flood).
+				var idx: int = ship.make_breach(1, 0.06, 0.0)
+				if idx < 0:
+					push_warning("Пробоина: " + ship.last_error())
+			KEY_F7:
+				if strength_panel:
+					strength_panel.visible = not strength_panel.visible
+			KEY_F8:
+				_open_blackbox_window()
+			KEY_F9:
+				_run_replay_verify()
+			KEY_F10:
+				_load_weak_demo()
+			KEY_F11:
+				get_tree().change_scene_to_file("res://scenes/editor.tscn")
+
+func _sync_ocean() -> void:
+	var p: PackedFloat64Array = ship.wave_params()
+	var mat := ocean.mesh.material as ShaderMaterial
+	if mat:
+		mat.set_shader_parameter("amplitude", p[0])
+		mat.set_shader_parameter("wavelength", p[1])
+		mat.set_shader_parameter("phase", p[2])
+
+# ---------------- построение строк консоли ----------------
+
+func _build_compartment_rows() -> void:
+	for c in comp_box.get_children():
+		c.queue_free()
+	_comp_rows.clear()
+	var n: int = ship.compartment_count()
+	for i in range(n):
+		var row := HBoxContainer.new()
+		var name_l := Label.new()
+		name_l.custom_minimum_size = Vector2(90, 0)
+		name_l.text = "Отсек %d" % i
+		var bar := ProgressBar.new()
+		bar.custom_minimum_size = Vector2(70, 14)
+		bar.max_value = 1.0
+		bar.show_percentage = false
+		bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		var info := Label.new()
+		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(name_l)
+		row.add_child(bar)
+		row.add_child(info)
+		comp_box.add_child(row)
+		_comp_rows.append({"name": name_l, "bar": bar, "info": info})
+
+func _rebuild_opening_rows(openings: Array) -> void:
+	for c in open_box.get_children():
+		c.queue_free()
+	_open_rows.clear()
+	for o in openings:
+		var row := HBoxContainer.new()
+		var name_l := Label.new()
+		name_l.custom_minimum_size = Vector2(150, 0)
+		name_l.text = "%s (%s)" % [o.get("name", "?"), KIND_RU.get(o.get("kind", ""), "?")]
+		name_l.tooltip_text = "Площадь %.3f м², отметка %.2f м" % [o.get("area_m2", 0.0), o.get("z_m", 0.0)]
+		var st := Label.new()
+		st.custom_minimum_size = Vector2(80, 0)
+		var btn: Button = null
+		var patch: Button = null
+		var idx: int = int(o.get("index", 0))
+		var kind: String = o.get("kind", "")
+		if kind == "breach":
+			patch = Button.new()
+			patch.text = "Пластырь ×0.3"
+			patch.pressed.connect(_on_patch.bind(idx, float(o.get("patch_factor", 1.0))))
+			row.add_child(name_l)
+			row.add_child(st)
+			row.add_child(patch)
+		elif kind == "door" or kind == "hatch" or kind == "valve":
+			btn = Button.new()
+			btn.pressed.connect(_on_opening.bind(idx, kind, bool(o.get("open", false))))
+			row.add_child(name_l)
+			row.add_child(st)
+			row.add_child(btn)
+		else:
+			row.add_child(name_l)
+			row.add_child(st)
+		open_box.add_child(row)
+		_open_rows.append({"state": st, "button": btn, "patch": patch, "kind": kind})
+	_open_count = openings.size()
+
+func _rebuild_pump_rows(pumps: Array) -> void:
+	for c in pump_box.get_children():
+		c.queue_free()
+	_pump_rows.clear()
+	for p in pumps:
+		var row := HBoxContainer.new()
+		var name_l := Label.new()
+		name_l.custom_minimum_size = Vector2(150, 0)
+		name_l.text = "%s (%.2f м³/с)" % [p.get("name", "?"), p.get("capacity_m3s", 0.0)]
+		var st := Label.new()
+		st.custom_minimum_size = Vector2(80, 0)
+		var btn := Button.new()
+		btn.pressed.connect(_on_pump.bind(int(p.get("index", 0)), bool(p.get("on", false))))
+		row.add_child(name_l)
+		row.add_child(st)
+		row.add_child(btn)
+		pump_box.add_child(row)
+		_pump_rows.append({"state": st, "button": btn})
+	_pump_count = pumps.size()
+
+# ---------------- приказы (исполняет ядро, с задержкой) ----------------
+
+func _on_opening(idx: int, kind: String, open_now: bool) -> void:
+	# Клапан контрзатопления — задержка 90 с (CONTEXT §4.8), дверь/люк — 5 с.
+	var delay := 90.0 if kind == "valve" else -1.0
+	if not ship.order_opening(idx, not open_now, delay):
+		push_warning("Приказ: " + ship.last_error())
+
+func _on_pump(idx: int, on_now: bool) -> void:
+	if not ship.order_pump(idx, not on_now, -1.0):
+		push_warning("Приказ: " + ship.last_error())
+
+func _on_patch(idx: int, factor_now: float) -> void:
+	var target := 1.0 if factor_now < 1.0 else 0.3
+	if not ship.order_patch(idx, target, -1.0):
+		push_warning("Приказ: " + ship.last_error())
+
+func _rebind(sig: Signal, callable: Callable) -> void:
+	for conn in sig.get_connections():
+		sig.disconnect(conn["callable"])
+	sig.connect(callable)
+
+# ---------------- обновление HUD и консоли ----------------
+
+func _update_hud() -> void:
+	var h = JSON.parse_string(ship.hydro_report())
+	if typeof(h) != TYPE_DICTIONARY:
+		return
+	var gm: float = h.get("gm_m", 0.0)
+	var txt := "[b]Баржа 20×6×3 · 123 т[/b]\n"
+	txt += "Осадка: %.3f м\n" % h.get("draft_m", 0.0)
+	txt += "Крен: %+.2f°   Дифферент: %+.2f°\n" % [h.get("heel_deg", 0.0), h.get("trim_deg", 0.0)]
+	txt += "GM: [color=%s]%.3f м[/color]\n" % [_gm_color(gm), gm]
+	txt += "Водоизмещение: %.1f т\n" % h.get("displacement_t", 0.0)
+	txt += "Запас плавучести: %.0f%%\n" % h.get("reserve_buoyancy_pct", 0.0)
+	for w in h.get("warnings", []):
+		txt += "[color=%s]• %s[/color]\n" % [_level_color(w.get("level", "info")), w.get("message", "")]
+	report.text = txt
+	var s = JSON.parse_string(ship.state_report())
+	if typeof(s) == TYPE_DICTIONARY:
+		state_label.text = "tick %d · t=%.2f с\nhash %s" % [ship.tick(), s.get("time_s", 0.0), ship.state_hash()]
+		_update_dcc(s)
+	_update_strength()
+	if ship.is_broken() and not _debris_built:
+		_build_debris_nodes()
+
+func _update_dcc(s: Dictionary) -> void:
+	var f = JSON.parse_string(ship.flooding_report())
+	if typeof(f) != TYPE_DICTIONARY:
+		summary.text = "[i]Граф затопления не подключён[/i]"
+		return
+	var status: String = f.get("hull_status", "intact")
+	var st_color := "#2E7D32"
+	if status == "compromised":
+		st_color = "#EF6C00"
+	elif status == "critical" or status == "broken":
+		st_color = "#C62828"
+	var txt := "[b]Корпус: [color=%s]%s[/color][/b]\n" % [st_color, status]
+	txt += "Вода: %.1f м³ · приток через пробоины: %.3f м³/с\n" % [f.get("total_water_m3", 0.0), f.get("breach_inflow_m3s", 0.0)]
+	txt += "ΔGM (свободные поверхности): −%.3f м\n" % f.get("free_surface_loss_gm_m", 0.0)
+	txt += "Насосы: %d вкл · энергия %.2f кВт·ч" % [f.get("pumps_on", 0), f.get("power_used_kwh", 0.0)]
+	summary.text = txt
+
+	var comps: Array = f.get("compartments", [])
+	if _comp_rows.size() != comps.size():
+		_build_compartment_rows()
+	for i in range(mini(comps.size(), _comp_rows.size())):
+		var c: Dictionary = comps[i]
+		var row: Dictionary = _comp_rows[i]
+		row["name"].text = c.get("name", "Отсек %d" % i)
+		row["bar"].value = c.get("fill", 0.0)
+		var ttf = c.get("time_to_full_s", null)
+		var ttf_txt := "—" if ttf == null else "%.0f с" % ttf
+		row["info"].text = "%.2f м · %.1f м³ · %+.3f м³/с · заполн. %s · ПБ %.0f%%" % [
+			c.get("level_m", 0.0), c.get("water_m3", 0.0), c.get("net_flow_m3s", 0.0),
+			ttf_txt, c.get("bulkhead_load", 0.0) * 100.0]
+
+	var openings: Array = f.get("openings", [])
+	if openings.size() != _open_count:
+		_rebuild_opening_rows(openings)
+	for i in range(mini(openings.size(), _open_rows.size())):
+		var o: Dictionary = openings[i]
+		var row: Dictionary = _open_rows[i]
+		var is_open: bool = o.get("open", false)
+		var pf: float = o.get("patch_factor", 1.0)
+		var idx: int = int(o.get("index", i))
+		if row["kind"] == "breach":
+			row["state"].text = "заделана" if pf <= 0.0 else ("×%.2f" % pf if pf < 1.0 else "открыта")
+			row["patch"].text = "Снять пластырь" if pf < 1.0 else "Пластырь ×0.3"
+			_rebind(row["patch"].pressed, _on_patch.bind(idx, pf))
+		elif row["kind"] == "door" or row["kind"] == "hatch" or row["kind"] == "valve":
+			row["state"].text = "открыта" if is_open else "закрыта"
+			row["button"].text = "Закрыть" if is_open else "Открыть"
+			_rebind(row["button"].pressed, _on_opening.bind(idx, row["kind"], is_open))
+		else:
+			row["state"].text = "открыта" if is_open else "закрыта"
+
+	var pumps: Array = f.get("pumps", [])
+	if pumps.size() != _pump_count:
+		_rebuild_pump_rows(pumps)
+	for i in range(mini(pumps.size(), _pump_rows.size())):
+		var p: Dictionary = pumps[i]
+		var row: Dictionary = _pump_rows[i]
+		var on: bool = p.get("on", false)
+		row["state"].text = "включён" if on else "выключен"
+		row["button"].text = "Выключить" if on else "Включить"
+		_rebind(row["button"].pressed, _on_pump.bind(int(p.get("index", i)), on))
+
+	# Очередь приказов с обратным отсчётом (из state_report).
+	var now: float = s.get("time_s", 0.0)
+	var pend: Array = s.get("pending_orders", [])
+	if pend.is_empty():
+		pending_label.text = "Очередь приказов пуста"
+	else:
+		var lines := PackedStringArray()
+		for po in pend:
+			var dt: float = po.get("time_s", 0.0) - now
+			lines.append("⏳ %s — через %.1f с" % [_order_text(po.get("order", {})), maxf(dt, 0.0)])
+		pending_label.text = "\n".join(lines)
+
+	# Журнал: события затопления + исполненные приказы (последние 14).
+	var entries: Array = []
+	for e in f.get("events", []):
+		entries.append(e)
+	for e in s.get("order_log", []):
+		entries.append({"time_s": e.get("time_s", 0.0), "kind": "order", "message": e.get("message", "")})
+	entries.sort_custom(func(a, b): return a.get("time_s", 0.0) < b.get("time_s", 0.0))
+	var log_txt := ""
+	for e in entries.slice(maxi(0, entries.size() - 14)):
+		var color := "#B0BEC5"
+		match e.get("kind", ""):
+			"order": color = "#4FC3F7"
+			"breach", "impact": color = "#EF9A9A"
+			"bulkhead": color = "#FFCC80"
+			"full": color = "#C62828"
+		log_txt += "[color=%s]t=%6.1f  %s[/color]\n" % [color, e.get("time_s", 0.0), e.get("message", "")]
+	log_view.text = log_txt
+
+func _order_text(order: Dictionary) -> String:
+	if order.has("SetOpening"):
+		var d: Dictionary = order["SetOpening"]
+		return "отверстие #%d → %s" % [int(d.get("index", 0)), "открыть" if d.get("open", false) else "закрыть"]
+	if order.has("SetPump"):
+		var d: Dictionary = order["SetPump"]
+		return "насос #%d → %s" % [int(d.get("index", 0)), "вкл" if d.get("on", false) else "выкл"]
+	if order.has("PatchBreach"):
+		var d: Dictionary = order["PatchBreach"]
+		return "пластырь #%d ×%.2f" % [int(d.get("index", 0)), d.get("factor", 1.0)]
+	return "приказ"
+
+func _gm_color(gm: float) -> String:
+	if gm < 0.0:
+		return "#C62828"
+	if gm < 0.15:
+		return "#EF6C00"
+	if gm < 0.30:
+		return "#F9A825"
+	return "#2E7D32"
+
+func _level_color(level: String) -> String:
+	match level:
+		"red":
+			return "#C62828"
+		"orange":
+			return "#EF6C00"
+		"yellow":
+			return "#F9A825"
+		"green":
+			return "#2E7D32"
+		_:
+			return "#1565C0"
+
+# ---------------- ПАКЕТ 010 (Фаза 5): прочность / обломки / отчёты ----------------
+
+func _build_strength_panel() -> void:
+	strength_panel = PanelContainer.new()
+	strength_panel.offset_left = 16.0
+	strength_panel.offset_top = 410.0
+	strength_panel.offset_right = 380.0
+	strength_panel.offset_bottom = 700.0
+	$HUD.add_child(strength_panel)
+	var box := VBoxContainer.new()
+	strength_panel.add_child(box)
+	var title := Label.new()
+	title.text = "ПРОЧНОСТЬ КОРПУСА — Фаза 5 (F7)"
+	box.add_child(title)
+	strength_label = RichTextLabel.new()
+	strength_label.bbcode_enabled = true
+	strength_label.fit_content = true
+	strength_label.custom_minimum_size = Vector2(340, 120)
+	box.add_child(strength_label)
+	var btns := HBoxContainer.new()
+	box.add_child(btns)
+	var b_plots := Button.new()
+	b_plots.text = "Эпюры M/V/GZ"
+	b_plots.pressed.connect(_open_plots_window)
+	btns.add_child(b_plots)
+	var b_bb := Button.new()
+	b_bb.text = "Почему это произошло?"
+	b_bb.pressed.connect(_open_blackbox_window)
+	btns.add_child(b_bb)
+	var b_replay := Button.new()
+	b_replay.text = "Replay (F9)"
+	b_replay.pressed.connect(_run_replay_verify)
+	btns.add_child(b_replay)
+	replay_label = Label.new()
+	replay_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	replay_label.custom_minimum_size = Vector2(340, 44)
+	replay_label.text = "Replay: запись сессии идёт с загрузки чертежа"
+	box.add_child(replay_label)
+
+func _update_strength() -> void:
+	if strength_label == null:
+		return
+	var st = JSON.parse_string(ship.structural_report())
+	if typeof(st) != TYPE_DICTIONARY:
+		strength_label.text = "[i]Прочность не подключена (attach_structure)[/i]"
+		return
+	var u: float = st.get("max_utilization", 0.0)
+	var color := "#2E7D32"
+	if u > 1.0:
+		color = "#C62828"
+	elif u > 0.75:
+		color = "#EF6C00"
+	elif u > 0.5:
+		color = "#F9A825"
+	var n_crack := 0
+	var n_rup := 0
+	for d in st.get("damage", []):
+		if d == "cracked":
+			n_crack += 1
+		elif d == "ruptured":
+			n_rup += 1
+	var txt := "Использование прочности: [color=%s]%.0f%%[/color]\n" % [color, u * 100.0]
+	txt += "Критическая станция: x = %.2f м\n" % st.get("critical_x_m", 0.0)
+	txt += "Трещины: %d · Разрывы: %d\n" % [n_crack, n_rup]
+	if ship.is_broken():
+		txt += "[color=#C62828]КОРПУС РАЗЛОМЛЕН: %d обломков[/color]\n" % ship.debris_count()
+	txt += "[i]%s[/i]" % st.get("explain", "")
+	strength_label.text = txt
+
+func _build_debris_nodes() -> void:
+	# Разлом (ПАКЕТ 005): целый меш прячем, каждый фрагмент — свой узел с мешем
+	# из лофта под-корпуса и трансформом из ядра. Физика фрагментов — в Rust.
+	_debris_built = true
+	hull.visible = false
+	_debris_root = Node3D.new()
+	_debris_root.name = "Debris"
+	add_child(_debris_root)
+	var n: int = ship.debris_count()
+	for i in range(n):
+		var mi := MeshInstance3D.new()
+		mi.mesh = ship.debris_mesh(i, 16)
+		mi.material_override = hull.material_override
+		_debris_root.add_child(mi)
+		_debris_nodes.append(mi)
+	_sync_debris()
+
+func _sync_debris() -> void:
+	for i in range(_debris_nodes.size()):
+		_debris_nodes[i].transform = ship.debris_transform(i)
+
+func _clear_debris() -> void:
+	if _debris_root:
+		_debris_root.queue_free()
+	_debris_root = null
+	_debris_nodes.clear()
+	_debris_built = false
+
+func _load_weak_demo() -> void:
+	# Демо Фазы 5 (F10): ослабленная середина (1 мм, шов 0.3) + концевой груз
+	# 2×86.1 т → перегиб → разрыв в слабой зоне → обломки тонут самостоятельно.
+	# Груз больше, чем в тестах ядра (0.7·m): мост считает по Simpson, где
+	# момент от концевых грузов меньше (защищено phase5_breakup_scenario_simpson).
+	var json := FileAccess.get_file_as_string("res://blueprints/barge_weak.json")
+	if not ship.load_blueprint(json, 123000.0, 1.5):
+		push_warning("Слабый корпус: " + ship.last_error())
+		return
+	var net_json := FileAccess.get_file_as_string("res://blueprints/barge_flooding.json")
+	if not ship.attach_flooding(net_json):
+		push_warning("Граф: " + ship.last_error())
+	var cargo_json := FileAccess.get_file_as_string("res://blueprints/barge_cargo_end.json")
+	if not ship.attach_structure(cargo_json):
+		push_warning("Грузы: " + ship.last_error())
+	ship.enable_breakup()
+	hull.mesh = ship.build_mesh(24)
+	hull.visible = true
+	_clear_debris()
+	_open_count = -1
+	_pump_count = -1
+	_build_compartment_rows()
+	_update_hud()
+
+func _make_report_window(title_text: String) -> Window:
+	if report_window and is_instance_valid(report_window):
+		report_window.queue_free()
+	report_window = Window.new()
+	report_window.title = title_text
+	report_window.size = Vector2i(760, 640)
+	report_window.initial_position = Window.WINDOW_INITIAL_POSITION_CENTER_MAIN_WINDOW_SCREEN
+	var scroll := ScrollContainer.new()
+	scroll.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	report_window.add_child(scroll)
+	var box := VBoxContainer.new()
+	box.name = "Box"
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(box)
+	add_child(report_window)
+	report_window.popup_centered()
+	return report_window
+
+func _plot(x: PackedFloat64Array, y: PackedFloat64Array, p_title: String, unit: String, color: Color) -> Control:
+	var p := PlotScript.new()
+	p.custom_minimum_size = Vector2(700, 200)
+	p.set_data(x, y, p_title, unit, color)
+	return p
+
+func _open_plots_window() -> void:
+	var win := _make_report_window("Эпюры корпусной балки и кривая GZ")
+	var box: VBoxContainer = win.get_node("Box")
+	var st = JSON.parse_string(ship.structural_report())
+	if typeof(st) == TYPE_DICTIONARY:
+		var x := PackedFloat64Array(st.get("x_m", []))
+		box.add_child(_plot(x, PackedFloat64Array(st.get("moment_knm", [])),
+			"Изгибающий момент M(x): + провис / − перегиб", "кН·м", Color("#C41E3A")))
+		box.add_child(_plot(x, PackedFloat64Array(st.get("shear_kn", [])),
+			"Поперечная сила V(x)", "кН", Color("#1565C0")))
+	var gz = JSON.parse_string(ship.gz_curve_report(90.0, 5.0))
+	if typeof(gz) == TYPE_DICTIONARY:
+		box.add_child(_plot(PackedFloat64Array(gz.get("heel_deg", [])),
+			PackedFloat64Array(gz.get("gz_m", [])),
+			"Кривая GZ(θ) — плечо остойчивости", "м", Color("#2E7D32")))
+
+func _open_blackbox_window() -> void:
+	var win := _make_report_window("Почему это произошло? — чёрный ящик")
+	var box: VBoxContainer = win.get_node("Box")
+	var bb = JSON.parse_string(ship.blackbox_report())
+	if typeof(bb) != TYPE_DICTIONARY:
+		return
+	var chain := RichTextLabel.new()
+	chain.bbcode_enabled = false
+	chain.fit_content = true
+	chain.custom_minimum_size = Vector2(700, 150)
+	chain.text = str(bb.get("causal_chain", ""))
+	box.add_child(chain)
+	var frames: Array = bb.get("frames", [])
+	if frames.is_empty():
+		return
+	var t := PackedFloat64Array()
+	var draft := PackedFloat64Array()
+	var gm := PackedFloat64Array()
+	var water := PackedFloat64Array()
+	var util := PackedFloat64Array()
+	for fr in frames:
+		t.append(fr.get("time_s", 0.0))
+		draft.append(fr.get("draft_m", 0.0))
+		gm.append(fr.get("gm_fluid_m", 0.0))
+		water.append(fr.get("total_water_m3", 0.0))
+		util.append(fr.get("max_utilization", 0.0) * 100.0)
+	box.add_child(_plot(t, draft, "Осадка(t)", "м", Color("#1565C0")))
+	box.add_child(_plot(t, gm, "GM со свободными поверхностями(t)", "м", Color("#2E7D32")))
+	box.add_child(_plot(t, water, "Затопленная вода(t)", "м³", Color("#C41E3A")))
+	box.add_child(_plot(t, util, "Использование прочности(t)", "%", Color("#EF6C00")))
+
+func _run_replay_verify() -> void:
+	# Replay-сверка (ПАКЕТ 004/010): ядро пересобирает мир из рецепта и
+	# покадрово сверяет state_hash. Живой мир не затрагивается.
+	var v = JSON.parse_string(ship.replay_verify())
+	if typeof(v) != TYPE_DICTIONARY:
+		replay_label.text = "Replay: нет ответа моста"
+		return
+	if v.get("ok", false):
+		replay_label.text = "Replay: %d тиков совпали ✓" % int(v.get("ticks_compared", 0))
+	else:
+		var mm = v.get("first_mismatch", null)
+		if mm == null:
+			replay_label.text = "Replay: ошибка — %s" % str(v.get("error", "?"))
+		else:
+			replay_label.text = "Replay: расхождение на тике %d" % int(mm)
+	print(replay_label.text)

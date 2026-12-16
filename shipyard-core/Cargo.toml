@@ -21,7 +21,8 @@ authors = ["Shpangout Team"]
 shipyard-core = { path = "crates/shipyard-core" }
 nalgebra = { version = "0.35", features = ["serde-serialize"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# float_roundtrip: побитовый round-trip f64 в JSON (контракт replay/DTO, ПАКЕТ 010).
+serde_json = { version = "1", features = ["float_roundtrip"] }
 rayon = "1"
 
 # Детерминизм важнее пиковой скорости: плавающая точка не переставляется агрессивно.
