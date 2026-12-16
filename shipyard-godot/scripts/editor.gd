@@ -9,6 +9,8 @@ extends Control
 ## debounce 100 мс; undo/redo — снимки канонического JSON.
 
 const ViewScript := preload("res://scripts/blueprint_view.gd")
+var plan := preload("res://scripts/interior_plan.gd").new()
+var hull_controls: Array[Control] = []
 const UNDO_CAP := 100
 
 var ship = null                    ## ShipSim: статические отчёты + «Проба» (вне дерева)
@@ -76,8 +78,8 @@ func _build_ui() -> void:
 	root.add_theme_constant_override("separation", 6)
 	margin.add_child(root)
 
-	var bar := HBoxContainer.new()
-	bar.add_theme_constant_override("separation", 6)
+	var bar := HFlowContainer.new()
+	bar.add_theme_constant_override("h_separation", 4)
 	root.add_child(bar)
 	var menu_b := Button.new()
 	menu_b.text = "Меню"
@@ -88,12 +90,14 @@ func _build_ui() -> void:
 	bar.add_child(_preset_menu)
 	bar.add_child(VSeparator.new())
 	var group := ButtonGroup.new()
-	for m in ["Сечение", "Бок", "Полуширота"]:
+	for m in ["Сечение", "Бок", "Полуширота", "Интерьер"]:
 		var b := Button.new()
 		b.text = m
+		if m == "Интерьер":
+			b.name = "Interior"
 		b.toggle_mode = true
 		b.button_group = group
-		b.pressed.connect(func(): _set_mode(["Сечение", "Бок", "Полуширота"].find(m)))
+		b.pressed.connect(func(): _set_mode(["Сечение", "Бок", "Полуширота", "Интерьер"].find(m)))
 		bar.add_child(b)
 		if m == "Сечение":
 			b.button_pressed = true
@@ -132,7 +136,7 @@ func _build_ui() -> void:
 	probe_b.pressed.connect(func(): run_probe(60.0))
 	bar.add_child(probe_b)
 	var sim_b := Button.new()
-	sim_b.text = "В симуляцию →"
+	sim_b.text = "Спуск →"
 	sim_b.pressed.connect(handoff_to_simulation)
 	bar.add_child(sim_b)
 
@@ -193,7 +197,11 @@ func _build_ui() -> void:
 	var pv := VBoxContainer.new()
 	pv.add_theme_constant_override("separation", 4)
 	panel.add_child(pv)
-	pv.add_child(_lbl("ЖИЗНЕСПОСОБНОСТЬ (проектная проба: 0.35·ρ·V, KG = D/2)"))
+	hull_controls.assign([split, frow, sym, snap_menu])
+	plan.hide()
+	root.add_child(plan)
+	plan.edit_requested.connect(_edit_plan)
+	pv.add_child(_lbl("ЖИЗНЕСПОСОБНОСТЬ · корпус и детали"))
 	for m in ["displacement", "draft", "kg", "kb", "bm", "gm"]:
 		var row := VBoxContainer.new()
 		var l := Label.new()
@@ -229,7 +237,22 @@ func _lbl(text: String) -> Label:
 	return l
 
 
+func _edit_plan(edit: Dictionary) -> void:
+	var previous := canonical
+	if _apply_edit(edit):
+		undo_stack.append(previous)
+		if undo_stack.size() > UNDO_CAP:
+			undo_stack.pop_front()
+		redo_stack.clear()
+		_status.text = "Деталей в проекте  %d" % hull.get("parts", []).size()
+
+
 func _set_mode(m: int) -> void:
+	for control in hull_controls:
+		control.visible = m != 3
+	plan.visible = m == 3
+	if m == 3:
+		return
 	_view.mode = m
 	_view.queue_redraw()
 
@@ -403,6 +426,7 @@ func _apply_edit(edit: Dictionary) -> bool:
 
 
 func _sync_frame_ui() -> void:
+	plan.set_hull(hull)
 	var frames: Array = hull.get("frames", [])
 	_frame_spin.max_value = maxi(frames.size() - 1, 0)
 	_frame_spin.set_value_no_signal(selected_frame)
@@ -456,6 +480,7 @@ func _restore() -> void:
 ## Синхронный пересчёт панели (DTO ядра). Возвращает design_hydro_report.
 func refresh_panel() -> Dictionary:
 	design = {}
+	plan.metrics.text = ""
 	if ship == null or canonical == "":
 		return {}
 	var rep = JSON.parse_string(ship.design_hydro_report(canonical))
@@ -469,17 +494,18 @@ func refresh_panel() -> Dictionary:
 	_view.hull = hull
 	_view.queue_redraw()
 	var depth := _depth()
-	var kg := depth * 0.5
+	var kg: float = design.kg_m
 	var reserve: float = design.get("reserve_buoyancy_pct", 0.0)
 	var full_t: float = design.displacement_t / maxf(0.05, 1.0 - reserve / 100.0)
 	_set_metric("displacement", "Водоизмещение %.2f т" % design.displacement_t,
 		design.displacement_t / full_t, Color("#1565C0"))
 	_set_metric("draft", "Осадка %.3f м" % design.draft_m, design.draft_m / maxf(depth, 1e-6),
 		Color("#1565C0"))
-	_set_metric("kg", "KG %.3f м (D/2)" % kg, kg / maxf(depth, 1e-6), Color("#6A1B9A"))
+	_set_metric("kg", "KG %.3f м" % kg, kg / maxf(depth, 1e-6), Color("#6A1B9A"))
 	_set_metric("kb", "KB %.3f м" % design.kb_m, design.kb_m / maxf(depth, 1e-6), Color("#00838F"))
 	_set_metric("bm", "BM %.3f м" % design.bm_t_m, design.bm_t_m / maxf(5.0, design.bm_t_m),
 		Color("#00838F"))
+	plan.metrics.text = "%.2f т   ·   Осадка %.2f м   ·   GM %.2f м" % [design.displacement_t, design.draft_m, design.gm_m]
 	var gm: float = design.gm_m
 	var gm_color: Color = LEVEL_COLORS["green"]
 	if gm < 0.0:
@@ -567,7 +593,7 @@ func run_probe(seconds: float) -> Dictionary:
 	if design.is_empty() or canonical == "":
 		_probe_label.text = "Проба: чертёж невалиден"
 		return {"ok": false}
-	if not ship.load_design(canonical):
+	if not ship.load_design(canonical) or not ship.attach_build():
 		_probe_label.text = "Проба: " + ship.last_error()
 		return {"ok": false}
 	var ticks := int(round(seconds * 120.0))
@@ -589,6 +615,9 @@ func handoff_to_simulation() -> void:
 	refresh_panel()
 	if canonical == "" or design.is_empty():
 		_status.text = "В симуляцию: чертёж невалиден"
+		return
+	if not ship.load_design(canonical) or not ship.attach_build():
+		_status.text = "Проверьте проект — " + ship.last_error()
 		return
 	var result := TrialSession.launch(canonical)
 	if result != OK:

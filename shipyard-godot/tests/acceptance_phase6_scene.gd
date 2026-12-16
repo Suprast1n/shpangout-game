@@ -16,6 +16,34 @@ func _exercise() -> void:
 	await tree.scene_changed
 	var editor = tree.current_scene
 	var ok: bool = editor.add_frame()
+	var interior: Button = editor.find_child("Interior",true,false)
+	interior.button_pressed = true
+	interior.pressed.emit()
+	await tree.process_frame
+	await tree.process_frame
+	var plan = editor.plan
+	var blank: String = editor.current_json()
+	_drag(plan,"wall",Vector2(-3,-3),Vector2(-3,3))
+	var first: String = editor.current_json()
+	ok = ok and first != blank and editor.undo() and editor.current_json() == blank
+	ok = ok and editor.redo() and editor.current_json() == first
+	_drag(plan,"wall",Vector2(3,-3),Vector2(3,3))
+	plan.level.value = 3
+	_drag(plan,"floor",Vector2(-10,-3),Vector2(10,3))
+	var deck: String = editor.current_json()
+	_drag(plan,"stairs",Vector2(-4,1),Vector2(-3,2))
+	ok = ok and editor.current_json() != deck
+	_drag(plan,"stairs",Vector2(-3.5,1.5),Vector2.ZERO,MOUSE_BUTTON_RIGHT)
+	ok = ok and editor.current_json() == deck
+	plan.level.value = 0
+	_drag(plan,"pump",Vector2(-6,0),Vector2(-6,0))
+	_drag(plan,"pump",Vector2(0,0),Vector2(0,0))
+	var path_plan := "user://acceptance-interior.json"
+	var snapshot: String = editor.current_json()
+	ok = ok and editor.hull.get("parts",[]).size() == 5
+	ok = ok and editor.save_to(path_plan) and editor.load_from(path_plan) and editor.current_json() == snapshot
+	DirAccess.remove_absolute(path_plan)
+	print("P6: construction and blueprint roundtrip: ",ok)
 	var original: String = editor.current_json()
 	editor.handoff_to_simulation()
 	await tree.scene_changed
@@ -65,7 +93,24 @@ func _exercise() -> void:
 	var mat: ShaderMaterial = trial.ocean.mesh.material
 	ok = ok and mat.get_shader_parameter("wave_count") == 32
 	ok = ok and is_equal_approx(mat.get_shader_parameter("sim_time"), trial.ship.simulation_time())
-	trial.ship.make_breach(1, 0.06, 0.0)
+	trial.dcc.show()
+	await tree.process_frame
+	await tree.process_frame
+	var map = trial.flood_plan
+	ok = ok and map.cells.size() == 3
+	var click := InputEventMouseButton.new()
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.pressed = true
+	click.position = map.canvas.size/2
+	map.canvas.gui_input.emit(click)
+	var leak := InputEventKey.new()
+	leak.keycode = KEY_F6
+	leak.pressed = true
+	trial._toggle_pause()
+	trial._unhandled_input(leak)
+	trial._toggle_pause()
+	ok = ok and map.selected == 1 and trial.ship.opening_count() == 1
+	trial.dcc.hide()
 	var ordered: bool = trial.ship.order_pump(1, true, 0.5)
 	var before: String = trial.ship.trial_save()
 	var frames: String = trial.ship.blackbox_report()
@@ -158,3 +203,12 @@ func _exercise() -> void:
 	await tree.scene_changed
 	print("ACCEPTANCE PHASE 6: ", "PASS" if ok else "FAIL")
 	tree.quit(0 if ok else 1)
+
+func _drag(plan, tool: String, a: Vector2, b: Vector2, button := MOUSE_BUTTON_LEFT) -> void:
+	plan._choose(tool)
+	for down in [true, false]:
+		var click := InputEventMouseButton.new()
+		click.button_index = button
+		click.pressed = down
+		click.position = plan.screen(a if down else b)
+		plan.canvas.gui_input.emit(click)

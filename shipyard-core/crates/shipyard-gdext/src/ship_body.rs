@@ -276,7 +276,7 @@ impl ShipSim {
             .as_ref()
             .map(|n| n.free_surface_moment_sum())
             .unwrap_or(0.0);
-        let snap = export::hydro_snapshot(&w.hull, &w.mass, &st, fs_sum, w.rho);
+        let snap = export::hydro_snapshot(&w.hull, &w.loaded_mass(), &st, fs_sum, w.rho);
         GString::from(export::to_json(&snap).as_str())
     }
 
@@ -482,9 +482,28 @@ impl ShipSim {
     // ============ ПАКЕТ 009: Damage Control Console (Фаза 4) ============
     // Мост не считает физику: передаёт граф/удары/приказы в ядро и возвращает DTO.
 
-    /// Fit a dry training network to the current editor hull before recording it.
+    /// Разбить корпус на помещения до начала записи.
     #[func]
     fn attach_design_layout(&mut self, template: GString) -> bool {
+        self.attach_template(template, false)
+    }
+
+    #[func]
+    fn attach_build(&mut self) -> bool {
+        let Some(world) = self.world.as_ref() else {
+            self.last_error = "мир не загружен".into();
+            return false;
+        };
+        match FloodingNetwork::from_design(&world.hull,world.draft())
+            .map_err(|e|e.to_string())
+            .and_then(|net|serde_json::to_string(&net).map_err(|e|e.to_string())) {
+            Ok(json) => self.attach_flooding(GString::from(json.as_str())),
+            Err(e) => { self.last_error=e; false }
+        }
+    }
+
+    #[func]
+    fn attach_template(&mut self, template: GString, sandbox: bool) -> bool {
         let Some(world) = self.world.as_ref() else {
             self.last_error = "мир не загружен".into();
             return false;
@@ -492,7 +511,11 @@ impl ShipSim {
         let layout = serde_json::from_str::<FloodingNetwork>(&template.to_string())
             .map_err(|e| e.to_string())
             .and_then(|mut net| {
-                net.fit_dry_layout(&world.hull, world.draft()).map_err(|e| e.to_string())?;
+                if sandbox {
+                    net.fit_interior(&world.hull,world.draft(),shipyard_core::flooding::Layout::Passages)
+                } else {
+                    net.fit_dry_layout(&world.hull,world.draft())
+                }.map_err(|e|e.to_string())?;
                 serde_json::to_string(&net).map_err(|e| e.to_string())
             });
         match layout {
@@ -1112,14 +1135,24 @@ impl ShipSim {
                 return GString::new();
             }
         };
-        let fi = edit.get("frame").and_then(|v| v.as_i64()).unwrap_or(-1);
+        let kind = edit.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+        let fi = if matches!(kind,"place"|"erase") {0} else {edit.get("frame").and_then(|v| v.as_i64()).unwrap_or(-1)};
         if fi < 0 || fi as usize >= hull.frames.len() {
             self.last_error = "индекс шпангоута вне диапазона".to_string();
             return GString::new();
         }
         let fi = fi as usize;
-        let kind = edit.get("kind").and_then(|v| v.as_str()).unwrap_or("");
         match kind {
+            "place" => match serde_json::from_value(edit["part"].clone()) {
+                Ok(p) => hull.parts.push(p),
+                Err(e) => {self.last_error=format!("Деталь: {e}");return GString::new();}
+            },
+            "erase" => {
+                let Some(i)=edit["index"].as_u64().filter(|&i|i<hull.parts.len() as u64) else {
+                    self.last_error="Нет такой детали".into();return GString::new();
+                };
+                hull.parts.remove(i as usize);
+            }
             "point" => {
                 let pi = edit.get("point").and_then(|v| v.as_i64()).unwrap_or(-1);
                 if pi < 0 || pi as usize >= hull.frames[fi].section.len() {
@@ -1266,7 +1299,12 @@ impl ShipSim {
         let hull =
             Hull::from_json(&r.blueprint_json).map_err(|e| format!("JSON чертежа: {e}"))?;
         hull.validate().map_err(|e| format!("Чертёж: {e}"))?;
-        let mp = MassProperties::new(r.mass_kg, r.kg);
+        let mut mp = MassProperties::new(r.mass_kg, r.kg);
+        if !hull.parts.is_empty() {
+            let (_, [mx, my, _]) = shipyard_core::geometry::panel_load(&hull.parts);
+            mp.tcg = my / r.mass_kg;
+            mp.lcg = mx / r.mass_kg;
+        }
         let rule = IntegrationRule::for_stations(&hull.stations());
         let mut world = ShipWorld::at_equilibrium(
             hull,

@@ -20,8 +20,9 @@ extends Node3D
 @onready var pending_label: Label = $HUD/DCC/Scroll/DCCBox/Pending
 @onready var log_view: RichTextLabel = $HUD/DCC/Scroll/DCCBox/Log
 
+var flood_plan := preload("res://scripts/flood_plan.gd").new()
 var _hud_accum := 0.0
-var _comp_rows: Array = []   # [{name: Label, bar: ProgressBar, info: Label}]
+var _comp_rows: Array = []   # [{name: Label, info: Label}]
 var _open_rows: Array = []   # [{state: Label, button: Button, patch: Button, kind: String}]
 var _pump_rows: Array = []   # [{state: Label, button: Button}]
 var _open_count := -1
@@ -39,6 +40,7 @@ var _debris_built := false
 
 const KIND_RU := {
 	"breach": "пробоина", "door": "дверь", "hatch": "люк",
+	"window": "окно", "passage": "проход", "gunwale": "кромка борта",
 	"valve": "клапан", "vent": "вентиляция", "bulkhead_rupture": "пролом переборки",
 }
 
@@ -55,6 +57,8 @@ func _ready() -> void:
 	if resuming and TrialSession.mode == "editor":
 		TrialSession.blueprint = ship.trial_blueprint()
 	hull.mesh = ship.build_mesh(24)
+	summary.get_parent().add_child(flood_plan)
+	summary.get_parent().move_child(flood_plan, summary.get_index()+1)
 	_build_trial_controls()
 	_build_strength_panel()
 	_sync_ocean()
@@ -77,7 +81,13 @@ func _start_new() -> bool:
 	if not loaded:
 		return false
 	var net_json := FileAccess.get_file_as_string("res://blueprints/barge_flooding.json")
-	var attached: bool = ship.attach_design_layout(net_json) if custom else ship.attach_flooding(net_json)
+	var attached: bool
+	if custom:
+		attached = ship.attach_build()
+	elif TrialSession.mode == "sandbox":
+		attached = ship.attach_template(net_json, true)
+	else:
+		attached = ship.attach_flooding(net_json)
 	if not attached:
 		return false
 	# Фаза 5: корпусная балка с умеренным палубным грузом (2×15 т на ±8 м).
@@ -138,8 +148,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				if not ship.queue_impact(20.0, 300.0, Vector3(0, 0.5, -3), Vector3(0, 0, -1), "shell"):
 					push_warning("Удар: " + ship.last_error())
 			KEY_F6:
-				# Учебная пробоина в днище среднего отсека (как CLI flood).
-				var idx: int = ship.make_breach(1, 0.06, 0.0)
+				var cell := flood_plan.selected
+				if cell < 0:
+					cell = mini(1, ship.compartment_count() - 1)
+				var z: float = flood_plan.cells[cell].bounds_m[2]
+				var idx: int = ship.make_breach(cell, 0.06, z)
 				if idx < 0:
 					push_warning("Пробоина: " + ship.last_error())
 			KEY_F7:
@@ -268,18 +281,12 @@ func _build_compartment_rows() -> void:
 		var name_l := Label.new()
 		name_l.custom_minimum_size = Vector2(90, 0)
 		name_l.text = "Отсек %d" % i
-		var bar := ProgressBar.new()
-		bar.custom_minimum_size = Vector2(70, 14)
-		bar.max_value = 1.0
-		bar.show_percentage = false
-		bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		var info := Label.new()
 		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(name_l)
-		row.add_child(bar)
 		row.add_child(info)
 		comp_box.add_child(row)
-		_comp_rows.append({"name": name_l, "bar": bar, "info": info})
+		_comp_rows.append({"name": name_l, "info": info})
 
 func _rebuild_opening_rows(openings: Array) -> void:
 	for c in open_box.get_children():
@@ -304,7 +311,7 @@ func _rebuild_opening_rows(openings: Array) -> void:
 			row.add_child(name_l)
 			row.add_child(st)
 			row.add_child(patch)
-		elif kind == "door" or kind == "hatch" or kind == "valve":
+		elif kind in ["door", "hatch", "valve", "vent"]:
 			btn = Button.new()
 			btn.pressed.connect(_on_opening.bind(idx, kind, bool(o.get("open", false))))
 			row.add_child(name_l)
@@ -365,11 +372,11 @@ func _update_hud() -> void:
 	var h = JSON.parse_string(ship.hydro_report())
 	if typeof(h) != TYPE_DICTIONARY:
 		return
-	var gm: float = h.get("gm_m", 0.0)
+	var gm: float = h.get("gm_fluid_m", 0.0)
 	var txt := "[color=#95D8ED][b]ИСПЫТАНИЕ СУДНА[/b][/color]\n"
 	txt += "Осадка: %.3f м\n" % h.get("draft_m", 0.0)
 	txt += "Крен: %+.2f°   Дифферент: %+.2f°\n" % [h.get("heel_deg", 0.0), h.get("trim_deg", 0.0)]
-	txt += "GM: [color=%s]%.3f м[/color]\n" % [_gm_color(gm), gm]
+	txt += "GM с водой: [color=%s]%.3f м[/color]\n" % [_gm_color(gm), gm]
 	txt += "Водоизмещение: %.1f т\n" % h.get("displacement_t", 0.0)
 	txt += "Запас плавучести: %.0f%%\n" % h.get("reserve_buoyancy_pct", 0.0)
 	for w in h.get("warnings", []):
@@ -396,26 +403,34 @@ func _update_dcc(s: Dictionary) -> void:
 		st_color = "#FF8986"
 	var names := {"intact": "цел", "compromised": "повреждён", "critical": "критическое состояние", "broken": "разломлен"}
 	var txt := "[b]Корпус: [color=%s]%s[/color][/b]\n" % [st_color, names.get(status, status)]
-	txt += "Вода: %.1f м³ · приток через пробоины: %.3f м³/с\n" % [f.get("total_water_m3", 0.0), f.get("breach_inflow_m3s", 0.0)]
+	txt += "Вода: %.3f м³ · %.3f т · пробоины %+.3f м³/с\n" % [f.get("total_water_m3", 0.0), f.get("water_mass_t", 0.0), f.get("breach_inflow_m3s", 0.0)]
+	var cg = f.get("water_center_m")
+	if cg is Array:
+		var side := "по центру" if absf(cg[1]) < 0.005 else ("левый борт" if cg[1] < 0 else "правый борт")
+		txt += "[color=#95D8ED]Центр воды: X %+.2f · Y %+.2f · Z %.2f м · %s[/color]\n" % [cg[0], cg[1], cg[2], side]
 	txt += "ΔGM (свободные поверхности): −%.3f м\n" % f.get("free_surface_loss_gm_m", 0.0)
 	txt += "Насосы: %d вкл · энергия %.2f кВт·ч" % [f.get("pumps_on", 0), f.get("power_used_kwh", 0.0)]
 	summary.text = txt
 
 	var comps: Array = f.get("compartments", [])
+	flood_plan.update_cells(comps)
 	if _comp_rows.size() != comps.size():
 		_build_compartment_rows()
 	for i in range(mini(comps.size(), _comp_rows.size())):
 		var c: Dictionary = comps[i]
 		var row: Dictionary = _comp_rows[i]
 		row["name"].text = c.get("name", "Отсек %d" % i)
-		row["bar"].value = c.get("fill", 0.0)
+		row["name"].get_parent().visible = comps.size() < 12 or c.water_m3 > 0.00001 or i == flood_plan.selected
 		var ttf = c.get("time_to_full_s", null)
 		var ttf_txt := "—" if ttf == null else "%.0f с" % ttf
-		row["info"].text = "%.2f м · %.1f м³ · %+.3f м³/с · заполн. %s · ПБ %.0f%%" % [
+		row["info"].add_theme_font_size_override("font_size", 14)
+		row["info"].text = "Z %.2f м · %.3f м³ · %+.3f м³/с · до верха %s" % [
 			c.get("level_m", 0.0), c.get("water_m3", 0.0), c.get("net_flow_m3s", 0.0),
-			ttf_txt, c.get("bulkhead_load", 0.0) * 100.0]
+			ttf_txt]
+		if c.get("bulkhead_load", 0.0) > 0.0:
+			row["info"].text += " · ПБ %.0f%%" % (c.bulkhead_load * 100.0)
 
-	var openings: Array = f.get("openings", [])
+	var openings: Array = f.get("openings", []).filter(func(o): return o.kind not in ["passage", "gunwale"])
 	if openings.size() != _open_count:
 		_rebuild_opening_rows(openings)
 	for i in range(mini(openings.size(), _open_rows.size())):
@@ -428,12 +443,17 @@ func _update_dcc(s: Dictionary) -> void:
 			row["state"].text = "заделана" if pf <= 0.0 else ("×%.2f" % pf if pf < 1.0 else "открыта")
 			row["patch"].text = "Снять пластырь" if pf < 1.0 else "Пластырь ×0.3"
 			_rebind(row["patch"].pressed, _on_patch.bind(idx, pf))
-		elif row["kind"] == "door" or row["kind"] == "hatch" or row["kind"] == "valve":
+		elif row["kind"] in ["door", "hatch", "valve", "vent"]:
 			row["state"].text = "открыта" if is_open else "закрыта"
 			row["button"].text = "Закрыть" if is_open else "Открыть"
 			_rebind(row["button"].pressed, _on_opening.bind(idx, row["kind"], is_open))
+		elif row["kind"] == "window":
+			row["state"].text = "выбито" if is_open else ("трещина" if o.get("cracked", false) else "целое")
 		else:
-			row["state"].text = "открыта" if is_open else "закрыта"
+			row["state"].text = "свободно"
+		var flow: float = o.get("flow_m3s", 0.0)
+		if absf(flow) > 0.00001:
+			row["state"].text += "  %+.2f л/с" % (1000.0 * flow)
 
 	var pumps: Array = f.get("pumps", [])
 	if pumps.size() != _pump_count:
@@ -658,6 +678,8 @@ func _load_weak_demo() -> void:
 	ship.enable_breakup()
 	trial_notice.hide()
 	TrialSession.mode = "demo"
+	flood_plan.cells.clear()
+	flood_plan.selected = -1
 	TrialSession.blueprint = ""
 	_sync_ocean()
 	hull.mesh = ship.build_mesh(24)
