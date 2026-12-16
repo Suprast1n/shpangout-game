@@ -42,13 +42,17 @@ jobs:
 
           # Keep the canonical project files and root-level CI/ignore files.
           cp -a repo/. /tmp/shpangout-canonical/
-          cp -a .github /tmp/shpangout-canonical/
           cp .gitignore /tmp/shpangout-canonical/
 
           # Build the restored tree as a normal commit on top of current main.
           git fetch origin main
           git checkout -B restore/canonical-tree origin/main
-          git ls-files -z | xargs -0 -r git rm -f --
+          git ls-files -z | grep -zv '^.github/workflows/ci.yml          git clean -fdx
+          cp -a /tmp/shpangout-canonical/. .
+          git add -A
+          git commit -m "chore: restore canonical project tree and integrate packages 003-011"
+          git push origin HEAD:refs/heads/restore/canonical-tree
+ | xargs -0 -r git rm -f --
           git clean -fdx
           cp -a /tmp/shpangout-canonical/. .
           git add -A
