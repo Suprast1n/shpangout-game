@@ -83,7 +83,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p shipyard-godot/.godot
-          printf '%s\\n' 'res://shipyard_gdext.gdextension' > shipyard-godot/.godot/extension_list.cfg
+          printf '%s\n' 'res://shipyard_gdext.gdextension' > shipyard-godot/.godot/extension_list.cfg
 
       - name: Run acceptance scenes twice and compare deterministic output
         shell: bash
