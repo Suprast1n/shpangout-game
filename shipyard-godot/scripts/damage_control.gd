@@ -20,6 +20,7 @@ extends Node3D
 @onready var pending_label: Label = $HUD/DCC/Scroll/DCCBox/Pending
 @onready var log_view: RichTextLabel = $HUD/DCC/Scroll/DCCBox/Log
 
+var blocks := preload("res://scripts/bench/chunks.gd").new()
 var flood_plan := preload("res://scripts/flood_plan.gd").new()
 var _hud_accum := 0.0
 var _comp_rows: Array = []   # [{name: Label, info: Label}]
@@ -57,7 +58,17 @@ func _ready() -> void:
 	if resuming and TrialSession.mode == "editor":
 		TrialSession.blueprint = ship.trial_blueprint()
 	hull.mesh = ship.build_mesh(24)
+	hull.add_child(blocks)
+	if not TrialSession.blueprint.is_empty():
+		var design: Dictionary = JSON.parse_string(TrialSession.blueprint)
+		if design.has("workbench"):
+			blocks.sync(design.workbench.blocks,Vector3i(2147483647,2147483647,2147483647))
 	summary.get_parent().add_child(flood_plan)
+	flood_plan.smoke_requested.connect(func(index):
+		if not ship.smoke_test(index):
+			flood_plan.label.text="Выберите сухую ячейку нового проекта"
+		else:
+			_update_hud())
 	summary.get_parent().move_child(flood_plan, summary.get_index()+1)
 	_build_trial_controls()
 	_build_strength_panel()
@@ -420,16 +431,19 @@ func _update_dcc(s: Dictionary) -> void:
 		var c: Dictionary = comps[i]
 		var row: Dictionary = _comp_rows[i]
 		row["name"].text = c.get("name", "Отсек %d" % i)
-		row["name"].get_parent().visible = comps.size() < 12 or c.water_m3 > 0.00001 or i == flood_plan.selected
+		row["name"].get_parent().visible = comps.size() < 12 or c.water_m3 > 0.00001 or c.smoke_g > 0.00001 or i == flood_plan.selected
 		var ttf = c.get("time_to_full_s", null)
 		var ttf_txt := "—" if ttf == null else "%.0f с" % ttf
 		row["info"].add_theme_font_size_override("font_size", 14)
 		row["info"].text = "Z %.2f м · %.3f м³ · %+.3f м³/с · до верха %s" % [
 			c.get("level_m", 0.0), c.get("water_m3", 0.0), c.get("net_flow_m3s", 0.0),
 			ttf_txt]
+		if c.smoke_g>0.00001:
+			row["info"].text += " · дым %.3f г" % c.smoke_g
 		if c.get("bulkhead_load", 0.0) > 0.0:
 			row["info"].text += " · ПБ %.0f%%" % (c.bulkhead_load * 100.0)
 
+	blocks.update_joints(f.get("openings",[]))
 	var openings: Array = f.get("openings", []).filter(func(o): return o.kind not in ["passage", "gunwale"])
 	if openings.size() != _open_count:
 		_rebuild_opening_rows(openings)
@@ -678,6 +692,7 @@ func _load_weak_demo() -> void:
 	ship.enable_breakup()
 	trial_notice.hide()
 	TrialSession.mode = "demo"
+	blocks.hide()
 	flood_plan.cells.clear()
 	flood_plan.selected = -1
 	TrialSession.blueprint = ""

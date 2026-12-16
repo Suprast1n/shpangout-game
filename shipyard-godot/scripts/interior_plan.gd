@@ -2,9 +2,9 @@ extends VBoxContainer
 ## Вид сверху. Ввод в метрах, физика и канонический чертёж остаются в ядре.
 signal edit_requested(edit: Dictionary)
 
-const TOOLS := {"wall":"Стена", "floor":"Пол", "door":"Дверь", "stairs":"Лестничный проём", "window":"Окно", "vent":"Вентиляция", "pump":"Насос"}
+const TOOLS := {"wall":"Стена", "floor":"Пол", "door":"Дверь", "stairs":"Лестничный проём", "window":"Окно", "cut":"Проём", "pump":"Насос"}
 const SURFACES := {"steel":"Сталь", "wood":"Дерево", "aluminum":"Алюминий"}
-const COLORS := {"steel":Color("9fb5cb"), "wood":Color("eab879"), "aluminum":Color("e5eef3"), "door":Color("f7c85a"), "stairs":Color("6fe1b0"), "window":Color("76d5ff"), "vent":Color("c5abfc"), "pump":Color("ff8970")}
+const COLORS := {"steel":Color("9fb5cb"), "wood":Color("eab879"), "aluminum":Color("e5eef3"), "door":Color("f7c85a"), "stairs":Color("6fe1b0"), "window":Color("76d5ff"), "cut":Color("c5abfc"), "pump":Color("ff8970")}
 const GRID := [0.25, 0.1, 0.5, 1.0, 0.0]
 const TEXT := Color("a6c6d6")
 
@@ -220,11 +220,11 @@ func _panel(p: Dictionary, active: bool, preview := false) -> void:
 	else:
 		canvas.draw_rect(r, Color(color, color.a * 0.17))
 		canvas.draw_rect(r, color, false, 2)
-		if p.kind in ["stairs", "vent"]:
+		if p.kind in ["stairs", "cut"]:
 			for i in range(1, 6):
 				var pos := r.position + Vector2(0, r.size.y * i / 6.0)
 				canvas.draw_line(pos, pos + Vector2(r.size.x, 0), color, 1.5)
-		if p.kind == "vent":
+		if p.kind == "cut":
 			canvas.draw_line(r.position, r.end, color, 2)
 
 func _render() -> void:

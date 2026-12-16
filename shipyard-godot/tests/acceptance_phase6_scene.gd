@@ -16,6 +16,139 @@ func _exercise() -> void:
 	await tree.scene_changed
 	var editor = tree.current_scene
 	var ok: bool = editor.add_frame()
+	await tree.process_frame
+	await tree.process_frame
+	var bench = editor.bench
+	var stage = bench.stage
+	var base: String = editor.current_json()
+	var initial_size: Vector2 = stage.size
+	var center := Vector2(initial_size.x*0.52,initial_size.y*0.5)
+	var press := InputEventMouseButton.new()
+	press.button_index=MOUSE_BUTTON_LEFT
+	press.pressed=true
+	press.position=center
+	stage._gui_input(press)
+	var count: int = bench.data.blocks.size()
+	print("P6: workbench placed ",count," · ",editor._status.text)
+	ok = ok and count==1
+	var saved: String = editor.current_json()
+	var item: Dictionary = bench.data.blocks[0]
+	var point := Vector3(item.at[0]+12.5,item.at[2]+12.5,-item.at[1]-12.5)*0.01
+	var motion := InputEventMouseMotion.new()
+	motion.button_mask=MOUSE_BUTTON_MASK_RIGHT
+	motion.relative=Vector2(80,10)
+	stage._gui_input(motion)
+	var picked: Dictionary = stage.pick(stage.camera.unproject_position(point))
+	ok = ok and picked.id==1
+	bench.step.value=5
+	ok = ok and bench.data.blocks[0]==item and bench.data.step_cm==5 and stage.model.rebuilt==0
+	bench.choose(4)
+	bench.palette.color = Color("10aaba")
+	bench._action(1,picked,false)
+	ok = ok and bench.data.blocks[0].colors.count("10aaba")==1
+	bench.choose(6)
+	bench._action(1,picked,false)
+	bench.copy(false)
+	bench.turn(0,false)
+	bench._place(Vector3i(100,100,300))
+	ok = ok and bench.data.blocks.size()==2
+	ok = ok and editor.undo() and bench.data.blocks.size()==1
+	ok = ok and editor.redo() and bench.data.blocks.size()==2
+	editor.load_json(saved)
+	bench.choose(0)
+	bench.mirrors[1].button_pressed=true
+	bench._place(Vector3i(200,100,100))
+	ok = ok and bench.data.blocks.size()==3
+	bench.mirrors[1].button_pressed=false
+	bench.choose(1)
+	bench._action(1,{"id":1,"at":Vector3i(item.at[0],item.at[1],325),"face":5},false)
+	ok = ok and bench.data.blocks.size()==2
+	ok = ok and editor.load_preset("Север · 3D") and bench.data.blocks.size()==70
+	var main_plan: String = editor.current_json()
+	bench._detail()
+	var small = bench.detail_window.find_child("DetailBench",true,false)
+	small._place(Vector3i.ZERO)
+	ok = ok and small.data.blocks.size()==1 and small.data.blocks[0].kind=="decor" and small.data.blocks[0].size==[1,1,1]
+	small._detail_history(false)
+	ok = ok and small.data.blocks.is_empty()
+	small._detail_history(true)
+	ok = ok and small.data.blocks.size()==1 and editor.current_json()==main_plan
+	bench.detail_window.close_requested.emit()
+	await tree.process_frame
+	var demo = editor.run_probe(0.1)
+	ok = ok and demo.ok
+	# Цельная стена и вырез 25 × 100 см. Решётка в просвете не меняет сеть.
+	editor.load_preset("Баржа")
+	bench.choose(0)
+	bench.type.select(0)
+	bench.dimensions[0].value=25
+	bench.dimensions[1].value=600
+	bench.dimensions[2].value=300
+	bench._place(Vector3i(0,-300,0))
+	var sim = editor.ship
+	ok = ok and sim.load_design(editor.current_json()) and sim.attach_build() and sim.compartment_count()==2
+	bench.choose(1)
+	bench.dimensions[1].value=25
+	bench.dimensions[2].value=100
+	bench._action(1,{"id":1,"at":Vector3i(25,0,0),"face":1},false)
+	ok = ok and bench.data.blocks.size()==3
+	ok = ok and sim.load_design(editor.current_json()) and sim.attach_build()
+	var path_count: int = sim.opening_count()
+	var cell_count: int = sim.compartment_count()
+	bench.choose(0)
+	bench.type.select(1)
+	bench.dimensions[0].value=2
+	bench.dimensions[2].value=2
+	bench._place(Vector3i(0,0,50))
+	ok = ok and bench.data.blocks.size()==4 and sim.load_design(editor.current_json()) and sim.attach_build()
+	ok = ok and sim.opening_count()==path_count and sim.compartment_count()==cell_count
+	var flooded = JSON.parse_string(sim.flooding_report())
+	var source := -1
+	var receiver := -1
+	for cell in flooded.compartments:
+		if cell.bounds_m[1]==0:
+			if cell.bounds_m[0]<0:
+				source=int(cell.index)
+			if cell.bounds_m[0]>0:
+				receiver=int(cell.index)
+	if source<0 or receiver<0:
+		printerr("Missing rooms")
+		tree.quit(1)
+		return
+	sim.smoke_test(source)
+	sim.make_breach(source, 0.06, 0.)
+	sim.advance_ticks(120)
+	var wet = JSON.parse_string(sim.flooding_report()).compartments[receiver]
+	ok = ok and wet.water_m3>0 and wet.smoke_g>0 and JSON.parse_string(sim.replay_verify()).ok
+	print("P6: through decorated cut: ",ok," water m3=",wet.water_m3," smoke g=",wet.smoke_g)
+	editor.load_preset("Баржа")
+	bench.choose(0)
+	for s in bench.dimensions:
+		s.value=25
+	for kind in ["battery","pump","door"]:
+		bench.type.select(bench.TYPES.keys().find(kind))
+		bench.enabled.button_pressed = kind=="battery"
+		bench._place(Vector3i(bench.data.blocks.size()*50,0,0))
+	bench.choose(5)
+	for id in [1,2]:
+		bench._action(1,{"id":id},false)
+	ok = ok and bench.data.links.size()==1
+	ok = ok and editor.undo() and bench.data.links.is_empty() and editor.redo() and bench.data.links.size()==1
+	ok = ok and sim.load_design(editor.current_json()) and sim.attach_build() and sim.pump_count()==1
+	var door_index := -1
+	for o in JSON.parse_string(sim.flooding_report()).openings:
+		if o.kind=="door":
+			door_index=int(o.index)
+	if door_index>=0:
+		ok = ok and sim.order_opening(door_index,true,0.01)
+		sim.advance_ticks(4)
+		stage.model.update_joints(JSON.parse_string(sim.flooding_report()).openings)
+		ok = ok and not stage.model.joints[3].node.basis.is_equal_approx(Basis.IDENTITY)
+	else:
+		ok=false
+	print("P6: power link and door hinge: ",ok)
+	editor.load_json(base)
+	print("P6: workbench orbit, grid, face paint, copy, mirror, cut, trial: ",ok)
 	var interior: Button = editor.find_child("Interior",true,false)
 	interior.button_pressed = true
 	interior.pressed.emit()
@@ -110,6 +243,8 @@ func _exercise() -> void:
 	trial._unhandled_input(leak)
 	trial._toggle_pause()
 	ok = ok and map.selected == 1 and trial.ship.opening_count() == 1
+	map.smoke_requested.emit(1)
+	ok = ok and is_equal_approx(map.cells[1].smoke_g,10.0)
 	trial.dcc.hide()
 	var ordered: bool = trial.ship.order_pump(1, true, 0.5)
 	var before: String = trial.ship.trial_save()

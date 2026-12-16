@@ -1,5 +1,7 @@
 extends VBoxContainer
 ## Карта расчётных ячеек. Геометрия и объёмы поступают из flooding_report.
+signal smoke_requested(index: int)
+var smoke := Button.new()
 var canvas := Control.new()
 var decks := OptionButton.new()
 var label := Label.new()
@@ -14,6 +16,9 @@ func _ready() -> void:
 	add_child(row)
 	row.add_child(decks)
 	row.add_child(label)
+	smoke.text = "Дым 10 г"
+	smoke.pressed.connect(func():smoke_requested.emit(selected))
+	row.add_child(smoke)
 	label.add_theme_font_size_override("font_size", 14)
 	decks.item_selected.connect(func(_i): selected = -1; canvas.queue_redraw())
 	canvas.custom_minimum_size.y = 158
@@ -46,11 +51,12 @@ func update_cells(data: Array) -> void:
 		for z in levels:
 			decks.add_item("Z %.2f м" % z)
 	cells = data
+	smoke.disabled = selected < 0
 	if selected >= 0:
 		var c: Dictionary = cells[selected]
 		label.text = "%s   %.3f м³   %+.3f м³/с   ·   F6 течь" % [c.name,c.water_m3,c.net_flow_m3s]
 	else:
-		label.text = "ЛБ сверху  ·  Нос →  ·  Выберите ячейку для F6"
+		label.text = "ЛБ сверху  ·  Нос →  ·  ЛКМ для выбора"
 	canvas.queue_redraw()
 
 func _render() -> void:
@@ -71,6 +77,8 @@ func _render() -> void:
 		var color := Color("24475b")
 		if wet:
 			color = Color("147ba5").lerp(Color("32dfee"), clampf(c.level_m-b[2],0,1))
+		if c.smoke_g>0.00001:
+			color=color.lerp(Color("ebac62"),0.55)
 		canvas.draw_rect(r, color)
 		canvas.draw_rect(r, Color("7ea3b8"), false, 1)
 		if r.size.x > 45 and r.size.y > 18:

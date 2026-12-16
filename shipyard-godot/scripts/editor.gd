@@ -9,6 +9,7 @@ extends Control
 ## debounce 100 мс; undo/redo — снимки канонического JSON.
 
 const ViewScript := preload("res://scripts/blueprint_view.gd")
+var bench := preload("res://scripts/bench/workbench.gd").new()
 var plan := preload("res://scripts/interior_plan.gd").new()
 var hull_controls: Array[Control] = []
 const UNDO_CAP := 100
@@ -54,10 +55,12 @@ func _ready() -> void:
 	add_child(_refresh_timer)
 	for n in ship.preset_names():
 		_preset_menu.add_item(n)
+	_preset_menu.add_item("Север · 3D")
 	if TrialSession.blueprint.is_empty():
 		load_preset("Баржа")
 	else:
 		load_json(TrialSession.blueprint)
+	_set_mode(4)
 
 
 func _exit_tree() -> void:
@@ -90,16 +93,16 @@ func _build_ui() -> void:
 	bar.add_child(_preset_menu)
 	bar.add_child(VSeparator.new())
 	var group := ButtonGroup.new()
-	for m in ["Сечение", "Бок", "Полуширота", "Интерьер"]:
+	for m in ["Сечение", "Бок", "Полуширота", "Интерьер", "3D"]:
 		var b := Button.new()
 		b.text = m
 		if m == "Интерьер":
 			b.name = "Interior"
 		b.toggle_mode = true
 		b.button_group = group
-		b.pressed.connect(func(): _set_mode(["Сечение", "Бок", "Полуширота", "Интерьер"].find(m)))
+		b.pressed.connect(func(): _set_mode(["Сечение", "Бок", "Полуширота", "Интерьер", "3D"].find(m)))
 		bar.add_child(b)
-		if m == "Сечение":
+		if m == "3D":
 			b.button_pressed = true
 	bar.add_child(VSeparator.new())
 	var snap_menu := OptionButton.new()
@@ -201,6 +204,9 @@ func _build_ui() -> void:
 	plan.hide()
 	root.add_child(plan)
 	plan.edit_requested.connect(_edit_plan)
+	root.add_child(bench)
+	bench.edit_requested.connect(_edit_plan)
+	bench.notice.connect(func(msg):_status.text = msg)
 	pv.add_child(_lbl("ЖИЗНЕСПОСОБНОСТЬ · корпус и детали"))
 	for m in ["displacement", "draft", "kg", "kb", "bm", "gm"]:
 		var row := VBoxContainer.new()
@@ -244,14 +250,15 @@ func _edit_plan(edit: Dictionary) -> void:
 		if undo_stack.size() > UNDO_CAP:
 			undo_stack.pop_front()
 		redo_stack.clear()
-		_status.text = "Деталей в проекте  %d" % hull.get("parts", []).size()
+		_status.text = "Деталей в проекте  %d" % (hull.get("parts", []).size()+bench.data.blocks.size())
 
 
 func _set_mode(m: int) -> void:
 	for control in hull_controls:
-		control.visible = m != 3
+		control.visible = m < 3
 	plan.visible = m == 3
-	if m == 3:
+	bench.visible = m == 4
+	if m >= 3:
 		return
 	_view.mode = m
 	_view.queue_redraw()
@@ -262,7 +269,7 @@ func _set_mode(m: int) -> void:
 func load_preset(name: String) -> bool:
 	if ship == null:
 		return false
-	var pj: String = ship.preset_json(name)
+	var pj: String = FileAccess.get_file_as_string("res://blueprints/sever.json") if name=="Север · 3D" else ship.preset_json(name)
 	if pj == "":
 		_status.text = "Пресет: " + ship.last_error()
 		return false
@@ -427,6 +434,7 @@ func _apply_edit(edit: Dictionary) -> bool:
 
 func _sync_frame_ui() -> void:
 	plan.set_hull(hull)
+	bench.load_data(hull,canonical,ship)
 	var frames: Array = hull.get("frames", [])
 	_frame_spin.max_value = maxi(frames.size() - 1, 0)
 	_frame_spin.set_value_no_signal(selected_frame)
@@ -481,6 +489,8 @@ func _restore() -> void:
 func refresh_panel() -> Dictionary:
 	design = {}
 	plan.metrics.text = ""
+	bench.status.text = ""
+	bench.stage.centers({})
 	if ship == null or canonical == "":
 		return {}
 	var rep = JSON.parse_string(ship.design_hydro_report(canonical))
@@ -506,6 +516,8 @@ func refresh_panel() -> Dictionary:
 	_set_metric("bm", "BM %.3f м" % design.bm_t_m, design.bm_t_m / maxf(5.0, design.bm_t_m),
 		Color("#00838F"))
 	plan.metrics.text = "%.2f т   ·   Осадка %.2f м   ·   GM %.2f м" % [design.displacement_t, design.draft_m, design.gm_m]
+	bench.status.text = plan.metrics.text + "   ·   %d дет." % bench.data.blocks.size()
+	bench.stage.centers(design)
 	var gm: float = design.gm_m
 	var gm_color: Color = LEVEL_COLORS["green"]
 	if gm < 0.0:
@@ -564,7 +576,13 @@ func _save_dialog() -> void:
 	d.access = FileDialog.ACCESS_FILESYSTEM
 	d.filters = PackedStringArray(["*.json ; Чертежи JSON"])
 	d.current_path = "user://blueprint.json"
-	d.file_selected.connect(func(path: String): save_to(path); d.queue_free())
+	d.file_selected.connect(func(path: String):
+		if save_to(path) and bench.visible and DisplayServer.get_name()!="headless":
+			await RenderingServer.frame_post_draw
+			var picture := bench.stage.viewport.get_texture().get_image()
+			if picture and picture.save_png(path.get_basename()+".preview.png")!=OK:
+				_status.text="Чертёж сохранён, ошибка записи превью"
+		d.queue_free())
 	d.canceled.connect(func(): d.queue_free())
 	add_child(d)
 	d.popup_centered(Vector2i(720, 480))
