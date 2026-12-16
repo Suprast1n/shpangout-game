@@ -69,11 +69,14 @@ func run_scenario(ship, verbose: bool) -> Dictionary:
 	# ---------- узкий корпус: GM < 0 → красное предупреждение (конвенция CLI) ----------
 	var nh = JSON.parse_string(pj)
 	nh.name = "Узкий"
-	nh.frames = nh.frames.slice(0, 5)
+	nh.frames = nh.frames.slice(3, 8)  # Симметрично относительно центра масс x=0.
 	for f in nh.frames:
 		for p in f.section:
 			p.x *= 0.5 / 6.0   # ширина 6 → 0.5 м
 	var nd = JSON.parse_string(ship.design_hydro_report(JSON.stringify(nh)))
+	if not nd.has("warnings"):
+		printerr("FAIL: narrow hull: ", ship.last_error())
+		return {"ok": false, "checkpoints": []}
 	var red := false
 	for w in nd.warnings:
 		if w.code == "gm_negative" and w.level == "red":

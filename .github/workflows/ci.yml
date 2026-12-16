@@ -97,14 +97,14 @@ jobs:
             second="$RUNNER_TEMP/acceptance/phase${phase}-run2.log"
 
             echo "==> Godot acceptance phase ${phase}, run 1"
-            if ! godot --headless --path shipyard-godot "$scene" > "$first" 2>&1; then
+            if ! timeout -k 5s 120s godot --headless --path shipyard-godot "$scene" > "$first" 2>&1; then
               cat "$first"
               exit 1
             fi
             cat "$first"
 
             echo "==> Godot acceptance phase ${phase}, run 2"
-            if ! godot --headless --path shipyard-godot "$scene" > "$second" 2>&1; then
+            if ! timeout -k 5s 120s godot --headless --path shipyard-godot "$scene" > "$second" 2>&1; then
               cat "$second"
               exit 1
             fi
