@@ -121,6 +121,10 @@ pub struct FloodingSnapshot {
     pub time_s: f64,
     pub sea_level_m: f64,
     pub total_water_m3: f64,
+    #[serde(default)]
+    pub water_mass_t: f64,
+    #[serde(default)]
+    pub water_center_m: Option<[f64; 3]>,
     /// Свободные поверхности: потеря GM, м.
     /// Потеря GM на свободные поверхности, м (ΔGM = Σi/V).
     pub free_surface_loss_gm_m: f64,
@@ -156,6 +160,10 @@ pub struct OpeningDto {
     pub patch_factor: f64,
     /// Эффективная площадь = area × patch_factor, м².
     pub effective_area_m2: f64,
+    #[serde(default)]
+    pub flow_m3s: f64,
+    #[serde(default)]
+    pub cracked: bool,
     /// Отметка центра отверстия, м (корабельная Z).
     pub z_m: f64,
     /// Порт A: −1 = море, иначе индекс отсека.
@@ -449,6 +457,8 @@ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> Floodi
         time_s: net.time,
         sea_level_m: net.sea_level,
         total_water_m3: net.total_water(),
+        water_mass_t: net.total_water() * net.rho / 1000.,
+        water_center_m: net.water_center().map(|v| [v.x, v.y, v.z]),
         // Потеря GM требует объёма погружения судна — движок передаёт его отдельно,
         // здесь даём только сумму моментов инерции, приведённую к воде.
         free_surface_loss_gm_m: fs_loss,
@@ -483,7 +493,15 @@ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> Floodi
         pumps_on: net.pumps.iter().filter(|p| p.on).count(),
         power_used_kwh: net.energy_j / 3.6e6,
         breach_inflow_m3s: net.breach_inflow(),
-        events: Vec::new(),
+        events: net
+            .history
+            .iter()
+            .map(|(time, message)| EventDto {
+                time_s: *time,
+                kind: "flood".into(),
+                message: message.clone(),
+            })
+            .collect(),
         impact_log: net
             .impact_log
             .iter()
@@ -511,6 +529,8 @@ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> Floodi
                 area_m2: o.area,
                 patch_factor: o.patch_factor,
                 effective_area_m2: o.effective_area(),
+                flow_m3s: o.moved,
+                cracked: o.cracked,
                 z_m: o.z,
                 a: port_code(o.a),
                 b: port_code(o.b),

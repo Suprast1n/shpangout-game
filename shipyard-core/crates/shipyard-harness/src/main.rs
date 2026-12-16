@@ -72,6 +72,67 @@ fn main() {
         });
     };
 
+    // Эталон интеграла Торричелли: 1 м ширины, нижние 0.5 м двери под водой.
+    {
+        let mut net = FloodingNetwork::new(1.);
+        net.spatial = true;
+        net.add_compartment(Compartment::new("помещение", 4., 2., 0., 3.));
+        let mut door = Opening::new(
+            "дверь",
+            Port::Sea,
+            Port::Compartment(0),
+            2.,
+            1.5,
+            OpeningKind::Door,
+        );
+        door.span = 2.;
+        let expected = 0.7 * (2. * GRAVITY).sqrt() * 2. / 3. * 0.5_f64.powf(1.5);
+        add(
+            "заливание",
+            "частично погружённая дверь",
+            "м³/с",
+            net.opening_flow(&door),
+            expected,
+            1e-10,
+        );
+        net.compartments[0].water = 4.;
+        let up = hydrostatics::Vec3::new(0., -1., 1.).normalize();
+        let c = Compartment::new("клин", 4., 2., 0., 2.).with_water(8.);
+        let wet = c.water_surface(up);
+        add(
+            "заливание",
+            "поперечный центр клина",
+            "м",
+            wet.centroid.y,
+            1. / 3.,
+            1e-9,
+        );
+        add(
+            "заливание",
+            "высота центра клина",
+            "м",
+            wet.centroid.z,
+            2. / 3.,
+            1e-9,
+        );
+        net.sea_level = 1.8;
+        let vent = Opening::new(
+            "вентиляция",
+            Port::Sea,
+            Port::Compartment(0),
+            0.1,
+            1.6,
+            OpeningKind::Vent,
+        );
+        add(
+            "заливание",
+            "напор над вентиляцией",
+            "м³/с",
+            net.opening_flow(&vent),
+            0.07 * (2. * GRAVITY * 0.2).sqrt(),
+            1e-10,
+        );
+    }
     // ---------- ГЕОМЕТРИЯ ----------
     let rect = vec![
         Point2D::new(-3.0, 0.0),

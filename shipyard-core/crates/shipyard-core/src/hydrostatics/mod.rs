@@ -242,15 +242,34 @@ pub fn submerged_sections_with_profile(
     plane: &WaterPlane,
     elevations: &[f64],
 ) -> Result<Vec<SubmergedSection>> {
+    sections_with_slopes(hull, plane, elevations, None)
+}
+
+/// Поперечный уклон η даёт разную глубину у бортов одной станции.
+pub(crate) fn sections_with_slopes(
+    hull: &Hull,
+    plane: &WaterPlane,
+    elevations: &[f64],
+    slopes: Option<&[f64]>,
+) -> Result<Vec<SubmergedSection>> {
     hull.validate()?;
-    if elevations.len() != hull.frames.len() {
+    if elevations.len() != hull.frames.len() || slopes.is_some_and(|s| s.len() != elevations.len())
+    {
         return Err(CoreError::Invalid(
             "длина волнового профиля не совпадает с числом станций",
         ));
     }
     let compute_one = |(i, f): (usize, &crate::geometry::Frame)| -> SubmergedSection {
         let local = plane.at_station(f.station);
-        let local = local.with_offset(local.offset + elevations[i]);
+        let mut local = local.with_offset(local.offset + elevations[i]);
+        if let Some(s) = slopes {
+            local.normal.x -= s[i];
+            let length = local.normal.length();
+            if length > 1e-12 {
+                local.normal = local.normal * (1. / length);
+                local.offset /= length;
+            }
+        }
         let clipped = clip_half_plane(&f.section, &local);
         let eps = crate::geometry::chord_eps(&f.section);
         let chords = waterline_chords(&clipped, &local, eps);
@@ -308,7 +327,7 @@ pub fn compute_with_profile(
     compute_from_sections(hull, plane, sections, rule)
 }
 
-fn compute_from_sections(
+pub(crate) fn compute_from_sections(
     hull: &Hull,
     plane: &WaterPlane,
     sections: Vec<SubmergedSection>,

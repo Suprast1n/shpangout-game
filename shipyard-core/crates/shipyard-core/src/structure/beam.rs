@@ -253,7 +253,17 @@ impl BeamModel {
         rule: IntegrationRule,
     ) -> Result<Self> {
         let sections = submerged_sections_with_profile(hull, plane, elevations)?;
-        let buoy = buoyancy_per_meter(&sections, rho);
+        Self::from_sections(hull, &sections, loads, rho, rule)
+    }
+
+    pub(crate) fn from_sections(
+        hull: &Hull,
+        sections: &[crate::hydrostatics::SubmergedSection],
+        loads: &[PointLoad],
+        rho: f64,
+        rule: IntegrationRule,
+    ) -> Result<Self> {
+        let buoy = buoyancy_per_meter(sections, rho);
         let xs = hull.stations();
         // Проверяем сетку станций под выбранное правило интегрирования заранее,
         // чтобы analyze() не падал на неожиданном чертеже.

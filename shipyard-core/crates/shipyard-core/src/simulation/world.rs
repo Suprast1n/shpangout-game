@@ -307,34 +307,26 @@ impl ShipWorld {
         if self.structure.is_none() {
             return;
         }
-        let plane = self.plane_now();
-        let xs = self.hull.stations();
-        let elevations = self
-            .sea_profile_now()
-            .unwrap_or_else(|| xs.iter().map(|&x| self.sea.elevation(x)).collect());
+        let Ok(sections) = self.current_sections() else {
+            return;
+        };
         // Груз = постоянный план + вес затопленной воды в отсеках.
         let mut loads = self.structure.as_ref().unwrap().cargo.clone();
         if let Some(net) = &self.flooding {
-            for c in &net.compartments {
+            for (i, c) in net.compartments.iter().enumerate() {
                 if c.water > 0.0 {
                     loads.push(PointLoad::from_mass(
-                        c.x_start + 0.5 * c.length,
+                        net.surface(i).centroid.x,
                         c.water * net.rho,
                     ));
                 }
             }
         }
-        let mut beam = match BeamModel::from_hull_profile(
-            &self.hull,
-            &plane,
-            &elevations,
-            &loads,
-            self.rho,
-            self.rule,
-        ) {
-            Ok(b) => b,
-            Err(_) => return,
-        };
+        let mut beam =
+            match BeamModel::from_sections(&self.hull, &sections, &loads, self.rho, self.rule) {
+                Ok(b) => b,
+                Err(_) => return,
+            };
         let t = self.clock.time();
         let mut new_ruptures: Vec<f64> = Vec::new();
         {
@@ -504,6 +496,14 @@ impl ShipWorld {
         }
         match order {
             Order::SetOpening { index, .. } => {
+                if net.openings.get(index).is_some_and(|o| {
+                    matches!(
+                        o.kind,
+                        OpeningKind::Window | OpeningKind::Gunwale | OpeningKind::Passage
+                    )
+                }) {
+                    return Err(CoreError::Invalid("у проёма нет управляемой створки"));
+                }
                 if index >= net.openings.len() {
                     return Err(CoreError::Invalid("индекс приказа вне диапазона графа"));
                 }
@@ -573,16 +573,12 @@ impl ShipWorld {
         };
         let mut mass = 0.0;
         let mut moment = Vec3::zeros();
-        for c in &net.compartments {
+        for (i, c) in net.compartments.iter().enumerate() {
             let wm = c.water * net.rho;
             if wm <= 0.0 {
                 continue;
             }
-            let centroid = Vec3::new(
-                c.x_start + 0.5 * c.length,
-                0.0,
-                0.5 * (c.base_z + c.level()),
-            );
+            let centroid = net.surface(i).centroid;
             mass += wm;
             moment += centroid * wm;
         }
@@ -595,6 +591,64 @@ impl ShipWorld {
         let force = Vec3::new(0.0, 0.0, -mass * GRAVITY);
         let torque = (centroid_world - self.body.position).cross(&force);
         (force, torque)
+    }
+
+    /// Мгновенная масса корпуса с водой для отчётов об остойчивости.
+    pub fn loaded_mass(&self) -> MassProperties {
+        let Some(n) = self.flooding.as_ref().filter(|n| n.spatial) else {
+            return self.mass;
+        };
+        let Some(center) = n.water_center() else {
+            return self.mass;
+        };
+        let water = n.rho * n.total_water();
+        let mass = self.mass.mass + water;
+        let cg = (self.mass.cg() * self.mass.mass + center * water) / mass;
+        MassProperties {
+            mass,
+            lcg: cg.x,
+            tcg: cg.y,
+            kg: cg.z,
+        }
+    }
+
+    /// На один шаг фиксируем воду в найденных центрах и переносим уравнения
+    /// к общему ЦТ. Положение сухого корпуса остаётся опорой между шагами.
+    fn integrate_loaded(&mut self, dt: f64, force: Vec3, torque: Vec3) {
+        let Some(net) = self
+            .flooding
+            .as_ref()
+            .filter(|n| n.spatial && n.total_water() > 0.)
+        else {
+            self.body.integrate(dt, force, torque);
+            return;
+        };
+        let dry = self.mass.cg();
+        let total = self.body.mass + net.total_water() * net.rho;
+        let mut offset = Vec3::zeros();
+        for (i, c) in net.compartments.iter().enumerate() {
+            offset += (net.surface(i).centroid - dry) * (c.water * net.rho / total);
+        }
+        let parallel = |r: Vec3, m: f64| (Vec3::repeat(r.norm_squared()) - r.component_mul(&r)) * m;
+        let mut loaded = self.body;
+        loaded.mass = total;
+        loaded.inertia_body += parallel(offset, self.body.mass);
+        for (i, c) in net.compartments.iter().enumerate() {
+            if c.water > 0. {
+                let m = c.water * net.rho;
+                loaded.inertia_body += parallel(net.surface(i).centroid - dry - offset, m)
+                    + box_inertia(m, c.length, c.breadth, c.water / c.plan_area());
+            }
+        }
+        let arm = loaded.orientation.transform_vector(&offset);
+        loaded.position += arm;
+        loaded.velocity += loaded.angular_velocity.cross(&arm);
+        loaded.integrate(dt, force, torque - arm.cross(&force));
+        let arm = loaded.orientation.transform_vector(&offset);
+        self.body.position = loaded.position - arm;
+        self.body.velocity = loaded.velocity - loaded.angular_velocity.cross(&arm);
+        self.body.orientation = loaded.orientation;
+        self.body.angular_velocity = loaded.angular_velocity;
     }
 
     /// Шаг повреждений (ПАКЕТ 003): обработка очереди пробоев в модельном времени,
@@ -620,6 +674,7 @@ impl ShipWorld {
         });
         // Уровень моря в корабельной СК = текущая осадка (судно тонет — ватерлиния растёт).
         let draft = self.draft();
+        let origin = self.origin_world();
         if let Some(net) = self.flooding.as_mut() {
             for b in &opened {
                 net.add_opening(
@@ -644,6 +699,14 @@ impl ShipWorld {
             }
             // 2. Синхронизация уровня моря с осадкой.
             net.sea_level = draft;
+            if net.spatial {
+                net.sample_sea(self.body.up_in_body(), |p| {
+                    let pos = origin + self.body.orientation.transform_vector(&p);
+                    self.wave_field
+                        .as_ref()
+                        .map_or_else(|| self.sea.elevation(p.x), |f| f.elevation(pos.x, pos.y, t))
+                });
+            }
             // 3. Шаг затопления.
             net.step(dt);
         }
@@ -682,7 +745,13 @@ impl ShipWorld {
         };
         self.hull_status = if reserve < crate::flooding::CRITICAL_RESERVE_FRACTION {
             HullStatus::Critical
-        } else if n_breached >= 2 {
+        } else if n_breached >= 2
+            || (net.spatial
+                && net
+                    .openings
+                    .iter()
+                    .any(|o| o.cracked || o.kind == OpeningKind::Breach))
+        {
             HullStatus::Compromised
         } else {
             HullStatus::Intact
@@ -703,7 +772,63 @@ impl ShipWorld {
         )
     }
 
+    fn current_sections(&self) -> Result<Vec<crate::hydrostatics::SubmergedSection>> {
+        let plane = self.plane_now();
+        if let Some(field) = self
+            .wave_field
+            .as_ref()
+            .filter(|_| self.flooding.as_ref().is_some_and(|n| n.spatial))
+        {
+            let origin = self.origin_world();
+            let z = self.draft().clamp(self.hull.min_y(), self.hull.depth());
+            let mut offsets = Vec::with_capacity(self.hull.frames.len());
+            let mut slopes = Vec::with_capacity(self.hull.frames.len());
+            for frame in &self.hull.frames {
+                let b = crate::geometry::bounds(&frame.section);
+                let eta = |y| {
+                    let p = origin
+                        + self
+                            .body
+                            .orientation
+                            .transform_vector(&Vec3::new(frame.station, y, z));
+                    field.elevation(p.x, p.y, self.clock.time())
+                };
+                let left = eta(b.min.x);
+                let slope = (eta(b.max.x) - left) / b.width().max(1e-9);
+                offsets.push(left - slope * b.min.x);
+                slopes.push(slope);
+            }
+            return crate::hydrostatics::sections_with_slopes(
+                &self.hull,
+                &plane,
+                &offsets,
+                Some(&slopes),
+            );
+        }
+        let heights = self.sea_profile_now().unwrap_or_else(|| {
+            self.hull
+                .frames
+                .iter()
+                .map(|f| self.sea.elevation(f.station))
+                .collect()
+        });
+        crate::hydrostatics::submerged_sections_with_profile(&self.hull, &plane, &heights)
+    }
+
     pub fn hydrostatics_now(&self) -> Hydrostatics {
+        if self.wave_field.is_some() && self.flooding.as_ref().is_some_and(|n| n.spatial) {
+            return self
+                .current_sections()
+                .and_then(|sections| {
+                    crate::hydrostatics::compute_from_sections(
+                        &self.hull,
+                        &self.plane_now(),
+                        sections,
+                        self.rule,
+                    )
+                })
+                .unwrap_or_default();
+        }
         match self.sea_profile_now() {
             Some(profile) => {
                 compute_with_profile(&self.hull, &self.plane_now(), &profile, self.rule)
@@ -834,7 +959,7 @@ impl ShipWorld {
                 .transform_vector(&Vec3::new(0.0, 0.0, yaw));
         }
 
-        self.body.integrate(dt, force, torque);
+        self.integrate_loaded(dt, force, torque);
         self.clock.tick += 1;
         self.last_hydro = h;
         let (heel, trim) = self.attitude();
@@ -905,6 +1030,10 @@ impl ShipWorld {
             mix(net.openings.len() as u64);
             for o in &net.openings {
                 mix(o.area.to_bits());
+                if net.spatial {
+                    mix(o.open as u64);
+                    mix(o.cracked as u64);
+                }
             }
             mix(self.pending_impacts.len() as u64);
             mix(self.hull_status as u64);
@@ -987,6 +1116,51 @@ mod tests {
         let c = Damping::heave_fraction(mass, RHO_SEAWATER, L * B, damping_zeta);
         w.damping.linear.z = c;
         w
+    }
+
+    #[test]
+    fn transverse_wave_gives_analytic_roll_moment() {
+        let mut net = FloodingNetwork::new(1.);
+        net.spatial = true;
+        let mut w = world(0.25).with_flooding(net, ImpactMaterials::default());
+        for sign in [-1., 1.] {
+            w.set_wave_field(WaveField::monochromatic(
+                12.,
+                sign * std::f64::consts::FRAC_PI_2,
+                0.2,
+                0.,
+                -std::f64::consts::FRAC_PI_2,
+            ));
+            let (_, torque, h) = w.buoyancy_force_torque();
+            let expected = sign * RHO_SEAWATER * GRAVITY * L * B.powi(3) / 12. * 0.4 / B;
+            assert!((torque.x - expected).abs() < 1e-6);
+            assert!((h.volume - L * B * T).abs() < 1e-8);
+        }
+    }
+
+    #[test]
+    fn equal_water_mass_port_center_starboard() {
+        use crate::flooding::Compartment;
+        let heel = |y| {
+            let mut net = FloodingNetwork::new(1.);
+            net.spatial = true;
+            let mut c = Compartment::new("проход", 16., 1., 0., 3.)
+                .at_x(-8.)
+                .with_water(6.);
+            c.y_center = y;
+            net.add_compartment(c);
+            let mut w = world(0.25).with_flooding(net, ImpactMaterials::default());
+            assert!((w.loaded_mass().mass - w.mass.mass - 6150.).abs() < 1e-9);
+            let (f, t) = w.flood_water_force_torque();
+            assert!((t.x - y * f.z).abs() < 1e-8);
+            w.damping.angular.x = 3e6;
+            w.run(15.);
+            w.attitude().0.to_degrees()
+        };
+        let (port, center, starboard) = (heel(-2.), heel(0.), heel(2.));
+        println!("Крен при 6 м³: {port:.5}°, {center:.5}°, {starboard:.5}°");
+        assert!(port < -0.5 && starboard > 0.5);
+        assert!(center.abs() < 1e-8 && (starboard + port).abs() < 1e-8);
     }
 
     /// Эталон: судно в равновесии стоит на аналитической осадке T = m/(ρLB).
