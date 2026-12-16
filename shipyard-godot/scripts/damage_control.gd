@@ -249,7 +249,7 @@ func _update_hud() -> void:
 	if typeof(h) != TYPE_DICTIONARY:
 		return
 	var gm: float = h.get("gm_m", 0.0)
-	var txt := "[b]Баржа 20×6×3 · 123 т[/b]\n"
+	var txt := "[b]Испытание судна[/b]\n"
 	txt += "Осадка: %.3f м\n" % h.get("draft_m", 0.0)
 	txt += "Крен: %+.2f°   Дифферент: %+.2f°\n" % [h.get("heel_deg", 0.0), h.get("trim_deg", 0.0)]
 	txt += "GM: [color=%s]%.3f м[/color]\n" % [_gm_color(gm), gm]
@@ -421,6 +421,10 @@ func _build_strength_panel() -> void:
 	b_bb.text = "Почему это произошло?"
 	b_bb.pressed.connect(_open_blackbox_window)
 	btns.add_child(b_bb)
+	var b_export := Button.new()
+	b_export.text = "Экспорт replay"
+	b_export.pressed.connect(_export_replay)
+	box.add_child(b_export)
 	var b_replay := Button.new()
 	b_replay.text = "Replay (F9)"
 	b_replay.pressed.connect(_run_replay_verify)
@@ -521,6 +525,7 @@ func _make_report_window(title_text: String) -> Window:
 	report_window.size = Vector2i(760, 640)
 	report_window.initial_position = Window.WINDOW_INITIAL_POSITION_CENTER_MAIN_WINDOW_SCREEN
 	var scroll := ScrollContainer.new()
+	scroll.name = "Scroll"
 	scroll.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	report_window.add_child(scroll)
 	var box := VBoxContainer.new()
@@ -528,6 +533,7 @@ func _make_report_window(title_text: String) -> Window:
 	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.add_child(box)
 	add_child(report_window)
+	report_window.close_requested.connect(report_window.queue_free)
 	report_window.popup_centered()
 	return report_window
 
@@ -539,7 +545,7 @@ func _plot(x: PackedFloat64Array, y: PackedFloat64Array, p_title: String, unit: 
 
 func _open_plots_window() -> void:
 	var win := _make_report_window("Эпюры корпусной балки и кривая GZ")
-	var box: VBoxContainer = win.get_node("Box")
+	var box: VBoxContainer = win.get_node("Scroll/Box")
 	var st = JSON.parse_string(ship.structural_report())
 	if typeof(st) == TYPE_DICTIONARY:
 		var x := PackedFloat64Array(st.get("x_m", []))
@@ -614,3 +620,28 @@ func _confirm_main_menu() -> void:
 	dialog.canceled.connect(dialog.queue_free)
 	add_child(dialog)
 	dialog.popup_centered()
+
+
+func _export_replay() -> void:
+	var payload: String = ship.replay_log()
+	if typeof(JSON.parse_string(payload)) != TYPE_DICTIONARY:
+		replay_label.text = "Экспорт: некорректный журнал"
+		return
+	var dialog := FileDialog.new()
+	dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+	dialog.access = FileDialog.ACCESS_FILESYSTEM
+	dialog.add_filter("*.json", "Replay JSON")
+	dialog.current_file = "shipyard-replay.json"
+	dialog.file_selected.connect(func(path: String):
+		var file := FileAccess.open(path, FileAccess.WRITE)
+		if file == null:
+			replay_label.text = "Экспорт: " + error_string(FileAccess.get_open_error())
+		else:
+			file.store_string(payload)
+			var result := file.get_error()
+			file.close()
+			replay_label.text = "Replay сохранён" if result == OK else error_string(result)
+		dialog.queue_free())
+	dialog.canceled.connect(dialog.queue_free)
+	add_child(dialog)
+	dialog.popup_centered_ratio(0.7)
