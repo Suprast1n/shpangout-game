@@ -97,6 +97,33 @@ fn main() {
         );
     }
 
+    // Два одинаковых затопленных отверстия последовательно, на каждое
+    // приходится половина общего перепада уровней (2 м).
+    {
+        let mut net = FloodingNetwork::new(4.);
+        net.spatial = true;
+        net.add_compartment(Compartment::new("нижняя", 1., 1., 0., 1.).with_water(1.));
+        net.add_compartment(Compartment::new("верхняя", 1., 1., 1., 3.).with_water(1.));
+        net.breach(0, 0.1, 0.);
+        net.add_opening(Opening::new(
+            "шахта",
+            Port::Compartment(0),
+            Port::Compartment(1),
+            0.1,
+            1.,
+            OpeningKind::Passage,
+        ));
+        net.step(0.001);
+        add(
+            "подпор",
+            "два отверстия последовательно",
+            "м³/с",
+            net.openings[0].moved,
+            0.07 * (2. * GRAVITY).sqrt(),
+            1e-10,
+        );
+    }
+
     // Эталон интеграла Торричелли: 1 м ширины, нижние 0.5 м двери под водой.
     {
         let mut net = FloodingNetwork::new(1.);

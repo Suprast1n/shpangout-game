@@ -221,6 +221,11 @@ impl FloodingNetwork {
                         q * h,
                         if self.spatial { self.sill(&o) } else { o.z },
                     );
+                    let moved = if moved == 0. && self.spatial {
+                        self.overflow(k, q, h, dt)
+                    } else {
+                        moved
+                    };
                     self.openings[k].moved += moved / dt;
                     if self.spatial && !o.first_flow && moved.abs() > 1e-12 {
                         let name = |port| match port {

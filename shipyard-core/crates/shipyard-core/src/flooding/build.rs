@@ -358,6 +358,38 @@ mod tests {
         assert!(net.compartments[2].water > 0.);
     }
     #[test]
+    fn lower_deck_breach_can_flood_upper_deck_only_through_a_cut() {
+        for cut in [false, true] {
+            let mut h = hull();
+            h.parts
+                .push(part(Tool::Floor, [-5., -2., 1.], [5., 2., 1.]));
+            if cut {
+                h.parts
+                    .push(part(Tool::Stairs, [3., -2., 1.], [4., 2., 1.]));
+            }
+            let mut net = FloodingNetwork::from_design(&h, 2.).unwrap();
+            for c in &mut net.compartments {
+                if c.base_z == 0. {
+                    c.water = c.plan_area();
+                }
+            }
+            net.breach(0, 0.2, 0.);
+            let mut added = 0.;
+            for _ in 0..120 {
+                net.step(1. / 120.);
+                added += net.openings.last().unwrap().moved / 120.;
+            }
+            assert!((net.total_water() - 40. - added).abs() < 1e-9);
+            assert_eq!(
+                net.compartments
+                    .iter()
+                    .any(|c| c.base_z == 1. && c.water > 0.),
+                cut
+            );
+        }
+    }
+
+    #[test]
     fn all_hulls_conserve_volume_with_partial_decks() {
         for name in preset_names() {
             let mut h = preset(name).unwrap();
