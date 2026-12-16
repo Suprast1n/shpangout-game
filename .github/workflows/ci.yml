@@ -78,8 +78,12 @@ jobs:
       - name: Build the Rust GDExtension
         run: bash tools/build_gdext.sh
 
-      - name: Import the Godot project
-        run: godot --headless --path shipyard-godot --import
+      - name: Register the GDExtension for headless scene mode
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p shipyard-godot/.godot
+          printf '%s\\n' 'res://shipyard_gdext.gdextension' > shipyard-godot/.godot/extension_list.cfg
 
       - name: Run acceptance scenes twice and compare deterministic output
         shell: bash
