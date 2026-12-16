@@ -12,7 +12,7 @@
 import re
 import sys
 
-# Значимые строки приёмки Фаз 2, 4 и 5 (детерминированный вывод).
+# Значимые строки приёмки Фаз 2–5 (детерминированный вывод).
 KEEP = re.compile(
     r"^(draft|hash|tick|GM|mesh|outward|A:|B:|C:|P3:|determinism|ACCEPTANCE)"
 )
@@ -41,6 +41,9 @@ def main() -> int:
         print("ПРОВАЛ: в одном из логов нет значимых строк приёмки")
         return 1
     verdicts = [l for l in a + b if l.startswith("ACCEPTANCE")]
+    if len(verdicts) != 2:
+        print("ПРОВАЛ: ожидается один вердикт в каждом логе")
+        return 1
     for v in verdicts:
         if "PASS" not in v:
             print(f"ПРОВАЛ: вердикт не PASS: {v}")
