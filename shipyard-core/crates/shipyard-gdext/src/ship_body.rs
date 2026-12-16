@@ -134,6 +134,21 @@ impl ShipSim {
         }
     }
 
+    /// Use exactly the design mass and KG for both the probe and the trial.
+    #[func]
+    fn load_design(&mut self, json: GString) -> bool {
+        let design = Self::parse_hull(&json.to_string()).and_then(|hull| {
+            shipyard_core::hydrostatics::design_float(&hull).map_err(|e| e.to_string())
+        });
+        match design {
+            Ok((_, mp)) => self.load_blueprint(json, mp.mass, mp.kg),
+            Err(e) => {
+                self.last_error = e;
+                false
+            }
+        }
+    }
+
     /// Серый меш корпуса из лофта ядра. Конверсия осей + наружные нормали.
     #[func]
     fn build_mesh(&self, samples: i64) -> Option<Gd<ArrayMesh>> {
@@ -379,6 +394,28 @@ impl ShipSim {
 
     // ============ ПАКЕТ 009: Damage Control Console (Фаза 4) ============
     // Мост не считает физику: передаёт граф/удары/приказы в ядро и возвращает DTO.
+
+    /// Fit a dry training network to the current editor hull before recording it.
+    #[func]
+    fn attach_design_layout(&mut self, template: GString) -> bool {
+        let Some(world) = self.world.as_ref() else {
+            self.last_error = "мир не загружен".into();
+            return false;
+        };
+        let layout = serde_json::from_str::<FloodingNetwork>(&template.to_string())
+            .map_err(|e| e.to_string())
+            .and_then(|mut net| {
+                net.fit_dry_layout(&world.hull, world.draft()).map_err(|e| e.to_string())?;
+                serde_json::to_string(&net).map_err(|e| e.to_string())
+            });
+        match layout {
+            Ok(json) => self.attach_flooding(GString::from(json.as_str())),
+            Err(e) => {
+                self.last_error = e;
+                false
+            }
+        }
+    }
 
     /// Подключить граф затопления из JSON (`FloodingNetwork` ядра, ПАКЕТ 009).
     /// Уровень моря выставляется по текущей осадке (`with_flooding`).
@@ -1143,12 +1180,13 @@ impl ShipSim {
             Hull::from_json(&r.blueprint_json).map_err(|e| format!("JSON чертежа: {e}"))?;
         hull.validate().map_err(|e| format!("Чертёж: {e}"))?;
         let mp = MassProperties::new(r.mass_kg, r.kg);
+        let rule = IntegrationRule::for_stations(&hull.stations());
         let mut world = ShipWorld::at_equilibrium(
             hull,
             mp,
             RHO_SEAWATER,
             1.0 / 120.0,
-            IntegrationRule::Simpson,
+            rule,
         )
         .map_err(|e| format!("Равновесие: {e}"))?;
         let mass = world.mass.mass;

@@ -411,6 +411,61 @@ pub struct FloodingNetwork {
 }
 
 impl FloodingNetwork {
+    /// Fit a dry training layout to a hull, preserving connections and equipment.
+    /// Each box has the integrated volume of its longitudinal slice.
+    pub fn fit_dry_layout(
+        &mut self,
+        hull: &crate::geometry::Hull,
+        draft: f64,
+    ) -> crate::Result<()> {
+        hull.validate()?;
+        let base = hull.min_y();
+        let height = hull.depth() - base;
+        if self.compartments.is_empty()
+            || height <= 0.0
+            || self.compartments.iter().any(|c| c.water != 0.0)
+        {
+            return Err(crate::CoreError::Invalid(
+                "нужна сухая схема отсеков и положительная высота",
+            ));
+        }
+        let length = hull.length() / self.compartments.len() as f64;
+        let sections: Vec<_> = hull
+            .frames
+            .iter()
+            .map(|f| (f.station, crate::geometry::area(&f.section)))
+            .collect();
+        for (i, c) in self.compartments.iter_mut().enumerate() {
+            let start = sections[0].0 + length * i as f64;
+            let mut volume = 0.0;
+            for pair in sections.windows(2) {
+                let [(x0, a0), (x1, a1)] = [pair[0], pair[1]];
+                let left = start.max(x0);
+                let right = (start + length).min(x1);
+                if right > left {
+                    let area = |x| a0 + (a1 - a0) * (x - x0) / (x1 - x0);
+                    volume += (right - left) * (area(left) + area(right)) * 0.5;
+                }
+            }
+            *c = Compartment::new(
+                c.name.clone(),
+                length,
+                volume / (length * height),
+                base,
+                height,
+            )
+            .at_x(start);
+        }
+        self.sea_level = draft;
+        for opening in &mut self.openings {
+            opening.z = base + opening.z.clamp(0.0, height);
+        }
+        for wall in &mut self.bulkheads {
+            wall.z = base + wall.z.clamp(0.0, height);
+        }
+        self.validate()
+    }
+
     pub fn new(sea_level: f64) -> Self {
         Self {
             compartments: Vec::new(),
@@ -635,6 +690,22 @@ impl FloodingNetwork {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dry_layout_integrates_tapered_slices() {
+        let mut hull = crate::geometry::Hull::barge("test", 12.0, 4.0, 2.0, 3);
+        for p in &mut hull.frames[0].section {
+            p.x *= 0.5;
+        }
+        let mut net = FloodingNetwork::new(0.0);
+        net.compartments = vec![Compartment::new("test", 1., 1., 0., 1.); 3];
+        net.fit_dry_layout(&hull, 0.7).unwrap();
+        assert_eq!(net.compartments[0].x_start, -6.0);
+        assert_eq!(net.compartments[2].x_end(), 6.0);
+        assert!((net.compartments[0].volume() - 64.0 / 3.0).abs() < 1e-10);
+        let volume: f64 = net.compartments.iter().map(Compartment::volume).sum();
+        assert!((volume - hull.enclosed_volume()).abs() < 1e-10);
+    }
+
     use super::*;
 
     /// Демонстрационный граф баржи 20×6×3 (ПАКЕТ 009): 3 отсека, переборки,
