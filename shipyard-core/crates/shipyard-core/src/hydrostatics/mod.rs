@@ -14,7 +14,7 @@ mod stability;
 
 pub use integrate::{cumulative, first_moment, integrate, IntegrationRule};
 pub use stability::{
-    equilibrium_residual, free_surface_correction, gm_fluid, gz, gz_curve,
+    design_float, equilibrium_residual, free_surface_correction, gm_fluid, gz, gz_curve,
     rect_free_surface_inertia, solve_float, solve_heel, solve_sinkage, solve_trim,
     stability_warnings, FloatState, MassProperties, Warning, WarningLevel,
 };
@@ -227,10 +227,30 @@ pub fn submerged_sections(
     plane: &WaterPlane,
     sea: &SeaSurface,
 ) -> Result<Vec<SubmergedSection>> {
+    let profile: Vec<f64> = hull
+        .frames
+        .iter()
+        .map(|f| sea.elevation(f.station))
+        .collect();
+    submerged_sections_with_profile(hull, plane, &profile)
+}
+
+/// То же, что [`submerged_sections`], но уровень волны η задан явно по станциям
+/// (в порядке станций). Так `WaveField::profile_along_hull` кормит физику (hogging/sagging).
+pub fn submerged_sections_with_profile(
+    hull: &Hull,
+    plane: &WaterPlane,
+    elevations: &[f64],
+) -> Result<Vec<SubmergedSection>> {
     hull.validate()?;
-    let compute_one = |f: &crate::geometry::Frame| -> SubmergedSection {
+    if elevations.len() != hull.frames.len() {
+        return Err(CoreError::Invalid(
+            "длина волнового профиля не совпадает с числом станций",
+        ));
+    }
+    let compute_one = |(i, f): (usize, &crate::geometry::Frame)| -> SubmergedSection {
         let local = plane.at_station(f.station);
-        let local = local.with_offset(local.offset + sea.elevation(f.station));
+        let local = local.with_offset(local.offset + elevations[i]);
         let clipped = clip_half_plane(&f.section, &local);
         let eps = crate::geometry::chord_eps(&f.section);
         let chords = waterline_chords(&clipped, &local, eps);
@@ -244,11 +264,16 @@ pub fn submerged_sections(
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
-        Ok(hull.frames.par_iter().map(compute_one).collect())
+        Ok(hull
+            .frames
+            .par_iter()
+            .enumerate()
+            .map(compute_one)
+            .collect())
     }
     #[cfg(not(feature = "parallel"))]
     {
-        Ok(hull.frames.iter().map(compute_one).collect())
+        Ok(hull.frames.iter().enumerate().map(compute_one).collect())
     }
 }
 
@@ -268,6 +293,27 @@ pub fn compute_with_sea(
     rule: IntegrationRule,
 ) -> Result<Hydrostatics> {
     let sections = submerged_sections(hull, plane, sea)?;
+    compute_from_sections(hull, plane, sections, rule)
+}
+
+/// Гидростатика по явному волновому профилю η на станциях (из `WaveField`).
+/// Тот же интегратор, что и [`compute_with_sea`], — расхождение исключено.
+pub fn compute_with_profile(
+    hull: &Hull,
+    plane: &WaterPlane,
+    elevations: &[f64],
+    rule: IntegrationRule,
+) -> Result<Hydrostatics> {
+    let sections = submerged_sections_with_profile(hull, plane, elevations)?;
+    compute_from_sections(hull, plane, sections, rule)
+}
+
+fn compute_from_sections(
+    hull: &Hull,
+    plane: &WaterPlane,
+    sections: Vec<SubmergedSection>,
+    rule: IntegrationRule,
+) -> Result<Hydrostatics> {
     let xs: Vec<f64> = sections.iter().map(|s| s.station).collect();
     let areas: Vec<f64> = sections.iter().map(|s| s.area()).collect();
 
@@ -411,9 +457,7 @@ mod tests {
         assert!((s.cwp - 1.0).abs() < 1e-12);
         // Водоизмещение: Δ = ρgV.
         assert!((s.displacement_kg(RHO_SEAWATER) - RHO_SEAWATER * L * B * T).abs() < 1e-6);
-        assert!(
-            (s.displacement_n(RHO_SEAWATER) - RHO_SEAWATER * GRAVITY * L * B * T).abs() < 1e-4
-        );
+        assert!((s.displacement_n(RHO_SEAWATER) - RHO_SEAWATER * GRAVITY * L * B * T).abs() < 1e-4);
     }
 
     /// Оба правила интегрирования дают одинаковый ответ на барже
@@ -497,6 +541,11 @@ mod tests {
         let up = q.inverse_transform_vector(&Vec3::new(0.0, 0.0, 1.0));
         let a = WaterPlane::from_body(up, 1.0);
         let b = WaterPlane::from_heel_trim(1.0, heel, trim);
-        assert!((a.normal - b.normal).norm() < 1e-12, "{:?} vs {:?}", a.normal, b.normal);
+        assert!(
+            (a.normal - b.normal).norm() < 1e-12,
+            "{:?} vs {:?}",
+            a.normal,
+            b.normal
+        );
     }
 }

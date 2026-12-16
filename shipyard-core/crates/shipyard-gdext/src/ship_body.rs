@@ -6,13 +6,17 @@
 //! Конверсия осей (ADR-0001 → Godot): корабельная `(X в нос, Y на правый борт,
 //! Z вверх)` → Godot `(x = X, y = Z, z = −Y)`. Это единственное место конверсии.
 
-use godot::builtin::{Array, PackedFloat64Array, PackedInt32Array, PackedVector3Array, Variant};
+use godot::builtin::{
+    Array, PackedFloat32Array, PackedFloat64Array, PackedInt32Array, PackedStringArray,
+    PackedVector3Array, Variant,
+};
 use godot::classes::{ArrayMesh, Node3D};
 use godot::prelude::*;
 use shipyard_core::export;
 use shipyard_core::hydrostatics::{FloatState, SeaSurface};
 use shipyard_core::prelude::*;
-use shipyard_core::simulation::Damping;
+use shipyard_core::simulation::{Controls, Damping};
+// Spectrum/SpectrumModel/WaveField приходят из shipyard_core::prelude::*.
 
 // Индексы массивов Mesh (стабильные константы Godot; ArrayType в gdext — newtype
 // с приватным ord, поэтому берём числовые значения напрямую).
@@ -32,6 +36,33 @@ pub struct ShipSim {
     /// `step()`. (Пример в docs/godot_integration.md содержал эту ошибку.)
     frame_clock: FixedClock,
     last_error: String,
+    /// JSON последнего `ImpactOutcome` (ПАКЕТ 009): лента пробоев/«время смерти».
+    last_impact: Option<String>,
+    /// Бортовой самописец (ПАКЕТ 010): кадры + события каждого шага.
+    blackbox: BlackBox,
+    /// Шаг записи самописца в тиках (1 — каждый тик; 12 — 10 Гц для длинных сессий).
+    blackbox_stride: u64,
+    /// Рецепт мира для replay (ПАКЕТ 010): чертёж/масса/граф/груз/разлом.
+    recipe: Option<WorldRecipe>,
+    /// Входы сессии по тикам (удары/тяга/приказы/груз/море) — запись replay.
+    replay_inputs: Vec<ScheduledInput>,
+    /// `state_hash` после каждого шага сессии — покадровая сверка replay.
+    replay_hashes: Vec<u64>,
+    /// Последние записанные тяга/руль: greybox шлёт их каждый тик, пишем только смену.
+    last_controls: Option<Controls>,
+}
+
+/// Рецепт пересборки мира для replay (ПАКЕТ 010): всё, что нужно, чтобы
+/// воспроизвести сессию с нуля тем же конструктором. Волна/море — не часть
+/// рецепта: их изменения записываются как входы (`ReplayInput::Sea`/`WaveSpectrum`).
+#[derive(Clone)]
+struct WorldRecipe {
+    blueprint_json: String,
+    mass_kg: f64,
+    kg: f64,
+    flooding_json: Option<String>,
+    cargo_json: Option<String>,
+    breakup: bool,
 }
 
 #[godot_api]
@@ -42,22 +73,28 @@ impl INode3D for ShipSim {
             world: None,
             frame_clock: FixedClock::new(1.0 / 120.0),
             last_error: String::new(),
+            last_impact: None,
+            blackbox: BlackBox::new(),
+            blackbox_stride: 1,
+            recipe: None,
+            replay_inputs: Vec::new(),
+            replay_hashes: Vec::new(),
+            last_controls: None,
         }
     }
 
     fn physics_process(&mut self, delta: f64) {
         let n = self.frame_clock.advance(delta);
-        if n == 0 {
+        if n == 0 || self.world.is_none() {
             return;
         }
-        let Some(w) = self.world.as_mut() else {
-            return;
-        };
         for _ in 0..n {
-            w.step();
+            self.step_recorded();
         }
-        let tr = Self::world_transform(w);
-        self.base_mut().set_transform(tr);
+        if let Some(w) = self.world.as_ref() {
+            let tr = Self::world_transform(w);
+            self.base_mut().set_transform(tr);
+        }
     }
 }
 
@@ -65,58 +102,1115 @@ impl INode3D for ShipSim {
 impl ShipSim {
     /// Загрузка чертежа (JSON-строка) и постановка в равновесие.
     /// Возвращает false при ошибке; текст ошибки — в `last_error()`.
+    /// Новая сессия: самописец и запись replay начинаются с нуля (ПАКЕТ 010).
     #[func]
     fn load_blueprint(&mut self, json: GString, mass_kg: f64, kg: f64) -> bool {
         self.last_error.clear();
-        let hull = match Hull::from_json(&json.to_string()) {
-            Ok(h) => h,
-            Err(e) => {
-                self.last_error = format!("JSON чертежа: {e}");
-                return false;
-            }
+        let recipe = WorldRecipe {
+            blueprint_json: json.to_string(),
+            mass_kg,
+            kg,
+            flooding_json: None,
+            cargo_json: None,
+            breakup: false,
         };
-        if let Err(e) = hull.validate() {
-            self.last_error = format!("Чертёж: {e}");
-            return false;
+        match Self::build_world(&recipe) {
+            Ok(world) => {
+                self.frame_clock = FixedClock::new(world.clock.dt);
+                let tr = Self::world_transform(&world);
+                self.world = Some(world);
+                self.recipe = Some(recipe);
+                self.blackbox = BlackBox::new();
+                self.replay_inputs.clear();
+                self.replay_hashes.clear();
+                self.last_controls = None;
+                self.base_mut().set_transform(tr);
+                true
+            }
+            Err(e) => {
+                self.last_error = e;
+                false
+            }
         }
-        let mp = MassProperties::new(mass_kg, kg);
-        let mut world = match ShipWorld::at_equilibrium(
-            hull,
-            mp,
-            RHO_SEAWATER,
-            1.0 / 120.0,
-            IntegrationRule::Simpson,
-        ) {
-            Ok(w) => w,
-            Err(e) => {
-                self.last_error = format!("Равновесие: {e}");
-                return false;
-            }
-        };
-        // Демпфирование greybox-сцены (игровая настройка, не физика ядра):
-        // качка не должна колебаться вечно после возмущения.
-        let mass = world.mass.mass;
-        let awp = world.hull.length() * world.hull.breadth();
-        world.damping.linear.z = Damping::heave_fraction(mass, RHO_SEAWATER, awp, 0.25);
-        world.damping.linear.x = mass * 0.15;
-        world.damping.linear.y = mass * 0.5;
-        world.damping.angular = shipyard_core::hydrostatics::Vec3::new(
-            mass * 25.0,
-            mass * 25.0,
-            mass * 10.0,
-        );
-        self.frame_clock = FixedClock::new(world.clock.dt);
-        let tr = Self::world_transform(&world);
-        self.world = Some(world);
-        self.base_mut().set_transform(tr);
-        true
     }
 
     /// Серый меш корпуса из лофта ядра. Конверсия осей + наружные нормали.
     #[func]
     fn build_mesh(&self, samples: i64) -> Option<Gd<ArrayMesh>> {
         let w = self.world.as_ref()?;
-        let m = loft(&w.hull, samples.max(3) as usize).ok()?;
+        Self::mesh_from_hull(&w.hull, samples)
+    }
+
+    /// Меш обломка (ПАКЕТ 005/010): лофт под-корпуса фрагмента в его локальных
+    /// корабельных осях. Ставится узлом с трансформом `debris_transform(index)`.
+    /// Неверный индекс / корпус цел → null.
+    #[func]
+    fn debris_mesh(&self, index: i64, samples: i64) -> Option<Gd<ArrayMesh>> {
+        let w = self.world.as_ref()?;
+        let f = w.debris.as_ref()?.fragments.get(index as usize)?;
+        Self::mesh_from_hull(&f.hull, samples)
+    }
+
+    /// Трансформ узла обломка в осях Godot (ПАКЕТ 010). Неверный индекс → identity.
+    #[func]
+    fn debris_transform(&self, index: i64) -> Transform3D {
+        let Some(w) = self.world.as_ref() else {
+            return Transform3D::IDENTITY;
+        };
+        match w.debris.as_ref().and_then(|f| f.fragments.get(index as usize)) {
+            Some(f) => Self::world_transform(f),
+            None => Transform3D::IDENTITY,
+        }
+    }
+
+    /// JSON-снимок гидростатики для HUD (динамическое состояние, не равновесие).
+    #[func]
+    fn hydro_report(&self) -> GString {
+        let Some(w) = self.world.as_ref() else {
+            return "{}".into();
+        };
+        let (heel, trim) = w.attitude();
+        let hydro = w.last_hydro;
+        let st = FloatState {
+            sinkage: w.draft() * heel.cos() * trim.cos(),
+            heel,
+            trim,
+            hydro,
+            gm: hydro.gm(w.mass.kg),
+        };
+        // ПАКЕТ 010: свободные поверхности затопления входят в gm_fluid_m /
+        // free_surface_loss_gm_m отчёта (сырой gm_m не меняется — контракт Фазы 2).
+        let fs_sum = w
+            .flooding
+            .as_ref()
+            .map(|n| n.free_surface_moment_sum())
+            .unwrap_or(0.0);
+        let snap = export::hydro_snapshot(&w.hull, &w.mass, &st, fs_sum, w.rho);
+        GString::from(export::to_json(&snap).as_str())
+    }
+
+    /// JSON состояния тела (tick, time, position, quaternion, state_hash) для HUD/replay.
+    #[func]
+    fn state_report(&self) -> GString {
+        let Some(w) = self.world.as_ref() else {
+            return "{}".into();
+        };
+        GString::from(export::to_json(&export::ship_state(w)).as_str())
+    }
+
+    /// Тяга (Н, вдоль ДП в нос) и руль (рад, + вправо).
+    /// В replay записывается только смена значений (greybox шлёт их каждый тик).
+    #[func]
+    fn set_controls(&mut self, thrust_n: f64, rudder_rad: f64) {
+        let Some(w) = self.world.as_mut() else {
+            return;
+        };
+        let c = Controls { thrust_n, rudder_rad };
+        if self.last_controls != Some(c) {
+            self.last_controls = Some(c);
+            let tick = w.clock.tick;
+            self.replay_inputs.push(ScheduledInput {
+                tick,
+                input: ReplayInput::Controls(c),
+            });
+        }
+        w.controls = c;
+    }
+
+    /// Простая волна MVP: η(x) = a·cos(2πx/λ + phase) — тот же источник, что физика.
+    #[func]
+    fn set_wave(&mut self, amplitude: f64, length: f64, phase: f64) {
+        let sea = SeaSurface::Sine { amplitude, length, phase };
+        let Some(w) = self.world.as_mut() else {
+            return;
+        };
+        w.sea = sea;
+        self.record_input(ReplayInput::Sea(sea));
+    }
+
+    #[func]
+    fn set_calm(&mut self) {
+        let Some(w) = self.world.as_mut() else {
+            return;
+        };
+        w.sea = SeaSurface::Calm;
+        self.record_input(ReplayInput::Sea(SeaSurface::Calm));
+    }
+
+    /// Параметры волны для шейдера: [amplitude, length, phase]. Единый источник — SeaSurface.
+    #[func]
+    fn wave_params(&self) -> PackedFloat64Array {
+        let mut a = PackedFloat64Array::new();
+        let (amp, len, phase) = match self.world.as_ref().map(|w| w.sea) {
+            Some(SeaSurface::Sine { amplitude, length, phase }) => (amplitude, length, phase),
+            _ => (0.0, 1.0, 0.0),
+        };
+        a.push(amp);
+        a.push(len);
+        a.push(phase);
+        a
+    }
+
+    /// Задать волновое поле из спектра: model = "pm" | "jonswap". Единый источник истины
+    /// для физики и шейдера; один seed → один и тот же набор компонент (детерминизм реплея).
+    #[func]
+    fn set_wave_spectrum(&mut self, model: GString, wind_speed: f64, fetch: f64, seed: i64) -> bool {
+        let Some(w) = self.world.as_mut() else {
+            self.last_error = "мир не загружен".to_string();
+            return false;
+        };
+        let m = match model.to_string().to_lowercase().as_str() {
+            "jonswap" | "jonswap_lite" => SpectrumModel::JonswapLite,
+            _ => SpectrumModel::PiersonMoskowitz,
+        };
+        let spec = Spectrum::new(m, wind_speed, fetch, seed as u64);
+        w.set_wave_field(spec.generate());
+        self.record_input(ReplayInput::WaveSpectrum(spec));
+        true
+    }
+
+    /// Вернуться к упрощённой поверхности sea (Calm/Sine), отключив волновое поле.
+    #[func]
+    fn clear_wave_field(&mut self) {
+        let Some(w) = self.world.as_mut() else {
+            return;
+        };
+        w.clear_wave_field();
+        self.record_input(ReplayInput::ClearWaveField);
+    }
+
+    /// Число компонент Герстнера в активном волновом поле (0 — поле не задано).
+    #[func]
+    fn wave_count(&self) -> i64 {
+        self.world
+            .as_ref()
+            .and_then(|w| w.wave_field.as_ref())
+            .map(|f| f.components.len() as i64)
+            .unwrap_or(0)
+    }
+
+    /// Юниформы шейдера waves_a = (dir.x, dir.y, A, Q), по 4 f32 на компоненту (v6 §9.7).
+    #[func]
+    fn wave_uniforms_a(&self) -> PackedFloat32Array {
+        let mut a = PackedFloat32Array::new();
+        if let Some(f) = self.world.as_ref().and_then(|w| w.wave_field.as_ref()) {
+            for v in f.to_uniforms().waves_a {
+                a.push(v);
+            }
+        }
+        a
+    }
+
+    /// Юниформы шейдера waves_b = (k, ω, φ, 0), по 4 f32 на компоненту (v6 §9.7).
+    #[func]
+    fn wave_uniforms_b(&self) -> PackedFloat32Array {
+        let mut a = PackedFloat32Array::new();
+        if let Some(f) = self.world.as_ref().and_then(|w| w.wave_field.as_ref()) {
+            for v in f.to_uniforms().waves_b {
+                a.push(v);
+            }
+        }
+        a
+    }
+
+    /// JSON-контракт юниформов волнового поля (отладка/реплей). "{}" — поле не задано.
+    #[func]
+    fn wave_uniforms_json(&self) -> GString {
+        match self.world.as_ref().and_then(|w| w.wave_field.as_ref()) {
+            Some(f) => GString::from(f.to_json().as_str()),
+            None => GString::from("{}"),
+        }
+    }
+
+    /// Сдвинуть груз (кг) на dy (м, + правый борт) — демо крена. Физика крена — в ядре.
+    #[func]
+    fn shift_cargo(&mut self, weight_kg: f64, dy_m: f64) {
+        let Some(w) = self.world.as_mut() else {
+            return;
+        };
+        w.mass = w.mass.shift_cargo_transverse(weight_kg, dy_m);
+        self.record_input(ReplayInput::ShiftCargo { weight_kg, dy_m });
+    }
+
+    /// Прогнать ровно N тиков (детерминированно, для headless-приёмки).
+    #[func]
+    fn advance_ticks(&mut self, ticks: i64) -> i64 {
+        if self.world.is_none() {
+            return 0;
+        }
+        let n = ticks.max(0);
+        for _ in 0..n {
+            self.step_recorded();
+        }
+        n
+    }
+
+    /// Прогнать `seconds` модельного времени (округление до тиков).
+    #[func]
+    fn advance_seconds(&mut self, seconds: f64) -> i64 {
+        let Some(w) = self.world.as_mut() else {
+            return 0;
+        };
+        let ticks = (seconds / w.clock.dt).round() as i64;
+        self.advance_ticks(ticks)
+    }
+
+    #[func]
+    fn draft(&self) -> f64 {
+        self.world.as_ref().map(|w| w.draft()).unwrap_or(0.0)
+    }
+
+    #[func]
+    fn tick(&self) -> i64 {
+        self.world.as_ref().map(|w| w.clock.tick as i64).unwrap_or(0)
+    }
+
+    /// u64-хеш как hex-строка: GDScript int — i64, а JSON-число теряет точность > 2^53.
+    #[func]
+    fn state_hash(&self) -> GString {
+        GString::from(
+            self.world
+                .as_ref()
+                .map(|w| format!("{:016x}", w.state_hash()))
+                .unwrap_or_default()
+                .as_str(),
+        )
+    }
+
+    // ============ ПАКЕТ 009: Damage Control Console (Фаза 4) ============
+    // Мост не считает физику: передаёт граф/удары/приказы в ядро и возвращает DTO.
+
+    /// Подключить граф затопления из JSON (`FloodingNetwork` ядра, ПАКЕТ 009).
+    /// Уровень моря выставляется по текущей осадке (`with_flooding`).
+    /// Повторный вызов заменяет граф. Ошибка → false + `last_error()`.
+    #[func]
+    fn attach_flooding(&mut self, net_json: GString) -> bool {
+        self.last_error.clear();
+        let Some(w) = self.world.take() else {
+            self.last_error = "мир не загружен".to_string();
+            return false;
+        };
+        let net: FloodingNetwork = match serde_json::from_str(&net_json.to_string()) {
+            Ok(n) => n,
+            Err(e) => {
+                self.last_error = format!("JSON графа затопления: {e}");
+                self.world = Some(w);
+                return false;
+            }
+        };
+        if let Err(e) = net.validate() {
+            self.last_error = format!("граф затопления: {e}");
+            self.world = Some(w);
+            return false;
+        }
+        self.world = Some(w.with_flooding(net, ImpactMaterials::default()));
+        if let Some(r) = self.recipe.as_mut() {
+            r.flooding_json = Some(net_json.to_string());
+        }
+        true
+    }
+
+    #[func]
+    fn has_flooding(&self) -> bool {
+        self.world
+            .as_ref()
+            .map(|w| w.flooding.is_some())
+            .unwrap_or(false)
+    }
+
+    #[func]
+    fn compartment_count(&self) -> i64 {
+        self.world
+            .as_ref()
+            .and_then(|w| w.flooding.as_ref())
+            .map(|n| n.compartments.len() as i64)
+            .unwrap_or(0)
+    }
+
+    #[func]
+    fn opening_count(&self) -> i64 {
+        self.world
+            .as_ref()
+            .and_then(|w| w.flooding.as_ref())
+            .map(|n| n.openings.len() as i64)
+            .unwrap_or(0)
+    }
+
+    #[func]
+    fn pump_count(&self) -> i64 {
+        self.world
+            .as_ref()
+            .and_then(|w| w.flooding.as_ref())
+            .map(|n| n.pumps.len() as i64)
+            .unwrap_or(0)
+    }
+
+    /// Удар по корпусу (ПАКЕТЫ 003/009). `position`/`normal` — в осях GODOT
+    /// (x = X в нос, y = Z вверх, z = −Y); мост конвертирует в корабельную СК
+    /// (ADR-0001) — это единственное место конверсии. Скорость ударника =
+    /// −normal·speed_ms (внутрь обшивки). `shape`: "rock" | "ice" | "shell" |
+    /// "fragment" ("" = rock). Момент удара = текущее модельное время.
+    /// Результат (пробои, «время смерти», потеря GM) — в `last_impact_report()`.
+    #[func]
+    fn queue_impact(
+        &mut self,
+        mass_kg: f64,
+        speed_ms: f64,
+        position: Vector3,
+        normal: Vector3,
+        shape: GString,
+    ) -> bool {
+        self.last_error.clear();
+        let Some(w) = self.world.as_mut() else {
+            self.last_error = "мир не загружен".to_string();
+            return false;
+        };
+        if w.flooding.is_none() {
+            self.last_error = "нет графа затопления: сначала attach_flooding".to_string();
+            return false;
+        }
+        if !(mass_kg > 0.0 && mass_kg.is_finite() && speed_ms > 0.0 && speed_ms.is_finite()) {
+            self.last_error = "масса и скорость ударника должны быть конечны и > 0".to_string();
+            return false;
+        }
+        let n_len = normal.length();
+        if !(n_len > 1e-9 && n_len.is_finite()) {
+            self.last_error = "нормаль обшивки вырождена".to_string();
+            return false;
+        }
+        let sh = match shape.to_string().to_lowercase().as_str() {
+            "" | "rock" => ImpactShape::Rock,
+            "ice" => ImpactShape::Ice,
+            "shell" => ImpactShape::Shell,
+            "fragment" => ImpactShape::Fragment,
+            other => {
+                self.last_error = format!("неизвестная форма ударника: {other}");
+                return false;
+            }
+        };
+        // Godot → корабельная СК: (x, y, z)_godot → (X, Y, Z) = (x, −z, y).
+        let to_ship = |v: Vector3| {
+            shipyard_core::hydrostatics::Vec3::new(v.x as f64, -(v.z as f64), v.y as f64)
+        };
+        let p_ship = to_ship(position);
+        if !(p_ship.x.is_finite() && p_ship.y.is_finite() && p_ship.z.is_finite()) {
+            self.last_error = "точка попадания не конечна".to_string();
+            return false;
+        }
+        let n_ship = to_ship(normal).normalize();
+        let ev = ImpactEvent {
+            position: p_ship,
+            normal: n_ship,
+            velocity_ms: n_ship * (-speed_ms),
+            mass_kg,
+            shape: sh,
+            timestamp_s: w.clock.time(),
+        };
+        let outcome = w.queue_impact(ev);
+        match outcome {
+            Some(outcome) => {
+                self.last_impact = Some(export::to_json(&outcome));
+                self.record_input(ReplayInput::Impact(ev));
+                true
+            }
+            None => {
+                self.last_error = "удар не принят (корпус разломлен?)".to_string();
+                false
+            }
+        }
+    }
+
+    /// JSON последнего результата удара (`ImpactOutcome`): пробои, осколки,
+    /// начальный приток, запас плавучести, потеря GM. "{}" — ударов не было.
+    #[func]
+    fn last_impact_report(&self) -> GString {
+        GString::from(self.last_impact.as_deref().unwrap_or("{}"))
+    }
+
+    /// Пробоина напрямую (сценарии/отладка, ПАКЕТ 009): отсек, площадь м²,
+    /// отметка центра Z (корабельная СК). Тонкая обёртка `FloodingNetwork::breach`
+    /// (Cd 0.7). Возвращает индекс отверстия в графе (для приказов) или −1.
+    #[func]
+    fn make_breach(&mut self, compartment: i64, area_m2: f64, z_m: f64) -> i64 {
+        self.last_error.clear();
+        let Some(w) = self.world.as_mut() else {
+            self.last_error = "мир не загружен".to_string();
+            return -1;
+        };
+        let Some(net) = w.flooding.as_mut() else {
+            self.last_error = "нет графа затопления: сначала attach_flooding".to_string();
+            return -1;
+        };
+        if compartment < 0 || compartment as usize >= net.compartments.len() {
+            self.last_error = "индекс отсека вне диапазона".to_string();
+            return -1;
+        }
+        if !(area_m2 > 0.0 && area_m2.is_finite() && z_m.is_finite()) {
+            self.last_error = "площадь пробоины должна быть конечна и > 0".to_string();
+            return -1;
+        }
+        let idx = net.breach(compartment as usize, area_m2, z_m) as i64;
+        self.record_input(ReplayInput::MakeBreach {
+            compartment: compartment as usize,
+            area_m2,
+            z_m,
+        });
+        idx
+    }
+
+    /// Приказ «открыть/закрыть отверстие» (дверь/люк/клапан). `delay_s < 0` →
+    /// задержка по умолчанию (5 с, CONTEXT §4.8). Исполнение — в модельном времени.
+    #[func]
+    fn order_opening(&mut self, index: i64, open: bool, delay_s: f64) -> bool {
+        if index < 0 {
+            self.last_error = "индекс отверстия должен быть >= 0".to_string();
+            return false;
+        }
+        self.queue_order_checked(
+            Order::SetOpening {
+                index: index as usize,
+                open,
+            },
+            delay_s,
+        )
+    }
+
+    /// Приказ «включить/выключить насос». `delay_s < 0` → 10 с по умолчанию.
+    #[func]
+    fn order_pump(&mut self, index: i64, on: bool, delay_s: f64) -> bool {
+        if index < 0 {
+            self.last_error = "индекс насоса должен быть >= 0".to_string();
+            return false;
+        }
+        self.queue_order_checked(
+            Order::SetPump {
+                index: index as usize,
+                on,
+            },
+            delay_s,
+        )
+    }
+
+    /// Приказ «пластырь на пробоину» (ПАКЕТ 008). `factor` ∈ [0, 1] — доля
+    /// остающейся площади; `delay_s < 0` → 60 с по умолчанию.
+    #[func]
+    fn order_patch(&mut self, index: i64, factor: f64, delay_s: f64) -> bool {
+        if index < 0 {
+            self.last_error = "индекс пробоины должен быть >= 0".to_string();
+            return false;
+        }
+        self.queue_order_checked(
+            Order::PatchBreach {
+                index: index as usize,
+                factor,
+            },
+            delay_s,
+        )
+    }
+
+    /// JSON-снимок затопления для Damage Control Console (ПАКЕТ 009):
+    /// отсеки/уровни/дебиты, переборки, отверстия, насосы, лента событий и
+    /// попаданий, hull_status. "{}" — граф не подключён. Тот же контракт,
+    /// что `ShipStateDto.flooding` в `state_report()`.
+    #[func]
+    fn flooding_report(&self) -> GString {
+        let Some(w) = self.world.as_ref() else {
+            return "{}".into();
+        };
+        let Some(net) = w.flooding.as_ref() else {
+            return "{}".into();
+        };
+        let mut snap = export::flooding_snapshot(net, w.last_hydro.volume);
+        snap.hull_status = w.hull_status.as_str().to_string();
+        GString::from(export::to_json(&snap).as_str())
+    }
+
+    // ============ ПАКЕТ 010: прочность, разлом, обломки, «чёрный ящик», replay (Фаза 5) ============
+    // Мост не считает физику: передаёт план грузов в ядро и возвращает DTO.
+
+    /// Подключить корпусную балку (ПАКЕТ 004/010): `cargo_json` — JSON-массив
+    /// точечных грузов ядра `[{"x": м, "force_n": Н}]` (контракт `PointLoad`).
+    /// Балка пересобирается каждый тик в ядре; разрыв сечения открывает пробоину
+    /// по линии разрыва. Повторный вызов заменяет план грузов. Ошибка → false +
+    /// `last_error()`, мир не теряется.
+    #[func]
+    fn attach_structure(&mut self, cargo_json: GString) -> bool {
+        self.last_error.clear();
+        let Some(w) = self.world.as_ref() else {
+            self.last_error = "мир не загружен".to_string();
+            return false;
+        };
+        let cargo: Vec<PointLoad> = match serde_json::from_str(&cargo_json.to_string()) {
+            Ok(c) => c,
+            Err(e) => {
+                self.last_error = format!("JSON грузов: {e}");
+                return false;
+            }
+        };
+        if cargo.iter().any(|p| !p.x.is_finite() || !p.force_n.is_finite()) {
+            self.last_error = "грузы: x и force_n должны быть конечны".to_string();
+            return false;
+        }
+        // with_structure потребляет мир: работаем на клоне, чтобы ошибка не потеряла состояние.
+        match w.clone().with_structure(cargo) {
+            Ok(w2) => {
+                self.world = Some(w2);
+                if let Some(r) = self.recipe.as_mut() {
+                    r.cargo_json = Some(cargo_json.to_string());
+                }
+                true
+            }
+            Err(e) => {
+                self.last_error = format!("прочность: {e}");
+                false
+            }
+        }
+    }
+
+    /// Разрешить разделение корпуса на обломки при разрыве сечения (ПАКЕТ 005/010).
+    /// Без этого разрыв открывает пробоину, но корпус остаётся одним телом.
+    #[func]
+    fn enable_breakup(&mut self) -> bool {
+        self.last_error.clear();
+        let Some(w) = self.world.take() else {
+            self.last_error = "мир не загружен".to_string();
+            return false;
+        };
+        self.world = Some(w.with_breakup());
+        if let Some(r) = self.recipe.as_mut() {
+            r.breakup = true;
+        }
+        true
+    }
+
+    #[func]
+    fn has_structure(&self) -> bool {
+        self.world
+            .as_ref()
+            .map(|w| w.structure.is_some())
+            .unwrap_or(false)
+    }
+
+    #[func]
+    fn breakup_enabled(&self) -> bool {
+        self.world
+            .as_ref()
+            .map(|w| w.breakup_enabled)
+            .unwrap_or(false)
+    }
+
+    /// Корпус разломлен: фрагменты — самостоятельные тела (ПАКЕТ 005).
+    #[func]
+    fn is_broken(&self) -> bool {
+        self.world
+            .as_ref()
+            .map(|w| w.debris.is_some())
+            .unwrap_or(false)
+    }
+
+    #[func]
+    fn debris_count(&self) -> i64 {
+        self.world
+            .as_ref()
+            .and_then(|w| w.debris.as_ref())
+            .map(|f| f.fragments.len() as i64)
+            .unwrap_or(0)
+    }
+
+    /// JSON-эпюры балки (`BeamSnapshot`): x/V/M/σ/utilization/damage/explain.
+    /// "{}" — прочность не подключена или ещё не считалась.
+    #[func]
+    fn structural_report(&self) -> GString {
+        let Some(w) = self.world.as_ref() else {
+            return "{}".into();
+        };
+        match w.structure.as_ref().and_then(|st| st.last_report.as_ref()) {
+            Some(r) => GString::from(export::to_json(&export::beam_snapshot(r)).as_str()),
+            None => GString::from("{}"),
+        }
+    }
+
+    /// JSON-массив обломков (`DebrisDto`: границы/масса/позиция/кватернион/осадка/
+    /// вода/статус). "[]" — корпус цел. Тот же контракт, что `state_report().debris`.
+    #[func]
+    fn debris_report(&self) -> GString {
+        let Some(w) = self.world.as_ref() else {
+            return "[]".into();
+        };
+        GString::from(export::to_json(&export::debris_dtos(w)).as_str())
+    }
+
+    /// JSON-отчёт «чёрного ящика» (ПАКЕТ 010): кадры + события + цепочка причин.
+    #[func]
+    fn blackbox_report(&self) -> GString {
+        GString::from(export::to_json(&export::blackbox_report(&self.blackbox)).as_str())
+    }
+
+    /// Человекочитаемая цепочка причин «Почему это произошло?» (ПАКЕТ 010).
+    #[func]
+    fn causal_chain(&self) -> GString {
+        GString::from(self.blackbox.causal_chain().as_str())
+    }
+
+    /// Шаг записи самописца в тиках (ПАКЕТ 010): 1 — каждый тик (по умолчанию),
+    /// 12 — 10 Гц для длинных интерактивных сессий. Минимум 1.
+    #[func]
+    fn set_blackbox_stride(&mut self, ticks: i64) {
+        self.blackbox_stride = ticks.max(1) as u64;
+    }
+
+    /// JSON-кривая GZ (ПАКЕТ 010): углы 0..max_deg с шагом step_deg (≥0.5°,
+    /// диапазон ≤180°). Текущая масса (включая сдвинутый груз), дифферент 0 —
+    /// как в `hydrostatics::gz_curve`. "{}" — мир не загружен / неверные аргументы.
+    #[func]
+    fn gz_curve_report(&mut self, max_deg: f64, step_deg: f64) -> GString {
+        self.last_error.clear();
+        let Some(w) = self.world.as_ref() else {
+            self.last_error = "мир не загружен".to_string();
+            return "{}".into();
+        };
+        if !(max_deg.is_finite() && max_deg > 0.0 && step_deg.is_finite() && step_deg >= 0.5) {
+            self.last_error = "GZ: нужны max_deg > 0 и step_deg >= 0.5".to_string();
+            return "{}".into();
+        }
+        let max_deg = max_deg.min(180.0);
+        let n = ((max_deg / step_deg).ceil() as usize + 1).min(361);
+        let angles: Vec<f64> = (0..n)
+            .map(|i| ((i as f64) * step_deg).min(max_deg).to_radians())
+            .collect();
+        let dto = export::gz_curve_snapshot(&w.hull, &w.mass, w.rho, &angles, w.rule);
+        GString::from(export::to_json(&dto).as_str())
+    }
+
+    /// Число записанных тиков текущей сессии replay (ПАКЕТ 010).
+    #[func]
+    fn replay_ticks(&self) -> i64 {
+        self.replay_hashes.len() as i64
+    }
+
+    /// JSON-запись сессии `ReplayLog {inputs, hashes}` (ПАКЕТ 010) — можно сохранить.
+    #[func]
+    fn replay_log(&self) -> GString {
+        let log = ReplayLog {
+            inputs: self.replay_inputs.clone(),
+            hashes: self.replay_hashes.clone(),
+        };
+        GString::from(export::to_json(&log).as_str())
+    }
+
+    /// Replay-сверка (ПАКЕТ 010): мир пересобирается из рецепта и все входы
+    /// подаются покадрово, `state_hash` сверяется на каждом тике. Живой мир
+    /// не затрагивается. JSON: `{ok, first_mismatch, ticks_compared}` либо
+    /// `{ok: false, error}`. `attach_*` должны выполняться до начала симуляции —
+    /// иначе пересборка не воспроизведёт ранние тики (сверка честно покажет расхождение).
+    #[func]
+    fn replay_verify(&self) -> GString {
+        let Some(r) = self.recipe.as_ref() else {
+            return GString::from("{\"ok\":false,\"error\":\"мир не загружен\"}");
+        };
+        match Self::build_world(r) {
+            Err(e) => GString::from(
+                serde_json::json!({"ok": false, "error": e}).to_string().as_str(),
+            ),
+            Ok(w0) => {
+                let log = ReplayLog {
+                    inputs: self.replay_inputs.clone(),
+                    hashes: self.replay_hashes.clone(),
+                };
+                let v = replay(move || w0, &log);
+                GString::from(
+                    serde_json::json!({
+                        "ok": v.ok,
+                        "first_mismatch": v.first_mismatch,
+                        "ticks_compared": v.ticks_compared,
+                    })
+                    .to_string()
+                    .as_str(),
+                )
+            }
+        }
+    }
+
+    // ==================== Редактор (Фаза 3, ПАКЕТ 011) ====================
+    // Статические помощники проектирования: мир не строят, запись replay не
+    // трогают. Физика/геометрия — только ядро; GDScript рисует и редактирует JSON.
+
+    /// Имена пресетов корпусов для меню редактора.
+    #[func]
+    fn preset_names(&self) -> PackedStringArray {
+        let mut a = PackedStringArray::new();
+        for n in shipyard_core::geometry::preset_names() {
+            a.push(n);
+        }
+        a
+    }
+
+    /// JSON пресета (канонический `Hull::to_json`). Неизвестное имя → "" + last_error.
+    #[func]
+    fn preset_json(&mut self, name: GString) -> GString {
+        self.last_error.clear();
+        let Some(h) = shipyard_core::geometry::preset(&name.to_string()) else {
+            self.last_error = format!("неизвестный пресет: {name}");
+            return GString::new();
+        };
+        match h.to_json() {
+            Ok(j) => GString::from(j.as_str()),
+            Err(e) => {
+                self.last_error = format!("JSON пресета: {e}");
+                GString::new()
+            }
+        }
+    }
+
+    /// Проверка чертежа валидацией ядра. Ошибка — в `last_error()` на русском.
+    #[func]
+    fn validate_blueprint(&mut self, json: GString) -> bool {
+        self.last_error.clear();
+        match Self::parse_hull(&json.to_string()) {
+            Ok(_) => true,
+            Err(e) => {
+                self.last_error = e;
+                false
+            }
+        }
+    }
+
+    /// Канонический JSON чертежа (`Hull::to_json`): save/load бит-в-бит.
+    /// Ошибка → "" + last_error.
+    #[func]
+    fn normalize_blueprint(&mut self, json: GString) -> GString {
+        self.last_error.clear();
+        let hull = match Self::parse_hull(&json.to_string()) {
+            Ok(h) => h,
+            Err(e) => {
+                self.last_error = e;
+                return GString::new();
+            }
+        };
+        match hull.to_json() {
+            Ok(j) => GString::from(j.as_str()),
+            Err(e) => {
+                self.last_error = format!("JSON чертежа: {e}");
+                GString::new()
+            }
+        }
+    }
+
+    /// Проектная проба — конвенция CLI `json`/`presets`: масса 0.35·ρ·V, KG = D/2,
+    /// трапеции (`hydrostatics::design_float`). JSON `HydroSnapshot` с
+    /// предупреждениями, идентичными CLI. Ошибка → "{}" + last_error.
+    #[func]
+    fn design_hydro_report(&mut self, json: GString) -> GString {
+        self.last_error.clear();
+        let hull = match Self::parse_hull(&json.to_string()) {
+            Ok(h) => h,
+            Err(e) => {
+                self.last_error = e;
+                return "{}".into();
+            }
+        };
+        match shipyard_core::hydrostatics::design_float(&hull) {
+            Ok((st, mp)) => {
+                let snap = export::hydro_snapshot(&hull, &mp, &st, 0.0, RHO_SEAWATER);
+                GString::from(export::to_json(&snap).as_str())
+            }
+            Err(e) => {
+                self.last_error = format!("проектная проба: {e}");
+                "{}".into()
+            }
+        }
+    }
+
+    /// Полушироты ватерлинии проектной осадки по станциям (вид «Полуширота»):
+    /// клиппинг сечений ядром на проектной ватерлинии. JSON
+    /// `[{"station_m": …, "half_breadth_m": …}]`; ошибка → "[]" + last_error.
+    #[func]
+    fn design_waterline_report(&mut self, json: GString) -> GString {
+        self.last_error.clear();
+        let hull = match Self::parse_hull(&json.to_string()) {
+            Ok(h) => h,
+            Err(e) => {
+                self.last_error = e;
+                return "[]".into();
+            }
+        };
+        let (st, _) = match shipyard_core::hydrostatics::design_float(&hull) {
+            Ok(v) => v,
+            Err(e) => {
+                self.last_error = format!("проектная проба: {e}");
+                return "[]".into();
+            }
+        };
+        let plane = WaterPlane::from_heel_trim(st.sinkage, st.heel, st.trim);
+        match shipyard_core::hydrostatics::submerged_sections(&hull, &plane, &SeaSurface::Calm) {
+            Ok(sections) => {
+                let rows: Vec<serde_json::Value> = sections
+                    .iter()
+                    .map(|s| {
+                        let hb = s
+                            .chords
+                            .iter()
+                            .flat_map(|(a, b)| [a.x.abs(), b.x.abs()])
+                            .fold(0.0, f64::max);
+                        serde_json::json!({"station_m": s.station, "half_breadth_m": hb})
+                    })
+                    .collect();
+                GString::from(serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into()).as_str())
+            }
+            Err(e) => {
+                self.last_error = format!("ватерлиния: {e}");
+                "[]".into()
+            }
+        }
+    }
+
+    /// Правка чертежа (Фаза 3): применяет правку к разобранному Hull и возвращает
+    /// канонический JSON (`Hull::to_json`). Сериализация f64 остаётся в ядре —
+    /// GDScript не пересериализует координаты (точность бит-в-бит).
+    /// edit: `{"kind":"point","frame":i,"point":j,"x":f,"y":f,"symmetry":bool}`
+    /// | `{"kind":"frame_params","frame":i,"station":f,"plate":f,"weld":f}` (поля опциональны)
+    /// | `{"kind":"add_frame","frame":i}` (дубль между i и i+1)
+    /// | `{"kind":"remove_frame","frame":i}`. Ошибка → "" + last_error.
+    #[func]
+    fn edit_blueprint(&mut self, json: GString, edit_json: GString) -> GString {
+        self.last_error.clear();
+        let mut hull = match Self::parse_hull(&json.to_string()) {
+            Ok(h) => h,
+            Err(e) => {
+                self.last_error = e;
+                return GString::new();
+            }
+        };
+        let edit: serde_json::Value = match serde_json::from_str(&edit_json.to_string()) {
+            Ok(v) => v,
+            Err(e) => {
+                self.last_error = format!("JSON правки: {e}");
+                return GString::new();
+            }
+        };
+        let fi = edit.get("frame").and_then(|v| v.as_i64()).unwrap_or(-1);
+        if fi < 0 || fi as usize >= hull.frames.len() {
+            self.last_error = "индекс шпангоута вне диапазона".to_string();
+            return GString::new();
+        }
+        let fi = fi as usize;
+        let kind = edit.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+        match kind {
+            "point" => {
+                let pi = edit.get("point").and_then(|v| v.as_i64()).unwrap_or(-1);
+                if pi < 0 || pi as usize >= hull.frames[fi].section.len() {
+                    self.last_error = "индекс точки вне диапазона".to_string();
+                    return GString::new();
+                }
+                let pi = pi as usize;
+                let x = edit.get("x").and_then(|v| v.as_f64()).unwrap_or(f64::NAN);
+                let y = edit.get("y").and_then(|v| v.as_f64()).unwrap_or(f64::NAN);
+                if !x.is_finite() || !y.is_finite() {
+                    self.last_error = "координаты точки должны быть конечны".to_string();
+                    return GString::new();
+                }
+                let old = hull.frames[fi].section[pi];
+                let sym = edit.get("symmetry").and_then(|v| v.as_bool()).unwrap_or(false);
+                // Точка на ДП при симметрии движется только вертикально.
+                let nx = if sym && old.x.abs() < 1e-9 { 0.0 } else { x };
+                hull.frames[fi].section[pi] = Point2D::new(nx, y);
+                if sym && old.x.abs() > 1e-9 {
+                    if let Some(q) = hull.frames[fi]
+                        .section
+                        .iter_mut()
+                        .enumerate()
+                        .find(|(j, p)| {
+                            *j != pi && (p.x + old.x).abs() < 1e-6 && (p.y - old.y).abs() < 1e-6
+                        })
+                        .map(|(_, p)| p)
+                    {
+                        *q = Point2D::new(-nx, y);
+                    }
+                }
+            }
+            "frame_params" => {
+                if let Some(st) = edit.get("station").and_then(|v| v.as_f64()) {
+                    if !st.is_finite() {
+                        self.last_error = "станция должна быть конечна".to_string();
+                        return GString::new();
+                    }
+                    hull.frames[fi].station = st;
+                }
+                if let Some(t) = edit.get("plate").and_then(|v| v.as_f64()) {
+                    hull.frames[fi].plate_thickness = t;
+                }
+                if let Some(w) = edit.get("weld").and_then(|v| v.as_f64()) {
+                    hull.frames[fi].weld_quality = w;
+                }
+                hull.frames.sort_by(|a, b| a.station.total_cmp(&b.station));
+            }
+            "add_frame" => {
+                let mut f = hull.frames[fi].clone();
+                f.station = if fi + 1 < hull.frames.len() {
+                    (hull.frames[fi].station + hull.frames[fi + 1].station) * 0.5
+                } else {
+                    f.station + 1.0
+                };
+                hull.frames.push(f);
+                hull.frames.sort_by(|a, b| a.station.total_cmp(&b.station));
+            }
+            "remove_frame" => {
+                if hull.frames.len() <= 2 {
+                    self.last_error = "нужно минимум 2 шпангоута".to_string();
+                    return GString::new();
+                }
+                hull.frames.remove(fi);
+            }
+            _ => {
+                self.last_error = format!("неизвестный вид правки: {kind}");
+                return GString::new();
+            }
+        }
+        if let Err(e) = hull.validate() {
+            self.last_error = format!("Чертёж: {e}");
+            return GString::new();
+        }
+        match hull.to_json() {
+            Ok(j) => GString::from(j.as_str()),
+            Err(e) => {
+                self.last_error = format!("JSON чертежа: {e}");
+                GString::new()
+            }
+        }
+    }
+
+    /// Симметрия редактора: правая половина сечения (JSON `[{"x","y"}]`, от ДП
+    /// внизу) → замкнутый симметричный контур ядром (`mirror_starboard_half`).
+    /// Ошибка → "[]" + last_error.
+    #[func]
+    fn mirror_section(&mut self, half_json: GString) -> GString {
+        self.last_error.clear();
+        let half: Vec<Point2D> = match serde_json::from_str(&half_json.to_string()) {
+            Ok(v) => v,
+            Err(e) => {
+                self.last_error = format!("JSON половины сечения: {e}");
+                return "[]".into();
+            }
+        };
+        if half.iter().any(|p| !p.is_finite()) {
+            self.last_error = "контур шпангоута содержит NaN/inf".to_string();
+            return "[]".into();
+        }
+        let full = shipyard_core::geometry::mirror_starboard_half(&half);
+        GString::from(serde_json::to_string(&full).unwrap_or_else(|_| "[]".into()).as_str())
+    }
+
+    #[func]
+    fn last_error(&self) -> GString {
+        GString::from(self.last_error.as_str())
+    }
+}
+
+impl ShipSim {
+    /// Один шаг мира + запись в самописец и replay (ПАКЕТ 010). Единственное
+    /// место, где мост вызывает `step()`: и интерактивный кадр, и headless-прогон
+    /// идут через него, поэтому запись сессии всегда полная.
+    fn step_recorded(&mut self) {
+        let Some(w) = self.world.as_mut() else {
+            return;
+        };
+        w.step();
+        let hash = w.state_hash();
+        let tick = w.clock.tick;
+        self.replay_hashes.push(hash);
+        if tick % self.blackbox_stride == 0 {
+            self.blackbox.record(w);
+        }
+    }
+
+    /// Записать вход на текущем тике (подаётся ДО шага с этим номером — как в replay).
+    fn record_input(&mut self, input: ReplayInput) {
+        let tick = self.world.as_ref().map(|w| w.clock.tick).unwrap_or(0);
+        self.replay_inputs.push(ScheduledInput { tick, input });
+    }
+
+    /// Разбор чертежа для статических отчётов редактора (мир не строится).
+    fn parse_hull(json: &str) -> std::result::Result<Hull, String> {
+        let hull = Hull::from_json(json).map_err(|e| format!("JSON чертежа: {e}"))?;
+        hull.validate().map_err(|e| format!("Чертёж: {e}"))?;
+        Ok(hull)
+    }
+
+    /// Сборка мира из рецепта: единый путь для живой загрузки и replay-пересборки
+    /// (ПАКЕТ 010). Демпфирование — игровая настройка greybox-сцены, не физика ядра.
+    fn build_world(r: &WorldRecipe) -> std::result::Result<ShipWorld, String> {
+        let hull =
+            Hull::from_json(&r.blueprint_json).map_err(|e| format!("JSON чертежа: {e}"))?;
+        hull.validate().map_err(|e| format!("Чертёж: {e}"))?;
+        let mp = MassProperties::new(r.mass_kg, r.kg);
+        let mut world = ShipWorld::at_equilibrium(
+            hull,
+            mp,
+            RHO_SEAWATER,
+            1.0 / 120.0,
+            IntegrationRule::Simpson,
+        )
+        .map_err(|e| format!("Равновесие: {e}"))?;
+        let mass = world.mass.mass;
+        let awp = world.hull.length() * world.hull.breadth();
+        world.damping.linear.z = Damping::heave_fraction(mass, RHO_SEAWATER, awp, 0.25);
+        world.damping.linear.x = mass * 0.15;
+        world.damping.linear.y = mass * 0.5;
+        world.damping.angular =
+            shipyard_core::hydrostatics::Vec3::new(mass * 25.0, mass * 25.0, mass * 10.0);
+        if let Some(fj) = &r.flooding_json {
+            let net: FloodingNetwork =
+                serde_json::from_str(fj).map_err(|e| format!("JSON графа затопления: {e}"))?;
+            net.validate().map_err(|e| format!("граф затопления: {e}"))?;
+            world = world.with_flooding(net, ImpactMaterials::default());
+        }
+        if let Some(cj) = &r.cargo_json {
+            let cargo: Vec<PointLoad> =
+                serde_json::from_str(cj).map_err(|e| format!("JSON грузов: {e}"))?;
+            world = world
+                .with_structure(cargo)
+                .map_err(|e| format!("прочность: {e}"))?;
+        }
+        if r.breakup {
+            world = world.with_breakup();
+        }
+        Ok(world)
+    }
+
+    /// Общая обёртка `queue_order`: задержка < 0 → по умолчанию; ошибка ядра →
+    /// `last_error` + false (не паника). Индекс уже проверен на неотрицательность.
+    fn queue_order_checked(&mut self, order: Order, delay_s: f64) -> bool {
+        self.last_error.clear();
+        let Some(w) = self.world.as_mut() else {
+            self.last_error = "мир не загружен".to_string();
+            return false;
+        };
+        let delay = if delay_s < 0.0 {
+            order.default_delay_s()
+        } else {
+            delay_s
+        };
+        let res = w.queue_order(order, delay);
+        match res {
+            Ok(_) => {
+                self.record_input(ReplayInput::Order { order, delay_s: delay });
+                true
+            }
+            Err(e) => {
+                self.last_error = format!("приказ: {e}");
+                false
+            }
+        }
+    }
+}
+
+impl ShipSim {
+    /// Лофт корпуса в ArrayMesh (общий путь для целого корпуса и обломков).
+    // MSRV 1.75: `slice::as_chunks` стабилен только с 1.88 — оставляем chunks_exact
+    // (документированный allow, как neg_cmp в ПАКЕТЕ 006).
+    #[allow(clippy::chunks_exact_to_as_chunks)]
+    fn mesh_from_hull(hull: &Hull, samples: i64) -> Option<Gd<ArrayMesh>> {
+        let m = loft(hull, samples.max(3) as usize).ok()?;
 
         // Вершины в Godot-осях: (X, Z, −Y).
         let verts: Vec<Vector3> = m
@@ -165,132 +1259,6 @@ impl ShipSim {
         Some(mesh)
     }
 
-    /// JSON-снимок гидростатики для HUD (динамическое состояние, не равновесие).
-    #[func]
-    fn hydro_report(&self) -> GString {
-        let Some(w) = self.world.as_ref() else {
-            return "{}".into();
-        };
-        let (heel, trim) = w.attitude();
-        let hydro = w.last_hydro;
-        let st = FloatState {
-            sinkage: w.draft() * heel.cos() * trim.cos(),
-            heel,
-            trim,
-            hydro,
-            gm: hydro.gm(w.mass.kg),
-        };
-        let snap = export::hydro_snapshot(&w.hull, &w.mass, &st, 0.0, w.rho);
-        GString::from(export::to_json(&snap).as_str())
-    }
-
-    /// JSON состояния тела (tick, time, position, quaternion, state_hash) для HUD/replay.
-    #[func]
-    fn state_report(&self) -> GString {
-        let Some(w) = self.world.as_ref() else {
-            return "{}".into();
-        };
-        GString::from(export::to_json(&export::ship_state(w)).as_str())
-    }
-
-    /// Тяга (Н, вдоль ДП в нос) и руль (рад, + вправо).
-    #[func]
-    fn set_controls(&mut self, thrust_n: f64, rudder_rad: f64) {
-        if let Some(w) = self.world.as_mut() {
-            w.controls.thrust_n = thrust_n;
-            w.controls.rudder_rad = rudder_rad;
-        }
-    }
-
-    /// Простая волна MVP: η(x) = a·cos(2πx/λ + phase) — тот же источник, что физика.
-    #[func]
-    fn set_wave(&mut self, amplitude: f64, length: f64, phase: f64) {
-        if let Some(w) = self.world.as_mut() {
-            w.sea = SeaSurface::Sine { amplitude, length, phase };
-        }
-    }
-
-    #[func]
-    fn set_calm(&mut self) {
-        if let Some(w) = self.world.as_mut() {
-            w.sea = SeaSurface::Calm;
-        }
-    }
-
-    /// Параметры волны для шейдера: [amplitude, length, phase]. Единый источник — SeaSurface.
-    #[func]
-    fn wave_params(&self) -> PackedFloat64Array {
-        let mut a = PackedFloat64Array::new();
-        let (amp, len, phase) = match self.world.as_ref().map(|w| w.sea) {
-            Some(SeaSurface::Sine { amplitude, length, phase }) => (amplitude, length, phase),
-            _ => (0.0, 1.0, 0.0),
-        };
-        a.push(amp);
-        a.push(len);
-        a.push(phase);
-        a
-    }
-
-    /// Сдвинуть груз (кг) на dy (м, + правый борт) — демо крена. Физика крена — в ядре.
-    #[func]
-    fn shift_cargo(&mut self, weight_kg: f64, dy_m: f64) {
-        if let Some(w) = self.world.as_mut() {
-            w.mass = w.mass.shift_cargo_transverse(weight_kg, dy_m);
-        }
-    }
-
-    /// Прогнать ровно N тиков (детерминированно, для headless-приёмки).
-    #[func]
-    fn advance_ticks(&mut self, ticks: i64) -> i64 {
-        let Some(w) = self.world.as_mut() else {
-            return 0;
-        };
-        let n = ticks.max(0);
-        for _ in 0..n {
-            w.step();
-        }
-        n
-    }
-
-    /// Прогнать `seconds` модельного времени (округление до тиков).
-    #[func]
-    fn advance_seconds(&mut self, seconds: f64) -> i64 {
-        let Some(w) = self.world.as_mut() else {
-            return 0;
-        };
-        let ticks = (seconds / w.clock.dt).round() as i64;
-        self.advance_ticks(ticks)
-    }
-
-    #[func]
-    fn draft(&self) -> f64 {
-        self.world.as_ref().map(|w| w.draft()).unwrap_or(0.0)
-    }
-
-    #[func]
-    fn tick(&self) -> i64 {
-        self.world.as_ref().map(|w| w.clock.tick as i64).unwrap_or(0)
-    }
-
-    /// u64-хеш как hex-строка: GDScript int — i64, а JSON-число теряет точность > 2^53.
-    #[func]
-    fn state_hash(&self) -> GString {
-        GString::from(
-            self.world
-                .as_ref()
-                .map(|w| format!("{:016x}", w.state_hash()))
-                .unwrap_or_default()
-                .as_str(),
-        )
-    }
-
-    #[func]
-    fn last_error(&self) -> GString {
-        GString::from(self.last_error.as_str())
-    }
-}
-
-impl ShipSim {
     /// Трансформ узла из мира ядра. Узел ставится в НАЧАЛО корабельной СК
     /// (origin_world = киль/мидель), не в ЦТ: меш построен в корабельных осях.
     /// Поворот: R_godot = M·R_ship·Mᵀ, где M: (x,y,z) → (x,z,−y) (= Rx(−90°)).

@@ -11,8 +11,14 @@
 //!   интегрируется по высоте в Фазе 4;
 //! * уровень моря один на судно (волновой профиль по длине — Фаза 4).
 
+mod impact;
 mod solver;
 
+pub use impact::{
+    apply_impacts, compute_impacts, Fragment, HullStatus, ImpactEvent, ImpactField,
+    ImpactMaterials, ImpactOutcome, ImpactRecord, ImpactShape, ScheduledBreach,
+    CRITICAL_RESERVE_FRACTION,
+};
 pub use solver::{
     analytic_drain_level, analytic_drain_time, fill_compartment, steady_head_for_pump,
     CompartmentStatus, FloodEvent, FloodEventKind,
@@ -41,13 +47,24 @@ pub struct Compartment {
     pub gamma: f64,
     /// Начальный объём воздуха при атмосферном давлении, м³.
     pub air_volume0: f64,
+    /// Продольная координата кормовой границы отсека в корабельной СК, м.
+    /// Нужна `ImpactField`, чтобы сопоставить точку попадания с отсеком.
+    /// По умолчанию 0.0 (обратная совместимость); задаётся билдером [`Compartment::at_x`].
+    #[serde(default)]
+    pub x_start: f64,
     /// Служебное: событие «отсек заполнен» уже выдано.
     #[serde(default)]
     pub full_reported: bool,
 }
 
 impl Compartment {
-    pub fn new(name: impl Into<String>, length: f64, breadth: f64, base_z: f64, height: f64) -> Self {
+    pub fn new(
+        name: impl Into<String>,
+        length: f64,
+        breadth: f64,
+        base_z: f64,
+        height: f64,
+    ) -> Self {
         let volume = length * breadth * height;
         Self {
             name: name.into(),
@@ -59,6 +76,7 @@ impl Compartment {
             vented: true,
             gamma: AIR_GAMMA,
             air_volume0: volume,
+            x_start: 0.0,
             full_reported: false,
         }
     }
@@ -66,6 +84,48 @@ impl Compartment {
     pub fn sealed(mut self) -> Self {
         self.vented = false;
         self
+    }
+
+    /// Задать продольную позицию отсека (кормовая граница в корабельной СК, м).
+    /// Используется `ImpactField` для сопоставления точки попадания с отсеком.
+    pub fn at_x(mut self, x_start: f64) -> Self {
+        self.x_start = x_start;
+        self
+    }
+
+    /// Продольная координата носовой границы отсека, м.
+    #[inline]
+    pub fn x_end(&self) -> f64 {
+        self.x_start + self.length
+    }
+
+    /// Содержит ли отсек продольную координату `x` (кормовая граница включительно,
+    /// носовая — исключительно, чтобы соседние отсеки не пересекались).
+    #[inline]
+    pub fn contains_x(&self, x: f64) -> bool {
+        x >= self.x_start && x < self.x_end()
+    }
+
+    /// Радиус пробоины от энергии удара, м (ПАКЕТ 003, эмпирика «энергия → дыра»).
+    ///
+    /// Модель: кинетическая энергия `E = m·v²/2` расходуется на образование
+    /// рваного отверстия площадью `A = π·r²` в обшивке толщиной `t` с пределом
+    /// прочности `σ_u`. Удельная энергия разрушения `≈ σ_u·t` на единицу площади
+    /// (срез по периметру), поэтому `E = k·σ_u·t·π·r²` → `r = √(E/(k·π·σ_u·t))`.
+    /// `k` — безразмерный коэффициент формы/рваности (калибруется harness'ом).
+    /// Это НЕ бронепробиваемость де Марра (v2.5), а энергетическая оценка для
+    /// рифа/камня/осколка в MVP. Возвращает 0 при нулевой энергии/толщине.
+    pub fn puncture_radius(
+        energy_j: f64,
+        material: &crate::materials::Material,
+        thickness_m: f64,
+        form_factor: f64,
+    ) -> f64 {
+        if energy_j <= 0.0 || thickness_m <= 0.0 || form_factor <= 0.0 {
+            return 0.0;
+        }
+        let sigma_u = material.ultimate_strength.max(1.0);
+        (energy_j / (form_factor * std::f64::consts::PI * sigma_u * thickness_m)).sqrt()
     }
 
     pub fn with_water(mut self, water: f64) -> Self {
@@ -159,6 +219,20 @@ pub enum OpeningKind {
     BulkheadRupture,
 }
 
+impl OpeningKind {
+    /// Стабильное строковое имя для DTO/JSON-контракта с UI (ПАКЕТ 009).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OpeningKind::Breach => "breach",
+            OpeningKind::Door => "door",
+            OpeningKind::Hatch => "hatch",
+            OpeningKind::Valve => "valve",
+            OpeningKind::Vent => "vent",
+            OpeningKind::BulkheadRupture => "bulkhead_rupture",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Opening {
     pub name: String,
@@ -172,6 +246,15 @@ pub struct Opening {
     pub z: f64,
     pub kind: OpeningKind,
     pub open: bool,
+    /// Множитель эффективной площади (пластырь, ПАКЕТ 008): 1.0 = без пластыря,
+    /// 0.0 = пробоина полностью заделана. Эффективная площадь = area * patch_factor.
+    #[serde(default = "default_patch_factor")]
+    pub patch_factor: f64,
+}
+
+/// Значение `patch_factor` по умолчанию (без пластыря) для serde-совместимости.
+fn default_patch_factor() -> f64 {
+    1.0
 }
 
 impl Opening {
@@ -192,6 +275,7 @@ impl Opening {
             z,
             kind,
             open: true,
+            patch_factor: 1.0,
         }
     }
 
@@ -202,6 +286,17 @@ impl Opening {
 
     pub fn closed(mut self) -> Self {
         self.open = false;
+        self
+    }
+
+    /// Эффективная площадь отверстия с учётом пластыря, м² (ПАКЕТ 008).
+    pub fn effective_area(&self) -> f64 {
+        self.area * self.patch_factor
+    }
+
+    /// Билдер: множитель пластыря (доля остающейся площади, 0…1).
+    pub fn with_patch_factor(mut self, factor: f64) -> Self {
+        self.patch_factor = factor;
         self
     }
 }
@@ -273,7 +368,13 @@ pub struct Pump {
 }
 
 impl Pump {
-    pub fn new(name: impl Into<String>, from: usize, to: Port, capacity_m3s: f64, power_w: f64) -> Self {
+    pub fn new(
+        name: impl Into<String>,
+        from: usize,
+        to: Port,
+        capacity_m3s: f64,
+        power_w: f64,
+    ) -> Self {
         Self {
             name: name.into(),
             from,
@@ -304,6 +405,9 @@ pub struct FloodingNetwork {
     /// Чистый приток по отсекам на последнем шаге, м³/с (для консоли).
     #[serde(default)]
     pub last_net_flow: Vec<f64>,
+    /// Лента попаданий для HUD и «чёрного ящика» (ПАКЕТ 003).
+    #[serde(default)]
+    pub impact_log: Vec<ImpactRecord>,
 }
 
 impl FloodingNetwork {
@@ -319,6 +423,7 @@ impl FloodingNetwork {
             time: 0.0,
             energy_j: 0.0,
             last_net_flow: Vec::new(),
+            impact_log: Vec::new(),
         }
     }
 
@@ -444,11 +549,186 @@ impl FloodingNetwork {
         }
         Some(self.compartments[comp].free_volume() / q)
     }
+
+    /// Структурная валидация графа перед подключением к миру (ПАКЕТ 009).
+    ///
+    /// Проверяет то, что иначе привело бы к панике или бессмыслице в решателе:
+    /// индексы отсеков в отверстиях/переборках/насосах, положительные размеры и
+    /// площади, диапазон `patch_factor`. Ошибки — человекочитаемые `CoreError`
+    /// (конвенция «ошибки, не паники»); текст покажет UI.
+    pub fn validate(&self) -> crate::Result<()> {
+        use crate::CoreError;
+        if self.compartments.is_empty() {
+            return Err(CoreError::Invalid("граф затопления: нет отсеков"));
+        }
+        let n = self.compartments.len();
+        let port_ok = |p: Port| match p {
+            Port::Sea => true,
+            Port::Compartment(i) => i < n,
+        };
+        for c in &self.compartments {
+            if !(c.length > 0.0 && c.breadth > 0.0 && c.height > 0.0)
+                || !(c.length.is_finite() && c.breadth.is_finite() && c.height.is_finite())
+            {
+                return Err(CoreError::Invalid(
+                    "размеры отсека должны быть конечны и > 0",
+                ));
+            }
+            if !(c.water >= 0.0 && c.water.is_finite()) {
+                return Err(CoreError::Invalid(
+                    "объём воды в отсеке должен быть конечен и >= 0",
+                ));
+            }
+        }
+        for o in &self.openings {
+            if !port_ok(o.a) || !port_ok(o.b) {
+                return Err(CoreError::Invalid(
+                    "отверстие ссылается на несуществующий отсек",
+                ));
+            }
+            if o.a == o.b {
+                return Err(CoreError::Invalid("отверстие соединяет порт сам с собой"));
+            }
+            if !(o.area > 0.0 && o.area.is_finite() && o.cd > 0.0 && o.cd.is_finite()) {
+                return Err(CoreError::Invalid(
+                    "площадь и Cd отверстия должны быть конечны и > 0",
+                ));
+            }
+            if !(0.0..=1.0).contains(&o.patch_factor) {
+                return Err(CoreError::Invalid(
+                    "patch_factor отверстия должен быть в [0, 1]",
+                ));
+            }
+        }
+        for b in &self.bulkheads {
+            if b.a >= n || b.b >= n || b.a == b.b {
+                return Err(CoreError::Invalid(
+                    "переборка ссылается на несуществующий отсек",
+                ));
+            }
+            if !(b.limit_head > 0.0 && b.limit_head.is_finite()) {
+                return Err(CoreError::Invalid(
+                    "предел напора переборки должен быть конечен и > 0",
+                ));
+            }
+        }
+        for p in &self.pumps {
+            if p.from >= n || !port_ok(p.to) || p.to == Port::Compartment(p.from) {
+                return Err(CoreError::Invalid(
+                    "насос ссылается на несуществующий отсек",
+                ));
+            }
+            if !(p.capacity_m3s > 0.0 && p.capacity_m3s.is_finite() && p.power_w >= 0.0) {
+                return Err(CoreError::Invalid(
+                    "производительность насоса должна быть > 0",
+                ));
+            }
+        }
+        if !(self.rho > 0.0 && self.power_budget_w >= 0.0) {
+            return Err(CoreError::Invalid(
+                "плотность воды должна быть > 0, энергобюджет >= 0",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Демонстрационный граф баржи 20×6×3 (ПАКЕТ 009): 3 отсека, переборки,
+    /// дверь, клапан контрзатопления, два насоса.
+    fn demo_network() -> FloodingNetwork {
+        let mut net = FloodingNetwork::new(1.0);
+        let l = 20.0 / 3.0;
+        let aft = net.add_compartment(Compartment::new("Корма", l, 6.0, 0.0, 3.0).at_x(-10.0));
+        let mid =
+            net.add_compartment(Compartment::new("Средний", l, 6.0, 0.0, 3.0).at_x(-10.0 + l));
+        let nose =
+            net.add_compartment(Compartment::new("Нос", l, 6.0, 0.0, 3.0).at_x(-10.0 + 2.0 * l));
+        net.add_bulkhead(Bulkhead::new("ПБ-1", aft, mid, 1.5, 0.0));
+        net.add_bulkhead(Bulkhead::new("ПБ-2", mid, nose, 1.5, 0.0));
+        net.add_opening(Opening::new(
+            "Дверь в корму",
+            Port::Compartment(mid),
+            Port::Compartment(aft),
+            0.4,
+            0.1,
+            OpeningKind::Door,
+        ));
+        net.add_opening(
+            Opening::new(
+                "Контрзатопление",
+                Port::Sea,
+                Port::Compartment(aft),
+                0.05,
+                0.2,
+                OpeningKind::Valve,
+            )
+            .closed(),
+        );
+        net.add_pump(Pump::new("Носовой насос", nose, Port::Sea, 0.08, 6_000.0));
+        net.add_pump(Pump::new("Средний насос", mid, Port::Sea, 0.08, 6_000.0));
+        net
+    }
+
+    #[test]
+    fn validate_accepts_demo_network() {
+        assert!(demo_network().validate().is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_empty_compartments() {
+        let net = FloodingNetwork::new(1.0);
+        assert!(net.validate().is_err());
+    }
+
+    #[test]
+    fn validate_rejects_bad_opening_port() {
+        let mut net = demo_network();
+        net.openings[0].b = Port::Compartment(99);
+        assert!(net.validate().is_err());
+        let mut net2 = demo_network();
+        net2.openings[0].b = net2.openings[0].a; // порт сам с собой
+        assert!(net2.validate().is_err());
+    }
+
+    #[test]
+    fn validate_rejects_bad_bulkhead_and_pump_indices() {
+        let mut net = demo_network();
+        net.bulkheads[0].b = 99;
+        assert!(net.validate().is_err());
+        let mut net2 = demo_network();
+        net2.pumps[0].from = 99;
+        assert!(net2.validate().is_err());
+        let mut net3 = demo_network();
+        net3.pumps[0].to = Port::Compartment(net3.pumps[0].from); // качает сам в себя
+        assert!(net3.validate().is_err());
+    }
+
+    #[test]
+    fn validate_rejects_bad_patch_factor_and_dimensions() {
+        let mut net = demo_network();
+        net.openings[0].patch_factor = 1.5;
+        assert!(net.validate().is_err());
+        let mut net2 = demo_network();
+        net2.compartments[0].length = 0.0;
+        assert!(net2.validate().is_err());
+        let mut net3 = demo_network();
+        net3.openings[0].area = f64::NAN;
+        assert!(net3.validate().is_err());
+    }
+
+    #[test]
+    fn opening_kind_as_str_is_stable() {
+        assert_eq!(OpeningKind::Breach.as_str(), "breach");
+        assert_eq!(OpeningKind::Door.as_str(), "door");
+        assert_eq!(OpeningKind::Hatch.as_str(), "hatch");
+        assert_eq!(OpeningKind::Valve.as_str(), "valve");
+        assert_eq!(OpeningKind::Vent.as_str(), "vent");
+        assert_eq!(OpeningKind::BulkheadRupture.as_str(), "bulkhead_rupture");
+    }
 
     #[test]
     fn compartment_geometry_and_levels() {

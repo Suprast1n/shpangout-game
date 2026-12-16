@@ -347,6 +347,7 @@ name = "shipyard-gdext"
 version = "0.1.0"
 dependencies = [
  "godot",
+ "serde_json",
  "shipyard-core",
 ]
 

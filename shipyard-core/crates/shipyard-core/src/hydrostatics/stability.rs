@@ -252,7 +252,12 @@ pub fn solve_trim(
 /// Полное равновесие: осадка + крен + дифферент.
 /// MVP-решатель: попеременные бисекции по крену и дифференту (координатный спуск).
 /// Для сильно связанных случаев (Фаза 1+) — заменить на Ньютон 2×2.
-pub fn solve_float(hull: &Hull, mass: &MassProperties, rho: f64, rule: IntegrationRule) -> Result<FloatState> {
+pub fn solve_float(
+    hull: &Hull,
+    mass: &MassProperties,
+    rho: f64,
+    rule: IntegrationRule,
+) -> Result<FloatState> {
     let (mut heel, mut trim) = (0.0, 0.0);
     for _ in 0..16 {
         let h = solve_heel(hull, mass, rho, trim, rule)?;
@@ -311,6 +316,20 @@ pub struct Warning {
     pub message: String,
 }
 
+/// Проектная проба (Фаза 3: редактор и CLI `json`/`presets`).
+///
+/// Типовые допущения о загрузке на этапе проектирования: масса = 35 % полного
+/// замкнутого объёма корпуса (морская вода), KG = D/2, правило трапеций —
+/// ровно как в CLI, поэтому предупреждения панели совпадают с CLI бит-в-бит.
+/// Это конвенция проектирования, не новая физика: равновесие считает `solve_float`.
+pub fn design_float(hull: &Hull) -> Result<(FloatState, MassProperties)> {
+    hull.validate()?;
+    let mass = crate::RHO_SEAWATER * hull.enclosed_volume() * 0.35;
+    let mp = MassProperties::new(mass, hull.depth() * 0.5);
+    let st = solve_float(hull, &mp, crate::RHO_SEAWATER, IntegrationRule::Trapezoid)?;
+    Ok((st, mp))
+}
+
 /// Диагностика остойчивости для панели жизнеспособности.
 pub fn stability_warnings(
     hull: &Hull,
@@ -326,8 +345,7 @@ pub fn stability_warnings(
         out.push(Warning {
             level: WarningLevel::Red,
             code: "no_waterplane",
-            message: "Ватерлиния выше палубы: корпус полностью погружён, остойчивости нет."
-                .into(),
+            message: "Ватерлиния выше палубы: корпус полностью погружён, остойчивости нет.".into(),
         });
     }
     if gm_eff < 0.0 {
@@ -377,7 +395,10 @@ pub fn stability_warnings(
             out.push(Warning {
                 level: WarningLevel::Orange,
                 code: "reserve_small",
-                message: format!("Запас плавучести {:.0}%: маловато для волнения.", reserve * 100.0),
+                message: format!(
+                    "Запас плавучести {:.0}%: маловато для волнения.",
+                    reserve * 100.0
+                ),
             });
         }
     }
@@ -453,8 +474,13 @@ mod tests {
         let h = barge();
         let (t, kg) = (1.0, 1.5);
         let mass = RHO * L * B * t;
-        let st = solve_float(&h, &MassProperties::new(mass, kg), RHO, IntegrationRule::Trapezoid)
-            .unwrap();
+        let st = solve_float(
+            &h,
+            &MassProperties::new(mass, kg),
+            RHO,
+            IntegrationRule::Trapezoid,
+        )
+        .unwrap();
         let gm_exp = t / 2.0 + B * B / (12.0 * t) - kg;
         assert!((st.gm - gm_exp).abs() < 1e-9, "gm={} exp={gm_exp}", st.gm);
         assert!(st.heel.abs() < 1e-9);
@@ -483,15 +509,24 @@ mod tests {
             assert!(a < wall_sided_limit, "{deg}° вне области wall-sided");
             let num = gz(&h, &mp, RHO, a, 0.0, IntegrationRule::Trapezoid).unwrap();
             let exact = a.sin() * (gm + 0.5 * bm * a.tan().powi(2));
-            assert!((num - exact).abs() < 1e-8, "deg={deg} num={num} exact={exact}");
+            assert!(
+                (num - exact).abs() < 1e-8,
+                "deg={deg} num={num} exact={exact}"
+            );
         }
         // За пределами wall-sided: киль противоположного борта вышел из воды,
         // реальное плечо меньше наивной экстраполяции, но остойчивость ещё есть.
         let a = 25.0_f64.to_radians();
         let num = gz(&h, &mp, RHO, a, 0.0, IntegrationRule::Trapezoid).unwrap();
         let naive = a.sin() * (gm + 0.5 * bm * a.tan().powi(2));
-        assert!(num > 0.0, "GZ должен оставаться положительным до опрокидывания");
-        assert!(num < naive, "после выхода киля из воды wall-sided завышает GZ");
+        assert!(
+            num > 0.0,
+            "GZ должен оставаться положительным до опрокидывания"
+        );
+        assert!(
+            num < naive,
+            "после выхода киля из воды wall-sided завышает GZ"
+        );
     }
 
     /// Эталон: крен от поперечного смещения груза.
@@ -620,7 +655,8 @@ mod tests {
             .shift_cargo_transverse(8_000.0, 2.5)
             .shift_cargo_longitudinal(6_000.0, 4.0);
         let st = solve_float(&h, &mp, RHO, IntegrationRule::Trapezoid).unwrap();
-        let (f, mr, mp_) = equilibrium_residual(&h, &mp, &st, RHO, IntegrationRule::Trapezoid).unwrap();
+        let (f, mr, mp_) =
+            equilibrium_residual(&h, &mp, &st, RHO, IntegrationRule::Trapezoid).unwrap();
         assert!(f.abs() < 1e-3, "force={f}");
         assert!(mr.abs() < 1e-2, "roll moment={mr}");
         assert!(mp_.abs() < 1e-2, "pitch moment={mp_}");
@@ -632,12 +668,52 @@ mod tests {
         let h = barge();
         let mass = RHO * L * B * 1.0;
         let mp = MassProperties::new(mass, 1.5);
-        let hydro: Hydrostatics = compute(&h, &WaterPlane::upright(1.0), IntegrationRule::Trapezoid).unwrap();
+        let hydro: Hydrostatics =
+            compute(&h, &WaterPlane::upright(1.0), IntegrationRule::Trapezoid).unwrap();
         let w = stability_warnings(&h, &hydro, &mp, 0.0);
         assert!(w.iter().any(|x| x.level == WarningLevel::Green));
         assert!(w.iter().all(|x| !x.message.is_empty()));
         let fs = rect_free_surface_inertia(10.0, 6.0);
         let w2 = stability_warnings(&h, &hydro, &mp, fs);
         assert!(w2.iter().any(|x| x.code == "free_surface"));
+    }
+
+    /// Эталон: баржа 20×6×3 — проектная осадка 0.35·D = 1.05 м (трапеции точны
+    /// на прямоугольнике), GM = KB + BM − KG = 0.525 + 360/126 − 1.5.
+    #[test]
+    fn design_float_barge_matches_analytics() {
+        let h = Hull::barge("Баржа", 20.0, 6.0, 3.0, 11);
+        let (st, mp) = design_float(&h).unwrap();
+        let mass = crate::RHO_SEAWATER * 360.0 * 0.35;
+        assert!((mp.mass - mass).abs() < 1e-9);
+        assert!((mp.kg - 1.5).abs() < 1e-12);
+        assert!(
+            (st.draft_midship() - 1.05).abs() < 1e-9,
+            "T={}",
+            st.draft_midship()
+        );
+        let gm = 0.525 + 360.0 / 126.0 - 1.5;
+        assert!((st.gm - gm).abs() < 1e-9, "GM={} ожидали {gm}", st.gm);
+        let w = stability_warnings(&h, &st.hydro, &mp, 0.0);
+        assert!(w.iter().any(|x| x.code == "gm_ok"));
+    }
+
+    /// Узкий корпус: GM < 0 → красное предупреждение, как в CLI.
+    #[test]
+    fn design_float_narrow_hull_warns_negative_gm() {
+        let h = Hull::barge("Узкий", 10.0, 0.5, 3.0, 5);
+        let (st, mp) = design_float(&h).unwrap();
+        assert!(st.gm < 0.0);
+        let w = stability_warnings(&h, &st.hydro, &mp, 0.0);
+        assert!(w
+            .iter()
+            .any(|x| x.level == WarningLevel::Red && x.code == "gm_negative"));
+    }
+
+    /// Невалидный чертёж проектная проба отвергает (не паникует).
+    #[test]
+    fn design_float_rejects_invalid_blueprint() {
+        let h = Hull::new("пусто", vec![]);
+        assert!(design_float(&h).is_err());
     }
 }

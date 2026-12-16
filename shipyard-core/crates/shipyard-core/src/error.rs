@@ -16,9 +16,16 @@ pub enum CoreError {
     /// Правило Симпсона требует чётного числа интервалов.
     OddIntervals { intervals: usize },
     /// Не удалось взять корень в скобку (нет равновесия / судно тонет / опрокидывается).
-    NotBracketed { what: &'static str, lo: f64, hi: f64 },
+    NotBracketed {
+        what: &'static str,
+        lo: f64,
+        hi: f64,
+    },
     /// Итерации не сошлись.
-    NotConverged { what: &'static str, iterations: usize },
+    NotConverged {
+        what: &'static str,
+        iterations: usize,
+    },
     /// Невалидные входные данные с человекочитаемой причиной.
     Invalid(&'static str),
 }

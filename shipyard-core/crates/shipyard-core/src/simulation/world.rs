@@ -4,13 +4,21 @@
 //! линейное/квадратичное демпфирование + тяга/руль. Добавленная масса и
 //! Фруд–Крылов — уровень 2, панельные методы — уровень 3 (не в MVP).
 
+use super::debris::DebrisField;
+use super::orders::{Order, OrderRecord, ScheduledOrder};
 use super::{box_inertia, FixedClock, RigidBody6};
-use crate::error::Result;
+use crate::error::{CoreError, Result};
+use crate::flooding::{
+    compute_impacts, FloodingNetwork, HullStatus, ImpactEvent, ImpactField, ImpactMaterials,
+    ImpactRecord, Opening, OpeningKind, Port, ScheduledBreach,
+};
 use crate::geometry::Hull;
 use crate::hydrostatics::{
-    compute_with_sea, solve_float, FloatState, Hydrostatics, IntegrationRule, MassProperties,
-    SeaSurface, Vec3, WaterPlane,
+    compute_with_profile, compute_with_sea, solve_float, FloatState, Hydrostatics, IntegrationRule,
+    MassProperties, SeaSurface, Vec3, WaterPlane,
 };
+use crate::structure::{AnalysisReport, BeamModel, DamageKind, PointLoad};
+use crate::wave::WaveField;
 use crate::GRAVITY;
 use nalgebra::UnitQuaternion;
 use serde::{Deserialize, Serialize};
@@ -66,6 +74,49 @@ pub struct StepReport {
     pub force_z: f64,
 }
 
+/// Событие прочности с модельным временем (лента «чёрного ящика», ПАКЕТ 004).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct StructuralEvent {
+    pub time_s: f64,
+    pub station_index: usize,
+    pub x: f64,
+    pub kind: DamageKind,
+    /// Достигнутое напряжение, Па.
+    pub sigma: f64,
+    /// Предел, который был превышен, Па.
+    pub limit: f64,
+}
+
+/// Состояние корпусной балки, связанной с шагом симуляции (ПАКЕТ 004).
+/// Повреждения только нарастают и переживают пересборку нагрузки каждый тик.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StructureState {
+    pub beam: BeamModel,
+    /// Постоянный план груза (точечные грузы), Н.
+    pub cargo: Vec<PointLoad>,
+    /// Сухой погонный вес (конструкция + груз), Н/м — масса обломков (ПАКЕТ 005).
+    pub dry_weight_per_m: Vec<f64>,
+    /// Лента событий прочности (трещины/разрывы) с модельным временем.
+    pub log: Vec<StructuralEvent>,
+    /// Последний отчёт по прочности (эпюры, напряжения, использование).
+    pub last_report: Option<AnalysisReport>,
+}
+
+/// Сегмент корпуса после разрыва (ПАКЕТ 004). Кинематическое наследование
+/// скорости; полная динамика двух тел — v9 (L2/Rapier).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct HullSegment {
+    pub x_min: f64,
+    pub x_max: f64,
+    pub mass_kg: f64,
+    /// ЦТ сегмента в корабельной СК, м.
+    pub cg_ship: [f64; 3],
+    /// Унаследованная скорость ЦТ сегмента в мире, м/с.
+    pub velocity: [f64; 3],
+    /// Унаследованная угловая скорость (та же, что у тела), рад/с.
+    pub angular_velocity: [f64; 3],
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShipWorld {
     pub hull: Hull,
@@ -75,11 +126,38 @@ pub struct ShipWorld {
     /// Уровень спокойной воды в мире, м.
     pub water_level: f64,
     pub sea: SeaSurface,
+    /// Полное волновое поле (Герстнер). Если задано — имеет приоритет над `sea`:
+    /// физика берёт η на станциях через `profile_along_hull` в текущий момент времени.
+    /// `sea` остаётся упрощением (Calm/Sine) для обратной совместимости.
+    pub wave_field: Option<WaveField>,
     pub damping: Damping,
     pub controls: Controls,
     pub rule: IntegrationRule,
     pub clock: FixedClock,
     pub last_hydro: Hydrostatics,
+    /// Граф затопления (ПАКЕТ 003). `None` — судно без отсеков/повреждений
+    /// (обратная совместимость: Фаза 2 не использует затопление).
+    pub flooding: Option<FloodingNetwork>,
+    /// Параметры поля осколков для попаданий.
+    pub impact_field: ImpactField,
+    /// Материалы обшивки/переборок для расчёта пробоя.
+    pub impact_materials: ImpactMaterials,
+    /// Очередь отложенных пробоев (осколки летят до переборок конечное время).
+    pub pending_impacts: Vec<ScheduledBreach>,
+    /// Текущее состояние корпуса после повреждений.
+    pub hull_status: HullStatus,
+    /// Корпусная балка, связанная с шагом (ПАКЕТ 004). `None` — без расчёта
+    /// прочности (обратная совместимость: Фаза 2 не считает прочность).
+    pub structure: Option<StructureState>,
+    /// Обломки после разлома (ПАКЕТ 005). `Some` — корпус разделился, `step()`
+    /// шагает только фрагменты; целый корпус заморожен.
+    pub debris: Option<DebrisField>,
+    /// Разрешить разделение на обломки при разрыве (ПАКЕТ 005). По умолчанию выкл.
+    pub breakup_enabled: bool,
+    /// Очередь отложенных приказов damage-control (ПАКЕТ 007).
+    pub pending_orders: Vec<ScheduledOrder>,
+    /// Журнал исполненных приказов damage-control (ПАКЕТ 007).
+    pub order_log: Vec<OrderRecord>,
 }
 
 impl ShipWorld {
@@ -119,14 +197,496 @@ impl ShipWorld {
             rho,
             water_level: 0.0,
             sea: SeaSurface::Calm,
+            wave_field: None,
             damping: Damping::default(),
             controls: Controls::default(),
             rule,
             clock: FixedClock::new(dt),
             last_hydro: st.hydro,
+            flooding: None,
+            impact_field: ImpactField::default(),
+            impact_materials: ImpactMaterials::default(),
+            pending_impacts: Vec::new(),
+            hull_status: HullStatus::Intact,
+            structure: None,
+            debris: None,
+            breakup_enabled: false,
+            pending_orders: Vec::new(),
+            order_log: Vec::new(),
         };
         w.last_hydro = w.hydrostatics_now();
         w
+    }
+
+    /// Подключить граф затопления и материалы повреждений (ПАКЕТ 003).
+    /// Уровень моря в графе синхронизируется с текущей осадкой.
+    pub fn with_flooding(mut self, mut net: FloodingNetwork, materials: ImpactMaterials) -> Self {
+        net.sea_level = self.draft();
+        self.flooding = Some(net);
+        self.impact_materials = materials;
+        self
+    }
+
+    /// Подключить корпусную балку (ПАКЕТ 004). `cargo` — план точечных грузов, Н.
+    /// Балка пересобирается каждый тик по текущей ватерлинии/волне и весу
+    /// (конструкция + груз + затопленная вода); повреждения накапливаются.
+    pub fn with_structure(mut self, cargo: Vec<PointLoad>) -> Result<Self> {
+        let plane = self.plane_now();
+        let xs = self.hull.stations();
+        let elevations = self
+            .sea_profile_now()
+            .unwrap_or_else(|| xs.iter().map(|&x| self.sea.elevation(x)).collect());
+        let beam = BeamModel::from_hull_profile(
+            &self.hull,
+            &plane,
+            &elevations,
+            &cargo,
+            self.rho,
+            self.rule,
+        )?;
+        let dry_weight_per_m = beam.stations.iter().map(|s| s.weight_per_m).collect();
+        self.structure = Some(StructureState {
+            beam,
+            cargo,
+            dry_weight_per_m,
+            log: Vec::new(),
+            last_report: None,
+        });
+        Ok(self)
+    }
+
+    /// Разрешить разделение корпуса на обломки при разрыве сечения (ПАКЕТ 005).
+    pub fn with_breakup(mut self) -> Self {
+        self.breakup_enabled = true;
+        self
+    }
+
+    /// Мир с заданным состоянием тела (без перерешения равновесия) — для обломков
+    /// (ПАКЕТ 005): позиция/ориентация/скорости наследуются от родителя.
+    pub fn from_body_state(
+        hull: Hull,
+        mass: MassProperties,
+        rho: f64,
+        dt: f64,
+        rule: IntegrationRule,
+        body: RigidBody6,
+    ) -> Self {
+        let mut w = Self {
+            hull,
+            mass,
+            body,
+            rho,
+            water_level: 0.0,
+            sea: SeaSurface::Calm,
+            wave_field: None,
+            damping: Damping::default(),
+            controls: Controls::default(),
+            rule,
+            clock: FixedClock::new(dt),
+            last_hydro: Hydrostatics::default(),
+            flooding: None,
+            impact_field: ImpactField::default(),
+            impact_materials: ImpactMaterials::default(),
+            pending_impacts: Vec::new(),
+            hull_status: HullStatus::Intact,
+            structure: None,
+            debris: None,
+            breakup_enabled: false,
+            pending_orders: Vec::new(),
+            order_log: Vec::new(),
+        };
+        w.last_hydro = w.hydrostatics_now();
+        w
+    }
+
+    /// Шаг прочности (ПАКЕТ 004): пересобрать нагрузку балки по текущему состоянию,
+    /// посчитать эпюры/напряжения, накопить повреждения, записать события.
+    /// Разрыв сечения открывает пробоину по линии разрыва (если есть граф затопления).
+    /// Вызывается из `step()` после `tick_damage`.
+    pub fn tick_structure(&mut self) {
+        if self.structure.is_none() {
+            return;
+        }
+        let plane = self.plane_now();
+        let xs = self.hull.stations();
+        let elevations = self
+            .sea_profile_now()
+            .unwrap_or_else(|| xs.iter().map(|&x| self.sea.elevation(x)).collect());
+        // Груз = постоянный план + вес затопленной воды в отсеках.
+        let mut loads = self.structure.as_ref().unwrap().cargo.clone();
+        if let Some(net) = &self.flooding {
+            for c in &net.compartments {
+                if c.water > 0.0 {
+                    loads.push(PointLoad::from_mass(
+                        c.x_start + 0.5 * c.length,
+                        c.water * net.rho,
+                    ));
+                }
+            }
+        }
+        let mut beam = match BeamModel::from_hull_profile(
+            &self.hull,
+            &plane,
+            &elevations,
+            &loads,
+            self.rho,
+            self.rule,
+        ) {
+            Ok(b) => b,
+            Err(_) => return,
+        };
+        let t = self.clock.time();
+        let mut new_ruptures: Vec<f64> = Vec::new();
+        {
+            let st = self.structure.as_mut().unwrap();
+            // Повреждения переживают пересборку нагрузки.
+            for (new, old) in beam.stations.iter_mut().zip(&st.beam.stations) {
+                new.damage = old.damage;
+            }
+            let report = match beam.analyze(self.rule) {
+                Ok(r) => r,
+                Err(_) => return,
+            };
+            beam.apply_damage(&report);
+            for e in &report.events {
+                st.log.push(StructuralEvent {
+                    time_s: t,
+                    station_index: e.station_index,
+                    x: e.x,
+                    kind: e.kind,
+                    sigma: e.sigma,
+                    limit: e.limit,
+                });
+                if e.kind == DamageKind::Rupture {
+                    new_ruptures.push(e.x);
+                }
+            }
+            st.beam = beam;
+            st.last_report = Some(report);
+        }
+        // Разрыв → обломки (ПАКЕТ 005, если разрешено) или пробоина по линии разрыва (004).
+        if !new_ruptures.is_empty() && self.debris.is_none() {
+            if self.breakup_enabled {
+                if let Ok(field) = DebrisField::from_world(self, &new_ruptures) {
+                    self.debris = Some(field);
+                    self.hull_status = HullStatus::Broken;
+                }
+            } else if let Some(net) = self.flooding.as_mut() {
+                for x in &new_ruptures {
+                    if let Some(ci) = net.compartments.iter().position(|c| c.contains_x(*x)) {
+                        let c = &net.compartments[ci];
+                        let submerged_h = (net.sea_level - c.base_z).clamp(0.0, c.height);
+                        let area = c.breadth * submerged_h;
+                        if area > 1e-9 {
+                            net.add_opening(
+                                Opening::new(
+                                    format!("Разрыв корпуса x={:.1}", x),
+                                    Port::Sea,
+                                    Port::Compartment(ci),
+                                    area,
+                                    c.base_z,
+                                    OpeningKind::Breach,
+                                )
+                                .with_cd(0.7),
+                            );
+                        }
+                    }
+                }
+                self.update_hull_status();
+            }
+        }
+    }
+
+    /// Кинематический отчёт о разделении корпуса (ПАКЕТ 004). При разрыве сечения
+    /// корпус делится на сегменты; каждый наследует скорость тела в своём ЦТ:
+    /// `v_seg = v + ω × (r_seg − r_ЦТ)`. Полная двухтельная динамика — v9 (L2/Rapier).
+    pub fn breakup_segments(&self) -> Vec<HullSegment> {
+        let st = match &self.structure {
+            Some(s) => s,
+            None => return Vec::new(),
+        };
+        let mut cuts = st.beam.rupture_stations();
+        if cuts.is_empty() {
+            return Vec::new();
+        }
+        cuts.sort_by(|a, b| a.total_cmp(b));
+        cuts.dedup();
+        let xs: Vec<f64> = st.beam.stations.iter().map(|s| s.x).collect();
+        let w: Vec<f64> = st.beam.stations.iter().map(|s| s.weight_per_m).collect();
+        let x_min = xs[0];
+        let x_max = xs[xs.len() - 1];
+        let mut bounds = vec![x_min];
+        bounds.extend(cuts.iter().copied());
+        bounds.push(x_max);
+        let mut segments = Vec::new();
+        for win in bounds.windows(2) {
+            let (a, b) = (win[0], win[1]);
+            if b - a < 1e-9 {
+                continue;
+            }
+            // Масса и продольный ЦТ сегмента по погонному весу (трапеции на станциях).
+            let mut mass = 0.0;
+            let mut mx = 0.0;
+            for i in 0..xs.len() - 1 {
+                let (x0, x1) = (xs[i], xs[i + 1]);
+                let lo = x0.max(a);
+                let hi = x1.min(b);
+                if hi <= lo {
+                    continue;
+                }
+                // Линейная интерполяция погонного веса на подрезанном интервале.
+                let f0 = (lo - x0) / (x1 - x0);
+                let f1 = (hi - x0) / (x1 - x0);
+                let w0 = w[i] + (w[i + 1] - w[i]) * f0;
+                let w1 = w[i] + (w[i + 1] - w[i]) * f1;
+                let dm = 0.5 * (w0 + w1) * (hi - lo) / GRAVITY;
+                let cx = 0.5 * (lo + hi);
+                mass += dm;
+                mx += dm * cx;
+            }
+            if mass <= 1e-9 {
+                continue;
+            }
+            let cx = mx / mass;
+            let cg_ship = Vec3::new(cx, 0.0, self.mass.kg);
+            let cg_world = self.origin_world() + self.body.orientation.transform_vector(&cg_ship);
+            let r = cg_world - self.body.position;
+            let velocity = self.body.velocity + self.body.angular_velocity.cross(&r);
+            segments.push(HullSegment {
+                x_min: a,
+                x_max: b,
+                mass_kg: mass,
+                cg_ship: [cx, 0.0, self.mass.kg],
+                velocity: [velocity.x, velocity.y, velocity.z],
+                angular_velocity: [
+                    self.body.angular_velocity.x,
+                    self.body.angular_velocity.y,
+                    self.body.angular_velocity.z,
+                ],
+            });
+        }
+        segments
+    }
+
+    /// Поставить событие удара в очередь: пробоины появятся в своём модельном времени.
+    /// Возвращает рассчитанные последствия (последовательность пробоев, статус, предупреждения).
+    pub fn queue_impact(&mut self, event: ImpactEvent) -> Option<crate::flooding::ImpactOutcome> {
+        // После разлома удары по обломкам не поддерживаются (ADR-0009, будущее).
+        if self.debris.is_some() {
+            return None;
+        }
+        let net = self.flooding.as_ref()?;
+        let outcome = compute_impacts(net, &event, &self.impact_field, &self.impact_materials);
+        // Главная пробоина (t = timestamp) и осколки попадают в очередь.
+        self.pending_impacts
+            .extend(outcome.breaches.iter().copied());
+        self.pending_impacts
+            .sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+        self.hull_status = outcome.hull_status;
+        Some(outcome)
+    }
+
+    /// Поставить приказ damage-control на исполнение через `delay_s` секунд модельного
+    /// времени (ПАКЕТ 007). Возвращает время исполнения. Ошибки: нет графа затопления,
+    /// индекс вне диапазона, задержка < 0, корпус разломлен.
+    pub fn queue_order(&mut self, order: Order, delay_s: f64) -> Result<f64> {
+        if self.debris.is_some() {
+            return Err(CoreError::Invalid(
+                "корпус разломлен: приказы не принимаются",
+            ));
+        }
+        let net = self
+            .flooding
+            .as_ref()
+            .ok_or(CoreError::Invalid("нет графа затопления для приказов"))?;
+        if !(delay_s >= 0.0) {
+            return Err(CoreError::Invalid("задержка приказа должна быть >= 0"));
+        }
+        match order {
+            Order::SetOpening { index, .. } => {
+                if index >= net.openings.len() {
+                    return Err(CoreError::Invalid("индекс приказа вне диапазона графа"));
+                }
+            }
+            Order::SetPump { index, .. } => {
+                if index >= net.pumps.len() {
+                    return Err(CoreError::Invalid("индекс приказа вне диапазона графа"));
+                }
+            }
+            Order::PatchBreach { index, factor } => {
+                let o = net
+                    .openings
+                    .get(index)
+                    .ok_or(CoreError::Invalid("индекс приказа вне диапазона графа"))?;
+                if o.kind != OpeningKind::Breach {
+                    return Err(CoreError::Invalid("пластырь ставится только на пробоину"));
+                }
+                // contains использует те же >=/<=, поэтому NaN тоже отвергается.
+                if !(0.0..=1.0).contains(&factor) {
+                    return Err(CoreError::Invalid("фактор пластыря должен быть в [0, 1]"));
+                }
+            }
+        }
+        let time_s = self.clock.time() + delay_s;
+        self.pending_orders.push(ScheduledOrder { time_s, order });
+        self.pending_orders
+            .sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+        Ok(time_s)
+    }
+
+    /// Исполнить приказы, чьё время пришло (ПАКЕТ 007). Вызывается из `step()` до
+    /// `tick_damage`, чтобы закрытая дверь/включённый насос влияли на шаг затопления
+    /// того же тика. Порядок детерминирован (очередь отсортирована по времени).
+    fn tick_orders(&mut self) {
+        if self.pending_orders.is_empty() {
+            return;
+        }
+        let t = self.clock.time();
+        let mut due: Vec<ScheduledOrder> = Vec::new();
+        self.pending_orders.retain(|o| {
+            if o.time_s <= t + 1e-12 {
+                due.push(*o);
+                false
+            } else {
+                true
+            }
+        });
+        if let Some(net) = self.flooding.as_mut() {
+            for o in &due {
+                if let Some(message) = o.order.apply(net) {
+                    self.order_log.push(OrderRecord {
+                        time_s: t,
+                        order: o.order,
+                        message,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Сила и момент от веса затопленной воды (ПАКЕТ 003). Вода — добавленный вес
+    /// в отсеках: тянет судно вниз и создаёт момент относительно ЦТ.
+    fn flood_water_force_torque(&self) -> (Vec3, Vec3) {
+        let net = match &self.flooding {
+            Some(n) => n,
+            None => return (Vec3::zeros(), Vec3::zeros()),
+        };
+        let mut mass = 0.0;
+        let mut moment = Vec3::zeros();
+        for c in &net.compartments {
+            let wm = c.water * net.rho;
+            if wm <= 0.0 {
+                continue;
+            }
+            let centroid = Vec3::new(
+                c.x_start + 0.5 * c.length,
+                0.0,
+                0.5 * (c.base_z + c.level()),
+            );
+            mass += wm;
+            moment += centroid * wm;
+        }
+        if mass <= 1e-9 {
+            return (Vec3::zeros(), Vec3::zeros());
+        }
+        let centroid_ship = moment / mass;
+        let centroid_world =
+            self.origin_world() + self.body.orientation.transform_vector(&centroid_ship);
+        let force = Vec3::new(0.0, 0.0, -mass * GRAVITY);
+        let torque = (centroid_world - self.body.position).cross(&force);
+        (force, torque)
+    }
+
+    /// Шаг повреждений (ПАКЕТ 003): обработка очереди пробоев в модельном времени,
+    /// шаг графа затопления, обновление состояния корпуса. Вызывается из `step()`.
+    pub fn tick_damage(&mut self, dt: f64) {
+        // После разлома граф целого корпуса заморожен — вода живёт во фрагментах.
+        if self.debris.is_some() {
+            return;
+        }
+        let t = self.clock.time();
+        if self.flooding.is_none() {
+            return;
+        }
+        // 1. Отложенные пробоины, чьё время пришло.
+        let mut opened: Vec<ScheduledBreach> = Vec::new();
+        self.pending_impacts.retain(|b| {
+            if b.time_s <= t + 1e-12 {
+                opened.push(*b);
+                false
+            } else {
+                true
+            }
+        });
+        // Уровень моря в корабельной СК = текущая осадка (судно тонет — ватерлиния растёт).
+        let draft = self.draft();
+        if let Some(net) = self.flooding.as_mut() {
+            for b in &opened {
+                net.add_opening(
+                    Opening::new(
+                        format!("Пробоина (удар t={:.2})", b.time_s),
+                        Port::Sea,
+                        Port::Compartment(b.compartment),
+                        b.area_m2,
+                        b.z,
+                        OpeningKind::Breach,
+                    )
+                    .with_cd(0.7),
+                );
+                net.impact_log.push(ImpactRecord {
+                    time_s: b.time_s,
+                    compartment: b.compartment,
+                    compartment_name: net.compartments[b.compartment].name.clone(),
+                    radius_m: b.radius_m,
+                    area_m2: b.area_m2,
+                    primary: b.primary,
+                });
+            }
+            // 2. Синхронизация уровня моря с осадкой.
+            net.sea_level = draft;
+            // 3. Шаг затопления.
+            net.step(dt);
+        }
+        // 4. Состояние корпуса: число пробитых отсеков + запас плавучести.
+        self.update_hull_status();
+    }
+
+    /// Обновить `hull_status` по числу пробитых отсеков и запасу плавучести.
+    fn update_hull_status(&mut self) {
+        let net = match &self.flooding {
+            Some(n) => n,
+            None => {
+                self.hull_status = HullStatus::Intact;
+                return;
+            }
+        };
+        let n_breached = net
+            .openings
+            .iter()
+            .filter(|o| o.kind == OpeningKind::Breach && o.open)
+            .map(|o| match o.b {
+                Port::Compartment(i) => i,
+                _ => match o.a {
+                    Port::Compartment(i) => i,
+                    _ => usize::MAX,
+                },
+            })
+            .filter(|i| *i != usize::MAX)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        let total = self.hull.enclosed_volume();
+        let reserve = if total > 1e-9 {
+            (total - self.last_hydro.volume) / total
+        } else {
+            1.0
+        };
+        self.hull_status = if reserve < crate::flooding::CRITICAL_RESERVE_FRACTION {
+            HullStatus::Critical
+        } else if n_breached >= 2 {
+            HullStatus::Compromised
+        } else {
+            HullStatus::Intact
+        };
     }
 
     /// Начало корабельной СК в мировых координатах.
@@ -137,12 +697,57 @@ impl ShipWorld {
 
     /// Ватерлиния в корабельной СК для текущего положения тела.
     pub fn plane_now(&self) -> WaterPlane {
-        WaterPlane::from_body(self.body.up_in_body(), self.water_level - self.origin_world().z)
+        WaterPlane::from_body(
+            self.body.up_in_body(),
+            self.water_level - self.origin_world().z,
+        )
     }
 
     pub fn hydrostatics_now(&self) -> Hydrostatics {
-        compute_with_sea(&self.hull, &self.plane_now(), &self.sea, self.rule)
-            .unwrap_or_default()
+        match self.sea_profile_now() {
+            Some(profile) => {
+                compute_with_profile(&self.hull, &self.plane_now(), &profile, self.rule)
+                    .unwrap_or_default()
+            }
+            None => compute_with_sea(&self.hull, &self.plane_now(), &self.sea, self.rule)
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Курс (yaw вокруг мировой Z), рад: направление корабельной оси +X в горизонтальной
+    /// плоскости мира. Нужен для выборки волнового профиля вдоль корпуса.
+    pub fn heading(&self) -> f64 {
+        let fwd = self
+            .body
+            .orientation
+            .transform_vector(&Vec3::new(1.0, 0.0, 0.0));
+        fwd.y.atan2(fwd.x)
+    }
+
+    /// Волновой профиль η на станциях в текущий момент (если задано `wave_field`).
+    /// Это единая точка связи физики с `WaveField` (тот же набор компонент, что и в шейдере).
+    pub fn sea_profile_now(&self) -> Option<Vec<f64>> {
+        self.wave_field.as_ref().map(|f| {
+            let o = self.origin_world();
+            f.profile_along_hull(
+                &self.hull.stations(),
+                self.heading(),
+                [o.x, o.y, o.z],
+                self.clock.time(),
+            )
+        })
+    }
+
+    /// Задать полное волновое поле (имеет приоритет над `sea`).
+    pub fn set_wave_field(&mut self, field: WaveField) {
+        self.wave_field = Some(field);
+        self.last_hydro = self.hydrostatics_now();
+    }
+
+    /// Вернуться к упрощённой поверхности `sea` (Calm/Sine).
+    pub fn clear_wave_field(&mut self) {
+        self.wave_field = None;
+        self.last_hydro = self.hydrostatics_now();
     }
 
     /// Крен и дифферент из ориентации (конвенция ADR-0001).
@@ -172,10 +777,29 @@ impl ShipWorld {
     /// Один фиксированный тик.
     pub fn step(&mut self) -> StepReport {
         let dt = self.clock.dt;
+        // После разлома (ПАКЕТ 005) шагаем только обломки.
+        if self.debris.is_some() {
+            return self.step_debris();
+        }
+        // Приказы damage-control (ПАКЕТ 007): исполнение до шага затопления того же тика.
+        self.tick_orders();
+        // Повреждения и затопление (ПАКЕТ 003): очередь пробоев + шаг графа.
+        self.tick_damage(dt);
+        // Прочность корпусной балки (ПАКЕТ 004): эпюры, трещины/разрывы, разлом→пробоина.
+        self.tick_structure();
+        // Разлом мог только что родить обломки — этот тик уже за них.
+        if self.debris.is_some() {
+            return self.step_debris();
+        }
         let (mut force, mut torque, h) = self.buoyancy_force_torque();
 
         // Вес.
         force += Vec3::new(0.0, 0.0, -self.mass.mass * GRAVITY);
+
+        // Вес затопленной воды (добавленный вес в отсеках) — судно тонет по мере затопления.
+        let (flood_f, flood_t) = self.flood_water_force_torque();
+        force += flood_f;
+        torque += flood_t;
 
         // Демпфирование (поступательное в мире, угловое в связанных осях).
         let v = self.body.velocity;
@@ -184,7 +808,10 @@ impl ShipWorld {
             self.damping.linear.y * v.y + self.damping.quadratic.y * v.y.abs() * v.y,
             self.damping.linear.z * v.z + self.damping.quadratic.z * v.z.abs() * v.z,
         );
-        let w_body = self.body.orientation.inverse_transform_vector(&self.body.angular_velocity);
+        let w_body = self
+            .body
+            .orientation
+            .inverse_transform_vector(&self.body.angular_velocity);
         let damp_body = Vec3::new(
             -self.damping.angular.x * w_body.x,
             -self.damping.angular.y * w_body.y,
@@ -194,11 +821,17 @@ impl ShipWorld {
 
         // Тяга и руль (MVP: тяга вдоль ДП, руль даёт момент по рысканью).
         if self.controls.thrust_n != 0.0 {
-            let dir = self.body.orientation.transform_vector(&Vec3::new(1.0, 0.0, 0.0));
+            let dir = self
+                .body
+                .orientation
+                .transform_vector(&Vec3::new(1.0, 0.0, 0.0));
             force += dir * self.controls.thrust_n;
             let rudder_arm = 0.25 * self.hull.length();
             let yaw = -self.controls.thrust_n * self.controls.rudder_rad.sin() * rudder_arm;
-            torque += self.body.orientation.transform_vector(&Vec3::new(0.0, 0.0, yaw));
+            torque += self
+                .body
+                .orientation
+                .transform_vector(&Vec3::new(0.0, 0.0, yaw));
         }
 
         self.body.integrate(dt, force, torque);
@@ -214,6 +847,20 @@ impl ShipWorld {
             draft: self.draft(),
             force_z: force.z,
         }
+    }
+
+    /// Шаг обломков (ПАКЕТ 005): каждый фрагмент — самостоятельный мир L1.
+    /// Отчёт — по самому тяжёлому фрагменту; часы родителя синхронизированы.
+    fn step_debris(&mut self) -> StepReport {
+        let field = self.debris.as_mut().expect("обломки есть");
+        let mut report = field.step();
+        self.clock.tick += 1;
+        report.tick = self.clock.tick;
+        report.time = self.clock.time();
+        if let Some(big) = field.largest() {
+            self.last_hydro = big.last_hydro;
+        }
+        report
     }
 
     /// Прогон `seconds` модельного времени фиксированными шагами.
@@ -244,6 +891,72 @@ impl ShipWorld {
             h ^= b as u64;
             h = h.wrapping_mul(0x100000001b3);
         }
+        // Затопление учитываем только когда оно подключено: без него хеш остаётся
+        // прежним (регрессия Фазы 2, эталон b17deaa8baf4ec81).
+        if let Some(net) = &self.flooding {
+            let mut mix = |v: u64| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            };
+            for c in &net.compartments {
+                mix(c.water.to_bits());
+            }
+            mix(net.time.to_bits());
+            mix(net.openings.len() as u64);
+            for o in &net.openings {
+                mix(o.area.to_bits());
+            }
+            mix(self.pending_impacts.len() as u64);
+            mix(self.hull_status as u64);
+        }
+        // Прочность учитываем только когда она подключена (регрессия Фазы 2).
+        if let Some(st) = &self.structure {
+            let mut mix = |v: u64| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            };
+            for s in &st.beam.stations {
+                mix(s.damage as u64);
+            }
+            mix(st.log.len() as u64);
+        }
+        // Обломки учитываем только когда они есть (ПАКЕТ 005).
+        if let Some(field) = &self.debris {
+            h ^= field.state_hash();
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        // Приказы учитываем только когда они есть (ПАКЕТ 007): без них хеш не меняется.
+        if !self.pending_orders.is_empty() || !self.order_log.is_empty() {
+            let mut mix = |v: u64| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            };
+            mix(self.pending_orders.len() as u64);
+            for o in &self.pending_orders {
+                mix(o.time_s.to_bits());
+                mix(o.order.hash_code());
+            }
+            mix(self.order_log.len() as u64);
+            for r in &self.order_log {
+                mix(r.time_s.to_bits());
+                mix(r.order.hash_code());
+            }
+            // Состояние дверей/насосов меняется только приказами.
+            if let Some(net) = &self.flooding {
+                for (i, o) in net.openings.iter().enumerate() {
+                    mix(o.open as u64);
+                    // Пластырь (ПАКЕТ 008): мешаем только нестандартный фактор,
+                    // чтобы сценарии без пластырей (003–007) остались байт-идентичны.
+                    if o.patch_factor != 1.0 {
+                        mix(i as u64);
+                        mix(o.patch_factor.to_bits());
+                    }
+                }
+                for p in &net.pumps {
+                    mix(p.on as u64);
+                }
+            }
+        }
         h
     }
 }
@@ -251,6 +964,7 @@ impl ShipWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wave::{Spectrum, SpectrumModel};
     use crate::RHO_SEAWATER;
 
     const L: f64 = 20.0;
@@ -262,7 +976,14 @@ mod tests {
         let hull = Hull::barge("Баржа", L, B, D, 11);
         let mass = RHO_SEAWATER * L * B * T;
         let mp = MassProperties::new(mass, 1.5);
-        let mut w = ShipWorld::at_equilibrium(hull, mp, RHO_SEAWATER, 1.0 / 240.0, IntegrationRule::Trapezoid).unwrap();
+        let mut w = ShipWorld::at_equilibrium(
+            hull,
+            mp,
+            RHO_SEAWATER,
+            1.0 / 240.0,
+            IntegrationRule::Trapezoid,
+        )
+        .unwrap();
         let c = Damping::heave_fraction(mass, RHO_SEAWATER, L * B, damping_zeta);
         w.damping.linear.z = c;
         w
@@ -342,7 +1063,14 @@ mod tests {
         let hull = Hull::barge("Неваляшка", L, B, D, 11);
         let mass = RHO_SEAWATER * L * B * T;
         let mp = MassProperties::new(mass, 4.5); // KG > KM
-        let mut w = ShipWorld::at_equilibrium(hull, mp, RHO_SEAWATER, 1.0 / 240.0, IntegrationRule::Trapezoid).unwrap();
+        let mut w = ShipWorld::at_equilibrium(
+            hull,
+            mp,
+            RHO_SEAWATER,
+            1.0 / 240.0,
+            IntegrationRule::Trapezoid,
+        )
+        .unwrap();
         assert!(w.last_hydro.gm(mp.kg) < 0.0);
         w.damping.angular.x = 1e5;
         // Малейшее возмущение — 0.2°.
@@ -352,7 +1080,10 @@ mod tests {
         w.body.position = origin + q.transform_vector(&mp.cg());
         w.run(20.0);
         let (heel, _) = w.attitude();
-        assert!(heel.abs() > 10.0_f64.to_radians(), "heel={heel} — должно опрокинуться");
+        assert!(
+            heel.abs() > 10.0_f64.to_radians(),
+            "heel={heel} — должно опрокинуться"
+        );
     }
 
     /// Тяга разгоняет судно вперёд, руль поворачивает.
@@ -391,13 +1122,570 @@ mod tests {
         let hull = Hull::barge("Баржа", L, B, D, 11);
         let mass = RHO_SEAWATER * L * B * T;
         let mp = MassProperties::new(mass, 1.5).shift_cargo_transverse(10_000.0, 3.0);
-        let mut w = ShipWorld::at_equilibrium(hull, mp, RHO_SEAWATER, 1.0 / 240.0, IntegrationRule::Trapezoid).unwrap();
+        let mut w = ShipWorld::at_equilibrium(
+            hull,
+            mp,
+            RHO_SEAWATER,
+            1.0 / 240.0,
+            IntegrationRule::Trapezoid,
+        )
+        .unwrap();
         w.damping.angular.x = 3e6;
         w.damping.linear.z = 3e5;
         let static_heel = w.attitude().0;
         w.run(60.0);
         let (heel, _) = w.attitude();
         assert!(heel > 0.0);
-        assert!((heel - static_heel).abs() < 1e-3, "heel={heel} static={static_heel}");
+        assert!(
+            (heel - static_heel).abs() < 1e-3,
+            "heel={heel} static={static_heel}"
+        );
+    }
+
+    /// Волновое поле имеет приоритет над `sea`: профиль на станциях = `profile_along_hull`.
+    #[test]
+    fn wave_field_overrides_sea() {
+        let mut w = world(0.1);
+        let field = Spectrum::new(SpectrumModel::JonswapLite, 10.0, 30_000.0, 77).generate();
+        w.set_wave_field(field.clone());
+        let prof = w.sea_profile_now().expect("поле задано");
+        let o = w.origin_world();
+        let expect = field.profile_along_hull(
+            &w.hull.stations(),
+            w.heading(),
+            [o.x, o.y, o.z],
+            w.clock.time(),
+        );
+        assert_eq!(prof, expect, "профиль физики обязан совпадать с полем");
+        w.clear_wave_field();
+        assert!(
+            w.sea_profile_now().is_none(),
+            "после clear — снова упрощённый sea"
+        );
+    }
+
+    /// Детерминизм с волновым полем: одинаковый seed → одинаковый хеш состояния после прогона.
+    #[test]
+    fn wave_field_simulation_is_deterministic() {
+        let spec = Spectrum::new(SpectrumModel::PiersonMoskowitz, 9.0, 0.0, 5);
+        let mut a = world(0.2);
+        let mut b = world(0.2);
+        a.set_wave_field(spec.generate());
+        b.set_wave_field(spec.generate());
+        a.run(10.0);
+        b.run(10.0);
+        assert_eq!(a.state_hash(), b.state_hash());
+    }
+
+    // ---------- ПАКЕТ 003: регрессия Фазы 2 и интеграция повреждений ----------
+
+    /// Регрессия Фазы 2: без затопления золотой хеш приёмки не изменился
+    /// (dt=1/120, Simpson, демпфирование greybox-сцены, 60 с → tick 7200).
+    #[test]
+    fn phase2_golden_hash_unchanged_without_flooding() {
+        let hull = Hull::barge("Баржа", L, B, D, 11);
+        let mp = MassProperties::new(123_000.0, 1.5);
+        let mut w = ShipWorld::at_equilibrium(
+            hull,
+            mp,
+            RHO_SEAWATER,
+            1.0 / 120.0,
+            IntegrationRule::Simpson,
+        )
+        .unwrap();
+        let mass = w.mass.mass;
+        let awp = L * B;
+        w.damping.linear.z = Damping::heave_fraction(mass, RHO_SEAWATER, awp, 0.25);
+        w.damping.linear.x = mass * 0.15;
+        w.damping.linear.y = mass * 0.5;
+        w.damping.angular = Vec3::new(mass * 25.0, mass * 25.0, mass * 10.0);
+        w.run(60.0);
+        assert_eq!(w.clock.tick, 7200);
+        assert_eq!(
+            w.state_hash(),
+            0xb17d_eaa8_baf4_ec81,
+            "хеш Фазы 2 изменился!"
+        );
+        assert!((w.draft() - 1.0).abs() < 0.01);
+    }
+
+    /// Баржа с графом затопления (3 отсека) для тестов повреждений.
+    fn damaged_world() -> ShipWorld {
+        use crate::flooding::{Bulkhead, Compartment, FloodingNetwork};
+        let hull = Hull::barge("Баржа", L, B, D, 11);
+        let mp = MassProperties::new(RHO_SEAWATER * L * B * T, 1.5);
+        let mut w = ShipWorld::at_equilibrium(
+            hull,
+            mp,
+            RHO_SEAWATER,
+            1.0 / 120.0,
+            IntegrationRule::Trapezoid,
+        )
+        .unwrap();
+        w.damping.linear.z = Damping::heave_fraction(mp.mass, RHO_SEAWATER, L * B, 0.5);
+        w.damping.angular.x = 3e6;
+        let mut net = FloodingNetwork::new(T);
+        let l = L / 3.0;
+        net.add_compartment(Compartment::new("Корма", l, B, 0.0, D).at_x(-L / 2.0));
+        net.add_compartment(Compartment::new("Средний", l, B, 0.0, D).at_x(-L / 2.0 + l));
+        net.add_compartment(Compartment::new("Нос", l, B, 0.0, D).at_x(-L / 2.0 + 2.0 * l));
+        net.add_bulkhead(Bulkhead::new("ПБ-1", 0, 1, 1.5, 0.0));
+        net.add_bulkhead(Bulkhead::new("ПБ-2", 1, 2, 1.5, 0.0));
+        w.with_flooding(net, ImpactMaterials::default())
+    }
+
+    fn side_hit_event(t: f64) -> ImpactEvent {
+        ImpactEvent {
+            position: Vec3::new(0.0, B / 2.0, 0.5),
+            normal: Vec3::new(0.0, 1.0, 0.0),
+            velocity_ms: Vec3::new(0.0, -300.0, 0.0),
+            mass_kg: 20.0,
+            shape: crate::flooding::ImpactShape::Shell,
+            timestamp_s: t,
+        }
+    }
+
+    /// Детерминизм с затоплением: одинаковое попадание → идентичный хеш и последовательность.
+    #[test]
+    fn impact_simulation_is_deterministic() {
+        let mut a = damaged_world();
+        let mut b = damaged_world();
+        let oa = a.queue_impact(side_hit_event(0.0)).unwrap();
+        let ob = b.queue_impact(side_hit_event(0.0)).unwrap();
+        assert_eq!(oa.breaches, ob.breaches);
+        a.run(30.0);
+        b.run(30.0);
+        assert_eq!(a.state_hash(), b.state_hash());
+        let na = a.flooding.as_ref().unwrap();
+        let nb = b.flooding.as_ref().unwrap();
+        for (x, y) in na.compartments.iter().zip(&nb.compartments) {
+            assert_eq!(x.water.to_bits(), y.water.to_bits());
+        }
+    }
+
+    /// Очередь: главная пробоина сразу, осколки — в своё модельное время.
+    #[test]
+    fn pending_breaches_open_at_model_time() {
+        let mut w = damaged_world();
+        let out = w.queue_impact(side_hit_event(0.0)).unwrap();
+        assert!(out.breaches.len() >= 2);
+        // До первого шага осколки ещё в очереди (их время > 0).
+        let n_pending_before = w.pending_impacts.len();
+        assert!(n_pending_before >= 1);
+        w.step();
+        // Главная пробоина (t=0) открылась, осколки могли ещё лететь.
+        let net = w.flooding.as_ref().unwrap();
+        assert!(net.openings.iter().any(|o| o.kind == OpeningKind::Breach));
+        // После достаточного времени все пробоины открыты, очередь пуста.
+        w.run(5.0);
+        assert!(w.pending_impacts.is_empty());
+        let net = w.flooding.as_ref().unwrap();
+        assert_eq!(net.impact_log.len(), out.breaches.len());
+    }
+
+    /// Судно тонет по мере затопления: осадка растёт, вода прибывает.
+    #[test]
+    fn flooding_sinks_the_ship() {
+        let mut w = damaged_world();
+        let d0 = w.draft();
+        w.queue_impact(side_hit_event(0.0));
+        w.run(120.0);
+        let d1 = w.draft();
+        assert!(d1 > d0 + 0.05, "осадка должна расти: d0={d0} d1={d1}");
+        let net = w.flooding.as_ref().unwrap();
+        assert!(net.total_water() > 1.0);
+        assert!(w.hull_status >= HullStatus::Compromised);
+    }
+
+    /// DTO несёт затопление и ленту попаданий; без затопления поле flooding = None.
+    #[test]
+    fn ship_state_dto_carries_flooding() {
+        let mut w = damaged_world();
+        w.queue_impact(side_hit_event(0.0));
+        w.run(10.0);
+        let dto = crate::export::ship_state(&w);
+        let flood = dto.flooding.as_ref().expect("затопление подключено");
+        assert!(!flood.impact_log.is_empty());
+        assert!(flood.total_water_m3 > 0.0);
+        assert_eq!(flood.hull_status, w.hull_status.as_str());
+        // JSON-контракт: ключи для HUD.
+        let json = crate::export::to_json(&dto);
+        assert!(json.contains("impact_log") && json.contains("hull_status"));
+        // Без затопления flooding не сериализуется (Фаза 2).
+        let clean = world(0.1);
+        let dto2 = crate::export::ship_state(&clean);
+        assert!(dto2.flooding.is_none());
+        assert!(!crate::export::to_json(&dto2).contains("flooding"));
+    }
+
+    // ---------- ПАКЕТ 004: связка балки с симуляцией, разлом, replay ----------
+
+    /// Ослабленный корпус: середина (станции 9..=11) — обшивка 1 мм, шов 0.3.
+    fn weak_hull() -> Hull {
+        let mut hull = Hull::barge("Слабая баржа", L, B, D, 21);
+        for f in &mut hull.frames[9..=11] {
+            f.plate_thickness = 0.001;
+            f.weld_quality = 0.3;
+        }
+        hull
+    }
+
+    fn end_cargo() -> Vec<PointLoad> {
+        let mass = RHO_SEAWATER * L * B * T;
+        vec![
+            PointLoad::from_mass(-L / 2.0, mass * 0.5),
+            PointLoad::from_mass(L / 2.0, mass * 0.5),
+        ]
+    }
+
+    fn weak_structure_world() -> ShipWorld {
+        let mp = MassProperties::new(RHO_SEAWATER * L * B * T, 1.5);
+        let w = ShipWorld::at_equilibrium(
+            weak_hull(),
+            mp,
+            RHO_SEAWATER,
+            1.0 / 120.0,
+            IntegrationRule::Trapezoid,
+        )
+        .unwrap();
+        w.with_structure(end_cargo()).unwrap()
+    }
+
+    /// Разлом не заскриптован: балка в шаге симуляции рвёт только ослабленную зону.
+    #[test]
+    fn beam_coupling_ruptures_only_in_weak_zone() {
+        let mut w = weak_structure_world();
+        w.step();
+        let st = w.structure.as_ref().unwrap();
+        assert!(!st.log.is_empty(), "балка должна зафиксировать повреждения");
+        assert!(st.log.iter().any(|e| e.kind == DamageKind::Rupture));
+        for e in &st.log {
+            assert!(
+                (9..=11).contains(&e.station_index),
+                "событие вне слабой зоны: {e:?}"
+            );
+        }
+        // Разрыв отражён в состоянии балки.
+        assert!(!st.beam.rupture_stations().is_empty());
+    }
+
+    /// Разрыв сечения открывает пробоину по линии разрыва → отсек затапливается.
+    #[test]
+    fn rupture_opens_breach_and_floods() {
+        use crate::flooding::Compartment;
+        let mp = MassProperties::new(RHO_SEAWATER * L * B * T, 1.5);
+        let w = ShipWorld::at_equilibrium(
+            weak_hull(),
+            mp,
+            RHO_SEAWATER,
+            1.0 / 120.0,
+            IntegrationRule::Trapezoid,
+        )
+        .unwrap();
+        let mut net = FloodingNetwork::new(T);
+        let l = L / 3.0;
+        net.add_compartment(Compartment::new("Корма", l, B, 0.0, D).at_x(-L / 2.0));
+        net.add_compartment(Compartment::new("Средний", l, B, 0.0, D).at_x(-L / 2.0 + l));
+        net.add_compartment(Compartment::new("Нос", l, B, 0.0, D).at_x(-L / 2.0 + 2.0 * l));
+        let mut w = w
+            .with_flooding(net, ImpactMaterials::default())
+            .with_structure(end_cargo())
+            .unwrap();
+        w.step();
+        assert!(
+            w.flooding
+                .as_ref()
+                .unwrap()
+                .openings
+                .iter()
+                .any(|o| o.kind == OpeningKind::Breach),
+            "разрыв должен открыть пробоину"
+        );
+        w.run(5.0);
+        assert!(
+            w.flooding.as_ref().unwrap().total_water() > 0.0,
+            "отсек должен затопиться"
+        );
+    }
+
+    /// Детерминизм с прочностью: одинаковый мир → идентичный хеш после прогона.
+    #[test]
+    fn structure_simulation_is_deterministic() {
+        let mut a = weak_structure_world();
+        let mut b = weak_structure_world();
+        a.run(10.0);
+        b.run(10.0);
+        assert_eq!(a.state_hash(), b.state_hash());
+        let sa = a.structure.as_ref().unwrap();
+        let sb = b.structure.as_ref().unwrap();
+        assert_eq!(sa.log, sb.log);
+    }
+
+    /// Сегменты после разрыва наследуют скорость тела в своём ЦТ: v + ω×r.
+    #[test]
+    fn breakup_segments_inherit_velocity() {
+        let mut w = weak_structure_world();
+        w.step();
+        w.body.velocity = Vec3::new(1.0, 0.0, -0.5);
+        w.body.angular_velocity = Vec3::new(0.0, 0.1, 0.0);
+        let segs = w.breakup_segments();
+        assert!(segs.len() >= 2, "разрыв делит корпус на сегменты");
+        // Масса сегментов ≈ полный вес балки / g.
+        let total: f64 = segs.iter().map(|s| s.mass_kg).sum();
+        let st = w.structure.as_ref().unwrap();
+        let xs: Vec<f64> = st.beam.stations.iter().map(|s| s.x).collect();
+        let wpm: Vec<f64> = st.beam.stations.iter().map(|s| s.weight_per_m).collect();
+        let full = crate::hydrostatics::integrate(&xs, &wpm, IntegrationRule::Trapezoid).unwrap()
+            / GRAVITY;
+        assert!((total - full).abs() < 1e-6 * full, "{total} vs {full}");
+        // Кинематическое наследование скорости для каждого сегмента.
+        for s in &segs {
+            let cg_ship = Vec3::new(s.cg_ship[0], s.cg_ship[1], s.cg_ship[2]);
+            let cg_world = w.origin_world() + w.body.orientation.transform_vector(&cg_ship);
+            let r = cg_world - w.body.position;
+            let v_exp = w.body.velocity + w.body.angular_velocity.cross(&r);
+            assert!((s.velocity[0] - v_exp.x).abs() < 1e-9);
+            assert!((s.velocity[1] - v_exp.y).abs() < 1e-9);
+            assert!((s.velocity[2] - v_exp.z).abs() < 1e-9);
+        }
+    }
+
+    /// DTO несёт прочность и сегменты; без прочности поле structural = None.
+    #[test]
+    fn ship_state_dto_carries_structural() {
+        let mut w = weak_structure_world();
+        w.step();
+        let dto = crate::export::ship_state(&w);
+        assert!(dto.structural.is_some());
+        assert!(!dto.breakup_segments.is_empty());
+        let json = crate::export::to_json(&dto);
+        assert!(json.contains("structural") && json.contains("utilization"));
+        assert!(json.contains("breakup_segments"));
+        // Без прочности structural не сериализуется (Фаза 2).
+        let clean = world(0.1);
+        let dto2 = crate::export::ship_state(&clean);
+        assert!(dto2.structural.is_none());
+        assert!(dto2.breakup_segments.is_empty());
+        let j2 = crate::export::to_json(&dto2);
+        assert!(!j2.contains("structural") && !j2.contains("breakup_segments"));
+    }
+
+    /// ПАКЕТ 010: сценарий приёмки Фазы 5 в конвенциях моста (Simpson, граф как
+    /// blueprints/barge_flooding.json): ослабленная баржа 21 станция + концевой
+    /// груз → разлом только в слабой зоне на первом шаге → обломки принимают
+    /// воду через срезы; детерминизм хеша. Защищает числа GDScript-приёмки
+    /// `tests/acceptance_phase5_scene.gd` (часть A) на уровне ядра.
+    #[test]
+    fn phase5_breakup_scenario_simpson() {
+        use crate::flooding::{Compartment, FloodingNetwork, ImpactMaterials};
+        let build = || {
+            let mut hull = Hull::barge("Слабая баржа", L, B, D, 21);
+            for f in &mut hull.frames[9..=11] {
+                f.plate_thickness = 0.001;
+                f.weld_quality = 0.3;
+            }
+            let mp = MassProperties::new(RHO_SEAWATER * L * B * T, 1.5);
+            let w = ShipWorld::at_equilibrium(
+                hull,
+                mp,
+                RHO_SEAWATER,
+                1.0 / 120.0,
+                IntegrationRule::Simpson,
+            )
+            .unwrap();
+            let mut net = FloodingNetwork::new(T);
+            let l = L / 3.0;
+            net.add_compartment(Compartment::new("Корма", l, B, 0.0, D).at_x(-L / 2.0));
+            net.add_compartment(Compartment::new("Средний", l, B, 0.0, D).at_x(-L / 2.0 + l));
+            net.add_compartment(Compartment::new("Нос", l, B, 0.0, D).at_x(-L / 2.0 + 2.0 * l));
+            let m = w.mass.mass;
+            // Концевой груз 2×0.7·m (86.1 т): на Simpson момент меньше, чем на
+            // трапециях (вес концов h/3 против h/2) — 0.5 даёт лишь трещины.
+            // 0.7 → max_u ≈ 1.84 > 1.6 (ultimate/yield) с запасом.
+            let cargo = vec![
+                PointLoad::from_mass(-L / 2.0, m * 0.7),
+                PointLoad::from_mass(L / 2.0, m * 0.7),
+            ];
+            w.with_flooding(net, ImpactMaterials::default())
+                .with_structure(cargo)
+                .unwrap()
+                .with_breakup()
+        };
+        let mut w = build();
+        w.step();
+        assert!(
+            w.debris.is_some(),
+            "разлом должен произойти на первом шаге (Simpson)"
+        );
+        let st = w.structure.as_ref().unwrap();
+        assert!(st.log.iter().any(|e| e.kind == DamageKind::Rupture));
+        for e in &st.log {
+            assert!(
+                (9..=11).contains(&e.station_index),
+                "событие вне слабой зоны: {e:?}"
+            );
+        }
+        let n_frag = w.debris.as_ref().unwrap().fragments.len();
+        assert!(
+            (2..=4).contains(&n_frag),
+            "фрагментов 2..4, получено {n_frag}"
+        );
+        w.run(5.0);
+        let field = w.debris.as_ref().unwrap();
+        assert!(
+            field.total_water() > 0.0,
+            "срезы открыты морю — обломки принимают воду"
+        );
+        assert_eq!(w.clock.tick, 601);
+        let mut b = build();
+        b.step();
+        b.run(5.0);
+        assert_eq!(
+            w.state_hash(),
+            b.state_hash(),
+            "детерминизм сценария Фазы 5"
+        );
+    }
+
+    /// ПАКЕТ 009: таймлайн приёмочного сценария Damage Control Console.
+    /// GDScript-приёмка `tests/acceptance_phase4_scene.gd` (часть B) повторяет
+    /// этот сценарий через мост; здесь защищены сами числа сценария:
+    /// пробоина 0.06 м² в днище среднего → уровень 0.1 м (отметка двери) на
+    /// t ≈ 21.5 с → переток в корму; дверь (5 с) замораживает корму; насос
+    /// (10 с) снижает дебит на ~0.08 м³/с; клапан контрзатопления (90 с)
+    /// снова наполняет корму. Граф — как blueprints/barge_flooding.json.
+    #[test]
+    fn phase4_dc_console_scenario_timeline() {
+        use crate::flooding::{
+            Bulkhead, Compartment, FloodingNetwork, ImpactMaterials, Opening, OpeningKind, Port,
+            Pump,
+        };
+        let hull = Hull::barge("Баржа", L, B, D, 11);
+        let mp = MassProperties::new(RHO_SEAWATER * L * B * T, 1.5);
+        let mut w = ShipWorld::at_equilibrium(
+            hull,
+            mp,
+            RHO_SEAWATER,
+            1.0 / 120.0,
+            IntegrationRule::Simpson,
+        )
+        .unwrap();
+        let mass = w.mass.mass;
+        w.damping.linear.z = Damping::heave_fraction(mass, RHO_SEAWATER, L * B, 0.25);
+
+        let mut net = FloodingNetwork::new(T);
+        let l = L / 3.0;
+        let aft = net.add_compartment(Compartment::new("Корма", l, B, 0.0, D).at_x(-L / 2.0));
+        let mid = net.add_compartment(Compartment::new("Средний", l, B, 0.0, D).at_x(-L / 2.0 + l));
+        let nose =
+            net.add_compartment(Compartment::new("Нос", l, B, 0.0, D).at_x(-L / 2.0 + 2.0 * l));
+        net.add_bulkhead(Bulkhead::new("ПБ-1", aft, mid, 1.5, 0.0));
+        net.add_bulkhead(Bulkhead::new("ПБ-2", mid, nose, 1.5, 0.0));
+        net.add_opening(Opening::new(
+            "Дверь в корму",
+            Port::Compartment(mid),
+            Port::Compartment(aft),
+            0.4,
+            0.1,
+            OpeningKind::Door,
+        ));
+        net.add_opening(
+            Opening::new(
+                "Контрзатопление",
+                Port::Sea,
+                Port::Compartment(aft),
+                0.05,
+                0.2,
+                OpeningKind::Valve,
+            )
+            .closed(),
+        );
+        net.add_pump(Pump::new("Носовой насос", nose, Port::Sea, 0.08, 6_000.0));
+        net.add_pump(Pump::new("Средний насос", mid, Port::Sea, 0.08, 6_000.0));
+        let mut w = w.with_flooding(net, ImpactMaterials::default());
+
+        let water = |w: &ShipWorld, c: usize| w.flooding.as_ref().unwrap().compartments[c].water;
+        let flow = |w: &ShipWorld, c: usize| {
+            w.flooding
+                .as_ref()
+                .unwrap()
+                .last_net_flow
+                .get(c)
+                .copied()
+                .unwrap_or(0.0)
+        };
+
+        // Контролируемая пробоина в днище среднего (как CLI flood / F6 в сцене).
+        let br = w.flooding.as_mut().unwrap().breach(mid, 0.06, 0.0);
+        assert_eq!(br, 2);
+        w.run(30.0); // t = 30: уровень среднего > 0.1 м, переток через дверь пошёл
+        assert!(water(&w, aft) > 0.0, "переток в корму через открытую дверь");
+        assert!(water(&w, mid) > 0.1);
+
+        // Дверь: приказ на t=30 (тик 3600), задержка 5 с. Исполнение — в шаге,
+        // НАЧИНАЮЩЕМСЯ на тике 4200 (tick_orders до инкремента тика), поэтому
+        // после run(5.0) дверь ещё открыта, а после дополнительного step — закрыта.
+        w.queue_order(
+            Order::SetOpening {
+                index: 0,
+                open: false,
+            },
+            5.0,
+        )
+        .unwrap();
+        w.run(5.0);
+        assert!(
+            w.flooding.as_ref().unwrap().openings[0].open,
+            "до шага исполнения"
+        );
+        w.step(); // тик 4201: приказ исполнен
+        assert!(!w.flooding.as_ref().unwrap().openings[0].open);
+        w.run(5.0); // t ≈ 40
+        let w40 = water(&w, aft);
+        assert!(w40 > 0.0);
+        w.run(20.0); // t ≈ 60: корма заморожена (дверь закрыта, клапан закрыт)
+        assert!((water(&w, aft) - w40).abs() < 1e-9, "корма не меняется");
+        assert!(
+            w.flooding.as_ref().unwrap().compartments[mid].level() < 1.5,
+            "напор на переборку ниже предела"
+        );
+        let flow60 = flow(&w, mid);
+
+        // Насос среднего: приказ на t≈60, задержка 10 с → включён через 10 с + 1 тик.
+        w.queue_order(Order::SetPump { index: 1, on: true }, 10.0)
+            .unwrap();
+        w.run(10.0);
+        w.step();
+        assert!(w.flooding.as_ref().unwrap().pumps[1].on);
+        w.run(10.0); // t ≈ 80
+        let flow80 = flow(&w, mid);
+        assert!(
+            flow80 < flow60 - 0.05,
+            "насос снизил дебит: {flow60:.4} → {flow80:.4}"
+        );
+
+        // Контрзатопление: клапан море→корма, приказ на t≈80, задержка 90 с.
+        w.queue_order(
+            Order::SetOpening {
+                index: 1,
+                open: true,
+            },
+            90.0,
+        )
+        .unwrap();
+        w.run(90.0);
+        // До шага исполнения клапан закрыт, корма заморожена. Сам шаг исполнения
+        // открывает клапан И сразу пропускает воду (tick_orders до tick_damage).
+        let aft170 = water(&w, aft);
+        assert!((aft170 - w40).abs() < 1e-9, "до клапана корма заморожена");
+        assert!(!w.flooding.as_ref().unwrap().openings[1].open);
+        w.step();
+        assert!(w.flooding.as_ref().unwrap().openings[1].open);
+        w.run(10.0); // t ≈ 180
+        assert!(
+            water(&w, aft) > aft170 + 0.1,
+            "контрзатопление наполняет корму"
+        );
+        assert_eq!(w.clock.tick, 21603);
     }
 }

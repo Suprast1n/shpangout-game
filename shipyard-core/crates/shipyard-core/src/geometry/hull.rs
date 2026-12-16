@@ -101,7 +101,9 @@ impl Hull {
                 return Err(CoreError::Invalid("толщина обшивки должна быть > 0"));
             }
             if !(0.0..=1.0).contains(&f.weld_quality) {
-                return Err(CoreError::Invalid("качество шва должно быть в диапазоне 0..1"));
+                return Err(CoreError::Invalid(
+                    "качество шва должно быть в диапазоне 0..1",
+                ));
             }
         }
         Ok(())
@@ -145,7 +147,11 @@ impl Hull {
     /// Полный замкнутый объём корпуса (запас плавучести), м³, правило трапеций.
     pub fn enclosed_volume(&self) -> f64 {
         let xs = self.stations();
-        let areas: Vec<f64> = self.frames.iter().map(|f| super::area(&f.section)).collect();
+        let areas: Vec<f64> = self
+            .frames
+            .iter()
+            .map(|f| super::area(&f.section))
+            .collect();
         crate::hydrostatics::integrate(&xs, &areas, crate::hydrostatics::IntegrationRule::Trapezoid)
             .unwrap_or(0.0)
     }

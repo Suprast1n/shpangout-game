@@ -116,7 +116,11 @@ mod tests {
         let i_exp = t * b * h * h / 2.0 + t * h.powi(3) / 6.0;
         assert!((s.area - a_exp).abs() < 1e-12);
         assert!((s.centroid.y - h / 2.0).abs() < 1e-12);
-        assert!((s.i_about_x - i_exp).abs() < 1e-12, "I={} exp={i_exp}", s.i_about_x);
+        assert!(
+            (s.i_about_x - i_exp).abs() < 1e-12,
+            "I={} exp={i_exp}",
+            s.i_about_x
+        );
         assert!((s.z_deck - i_exp / (h / 2.0)).abs() < 1e-12);
         assert!((s.z_keel - s.z_deck).abs() < 1e-12);
         // Вертикальная ось: I_y = t·h·b²/2 + t·b³/6.

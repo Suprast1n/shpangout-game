@@ -7,6 +7,7 @@ mod hull;
 mod loft;
 mod point;
 mod polygon;
+mod presets;
 
 pub use clip::{chord_eps, clip_half_plane, waterline_chords, HalfPlane};
 pub use hull::{CompartmentId, Frame, Hull};
@@ -16,6 +17,7 @@ pub use polygon::{
     area, bounds, centroid, mirror_starboard_half, perimeter, second_moments, section_properties,
     signed_area, Bounds, SecondMoments, SectionProperties,
 };
+pub use presets::{preset, preset_names};
 
 #[cfg(test)]
 mod tests {

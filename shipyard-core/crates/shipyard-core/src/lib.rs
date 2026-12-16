@@ -1,5 +1,11 @@
 #![deny(unsafe_code)]
 #![warn(missing_debug_implementations)]
+// Отрицённые сравнения `!(x > y)` в валидации ввода — намеренная идиома: они отвергают
+// и NaN, и выход за диапазон (NaN ложен в любом сравнении). Переписывание на
+// partial_cmp/is_nan многословнее без выигрыша в понятности, а семантика (NaN/±inf)
+// должна остаться точной. Стиль-линт осознанно разрешён на уровне крейта (ПАКЕТ 006);
+// на корректность он не влияет.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
 //! # shipyard-core — физическое ядро «Шпангоут: Корпус и катастрофа»
 //!
 //! Движконезависимое, детерминированное ядро. Никакого рендера, никакого времени
@@ -35,11 +41,13 @@ pub mod hydrostatics;
 pub mod materials;
 pub mod simulation;
 pub mod structure;
+pub mod wave;
 
 pub use error::{CoreError, Result};
 pub use geometry::{loft, LoftMesh};
 pub use geometry::{Frame, Hull, Point2D, SectionProperties};
 pub use hydrostatics::{Hydrostatics, MassProperties, WaterPlane};
+pub use wave::{Spectrum, SpectrumModel, WaveComponent, WaveField, WaveUniforms};
 
 /// Стандартное ускорение свободного падения, м/с².
 pub const GRAVITY: f64 = 9.80665;
@@ -62,7 +70,10 @@ pub mod numeric {
 
 pub mod prelude {
     pub use crate::error::{CoreError, Result};
-    pub use crate::flooding::{Compartment, FloodingNetwork, Opening, OpeningKind, Port, Pump};
+    pub use crate::flooding::{
+        apply_impacts, compute_impacts, Compartment, FloodingNetwork, HullStatus, ImpactEvent,
+        ImpactField, ImpactMaterials, ImpactShape, Opening, OpeningKind, Port, Pump,
+    };
     pub use crate::geometry::{
         area, centroid, clip_half_plane, loft, section_properties, HalfPlane, LoftMesh, Point2D,
         SectionProperties,
@@ -72,7 +83,12 @@ pub mod prelude {
         MassProperties, SeaSurface, WaterPlane,
     };
     pub use crate::materials::Material;
-    pub use crate::simulation::{FixedClock, RigidBody6, ShipWorld};
-    pub use crate::structure::{BeamModel, PointLoad};
+    pub use crate::simulation::{
+        record, replay, BlackBox, DebrisField, FixedClock, Order, OrderRecord, ReplayInput,
+        ReplayLog, RigidBody6, ScheduledInput, ScheduledOrder, ShipWorld, StructuralEvent,
+        StructureState,
+    };
+    pub use crate::structure::{BeamModel, DamageKind, PointLoad, SectionDamage};
+    pub use crate::wave::{Spectrum, SpectrumModel, WaveComponent, WaveField, WaveUniforms};
     pub use crate::{Frame, Hull, GRAVITY, RHO_SEAWATER};
 }
