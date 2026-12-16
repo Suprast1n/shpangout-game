@@ -311,6 +311,43 @@ mod tests {
     }
 
     #[test]
+    fn door_command_operates_every_slice_and_decor_leaves_the_gap_open() {
+        let mut h = Hull::barge("тест", 20., 6., 3., 11);
+        let mut w = sample();
+        w.blocks[0].kind = Component::Door;
+        w.blocks.push(Block {
+            id: 2,
+            kind: Component::Decor,
+            size: [5, 5, 5],
+            at: [50, 0, 50],
+            ..w.blocks[0].clone()
+        });
+        h.parts.push(Part {
+            kind: Tool::Floor,
+            a: [-10., -3., 3.],
+            b: [0., 0., 3.],
+            material: Stock::Wood,
+        });
+        h.workbench = Some(w);
+        let mut n = FloodingNetwork::from_design(&h, 1.).unwrap();
+        let indices: Vec<_> = n
+            .openings
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.component_id == Some(1))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(indices.len(), 2);
+        assert!(indices.iter().all(|i| !n.openings[*i].open));
+        crate::simulation::Order::SetOpening {
+            index: indices[0],
+            open: true,
+        }
+        .apply(&mut n);
+        assert!(indices.iter().all(|i| n.openings[*i].open));
+    }
+
+    #[test]
     fn no_overlaps_or_dangling_links_and_power_reaches_pump() {
         let mut w = sample();
         w.blocks[0].size = [25, 25, 25];

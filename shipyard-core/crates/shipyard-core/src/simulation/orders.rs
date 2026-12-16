@@ -39,6 +39,14 @@ impl Order {
             Order::SetOpening { index, open } => {
                 let o = net.openings.get_mut(*index)?;
                 o.open = *open;
+                let name = o.name.clone();
+                if let Some(id) = o.component_id {
+                    for slice in &mut net.openings {
+                        if slice.component_id == Some(id) {
+                            slice.open = *open;
+                        }
+                    }
+                }
                 Some(format!(
                     "{}: «{}»",
                     if *open {
@@ -46,7 +54,7 @@ impl Order {
                     } else {
                         "Закрыто"
                     },
-                    o.name
+                    name
                 ))
             }
             Order::SetPump { index, on } => {

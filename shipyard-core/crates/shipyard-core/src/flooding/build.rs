@@ -205,13 +205,26 @@ impl FloodingNetwork {
                             .rev()
                             .find(|c| c.bottom <= p.a[2] && p.a[2] <= c.top)
                         {
-                            net.add_pump(Pump::new(
+                            let mut pump = Pump::new(
                                 format!("Насос №{}", id + 1),
                                 *id,
                                 Port::Sea,
                                 0.08,
                                 6000.,
-                            ));
+                            );
+                            if let Some(w) = &hull.workbench {
+                                use crate::geometry::{Channel, Component};
+                                if let Some(b) = w
+                                    .blocks
+                                    .iter()
+                                    .find(|b| b.kind == Component::Pump && b.center() == p.a)
+                                {
+                                    pump.name = b.name.clone();
+                                    pump.on = b.active
+                                        || w.connected(b.id, Channel::Bool, Component::Switch);
+                                }
+                            }
+                            net.add_pump(pump);
                         }
                     }
                 }
@@ -236,8 +249,8 @@ impl FloodingNetwork {
         if let Some(w) = &hull.workbench {
             use crate::geometry::{Channel, Component};
             for b in &w.blocks {
-                let on = b.active || w.connected(b.id, Channel::Bool, Component::Switch);
                 if matches!(b.kind, Component::Door | Component::Hatch) {
+                    let on = b.active || w.connected(b.id, Channel::Bool, Component::Switch);
                     for o in &mut net.openings {
                         let Some([x, y]) = o.xy else {
                             continue;
@@ -252,6 +265,7 @@ impl FloodingNetwork {
                         {
                             o.open = on;
                             o.name = b.name.clone();
+                            o.component_id = Some(b.id);
                         }
                     }
                 }

@@ -154,6 +154,8 @@ pub struct FloodingSnapshot {
 /// Отверстие графа затопления для консоли (ПАКЕТ 009).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OpeningDto {
+    #[serde(default)]
+    pub component_id: Option<u32>,
     pub index: usize,
     pub name: String,
     /// breach | door | hatch | valve | vent | bulkhead_rupture.
@@ -554,6 +556,7 @@ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> Floodi
                 effective_area_m2: o.effective_area(),
                 flow_m3s: o.moved,
                 cracked: o.cracked,
+                component_id: o.component_id,
                 z_m: o.z,
                 a: port_code(o.a),
                 b: port_code(o.b),

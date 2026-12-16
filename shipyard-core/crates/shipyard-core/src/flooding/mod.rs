@@ -283,6 +283,8 @@ pub struct Opening {
     pub glazing_pa: Option<[f64; 2]>,
     #[serde(default)]
     pub cracked: bool,
+    #[serde(default)]
+    pub component_id: Option<u32>,
     #[serde(skip)]
     pub wave: f64,
     #[serde(skip)]
@@ -319,6 +321,7 @@ impl Opening {
             span: 0.,
             glazing_pa: None,
             cracked: false,
+            component_id: None,
             wave: 0.,
             moved: 0.,
             first_flow: false,
