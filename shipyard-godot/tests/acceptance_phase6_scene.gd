@@ -4,6 +4,7 @@ func _ready() -> void:
 	call_deferred("_exercise")
 
 func _exercise() -> void:
+	TrialSession.save_path = "user://acceptance-trial.save"
 	var tree := get_tree()
 	tree.root.size = Vector2i(1280, 720)
 	tree.root.gui_embed_subwindows = true
@@ -47,10 +48,66 @@ func _exercise() -> void:
 	ok = ok and FileAccess.get_file_as_string(path) == trial.ship.replay_log()
 	DirAccess.remove_absolute(path)
 	ok = ok and JSON.parse_string(trial.ship.replay_verify()).ok
+	# Меняем погоду и сохраняем с отложенным приказом, затем загружаем из меню.
+	trial.weather_button.pressed.emit()
+	var weather = trial.weather_dialog
+	weather.weather.select(2)
+	weather.weather.item_selected.emit(2)
+	weather.direction.get_line_edit().text = "135"
+	weather.seed_field.get_line_edit().text = "1729"
+	weather.confirmed.emit()
+	weather.hide()
+	var settings = JSON.parse_string(trial.ship.active_weather())
+	ok = ok and settings.get("seed") == "1729" and is_equal_approx(settings.direction, 135.0)
+	ok = ok and trial.ship.wave_count() == 32 and settings.height >= 2.5 and settings.height < 4.0
+	trial.ship.advance_ticks(120)
+	trial._process(0.0)
+	var mat: ShaderMaterial = trial.ocean.mesh.material
+	ok = ok and mat.get_shader_parameter("wave_count") == 32
+	ok = ok and is_equal_approx(mat.get_shader_parameter("sim_time"), trial.ship.simulation_time())
+	trial.ship.make_breach(1, 0.06, 0.0)
+	var ordered: bool = trial.ship.order_pump(1, true, 0.5)
+	var before: String = trial.ship.trial_save()
+	var frames: String = trial.ship.blackbox_report()
+	var waves: String = trial.ship.wave_uniforms_json()
+	var saved_tick: int = trial.ship.tick()
+	trial.save_button.pressed.emit()
+	ok = ok and ordered and FileAccess.file_exists(TrialSession.save_path)
+	# Неизвестная версия и битый JSON не должны менять работающий мир.
+	var invalid := before.replace('"version":1', '"version":0')
+	ok = ok and not trial.ship.load_trial(invalid)
+	ok = ok and not trial.ship.load_trial("{") and trial.ship.trial_save() == before
+	trial.ship.advance_ticks(120)
+	var continued: String = trial.ship.replay_log()
+	var future: String = trial.ship.blackbox_report()
+	trial._confirm_main_menu()
+	trial.get_node("ReturnToMenu").confirmed.emit()
+	await tree.scene_changed
+	ok = ok and not tree.current_scene.get_node("%Resume").disabled
+	tree.current_scene.get_node("%Resume").pressed.emit()
+	await tree.scene_changed
+	trial = tree.current_scene
+	await tree.physics_frame
+	ok = ok and not trial.ship.can_process() and trial.ship.tick() == saved_tick
+	ok = ok and TrialSession.blueprint == original and trial.ship.trial_save() == before
+	ok = ok and trial.ship.blackbox_report() == frames and trial.ship.wave_uniforms_json() == waves
+	trial.ship.advance_ticks(120)
+	ok = ok and trial.ship.replay_log() == continued and trial.ship.blackbox_report() == future
+	ok = ok and JSON.parse_string(trial.ship.replay_verify()).ok
+	trial._set_weather(0.0, 0.0, 0)
+	ok = ok and trial.ship.wave_count() == 0
+	# Обрезанный файл не должен менять сцену.
+	var damaged := FileAccess.open(TrialSession.save_path, FileAccess.WRITE)
+	damaged.store_string("incomplete")
+	damaged.close()
+	ok = ok and TrialSession.resume_trial() == ERR_FILE_CORRUPT
+	DirAccess.remove_absolute(TrialSession.save_path)
+	print("P6: save/resume, storm, pending pump, 120 future ticks: ", ok)
+	var resumed_tick: int = trial.ship.tick()
 	trial.pause_button.pressed.emit()
 	await tree.physics_frame
 	await tree.physics_frame
-	ok = ok and trial.ship.tick() > tick
+	ok = ok and trial.ship.tick() > resumed_tick
 	tree.reload_current_scene()
 	await tree.scene_changed
 	ok = ok and TrialSession.blueprint == original and tree.current_scene.ship.tick() == 0
@@ -68,6 +125,34 @@ func _exercise() -> void:
 	tree.current_scene.get_node("%Sandbox").pressed.emit()
 	await tree.scene_changed
 	ok = ok and absf(tree.current_scene.ship.draft() - 1.0) < 1e-6
+	trial = tree.current_scene
+	trial._toggle_pause()
+	trial._set_weather(8, 90, 12)
+	trial.ship.advance_ticks(12)
+	trial.save_button.pressed.emit()
+	var sandbox: String = trial.ship.trial_save()
+	trial._confirm_main_menu()
+	trial.get_node("ReturnToMenu").confirmed.emit()
+	await tree.scene_changed
+	tree.current_scene.get_node("%Resume").pressed.emit()
+	await tree.scene_changed
+	trial = tree.current_scene
+	ok = ok and TrialSession.mode == "sandbox" and TrialSession.blueprint.is_empty()
+	ok = ok and trial.ship.trial_save() == sandbox and not trial.ship.can_process()
+	trial._load_weak_demo()
+	trial.ship.advance_ticks(12)
+	trial.save_button.pressed.emit()
+	var broken: String = trial.ship.trial_save()
+	trial._confirm_main_menu()
+	trial.get_node("ReturnToMenu").confirmed.emit()
+	await tree.scene_changed
+	tree.current_scene.get_node("%Resume").pressed.emit()
+	await tree.scene_changed
+	trial = tree.current_scene
+	ok = ok and trial.ship.is_broken() and trial._debris_built and not trial.hull.visible
+	ok = ok and trial.ship.trial_save() == broken and TrialSession.mode == "demo"
+	DirAccess.remove_absolute(TrialSession.save_path)
+	print("P6: sandbox and breakup restore: ", ok)
 	tree.current_scene._confirm_main_menu()
 	tree.current_scene.get_node("ReturnToMenu").confirmed.emit()
 	await tree.scene_changed
