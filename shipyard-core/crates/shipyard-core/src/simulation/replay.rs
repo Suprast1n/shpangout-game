@@ -62,16 +62,14 @@ pub struct ReplayVerification {
 }
 
 impl ReplayInput {
-    fn apply(&self, world: &mut ShipWorld) {
+    pub(super) fn apply(&self, world: &mut ShipWorld) -> bool {
         match self {
             ReplayInput::Impact(e) => {
-                world.queue_impact(*e);
+                return world.queue_impact(*e).is_some();
             }
             ReplayInput::Controls(c) => world.controls = *c,
             ReplayInput::Order { order, delay_s } => {
-                // Результат игнорируется: при идентичном мире приказ ставится так же,
-                // а расхождение поймала бы покадровая хеш-сверка.
-                let _ = world.queue_order(*order, *delay_s);
+                return world.queue_order(*order, *delay_s).is_ok();
             }
             ReplayInput::ShiftCargo { weight_kg, dy_m } => {
                 world.mass = world.mass.shift_cargo_transverse(*weight_kg, *dy_m);
@@ -85,13 +83,16 @@ impl ReplayInput {
                 if let Some(net) = world.flooding.as_mut() {
                     if *compartment < net.compartments.len() {
                         net.breach(*compartment, *area_m2, *z_m);
+                        return true;
                     }
                 }
+                return false;
             }
             ReplayInput::Sea(s) => world.sea = *s,
             ReplayInput::WaveSpectrum(spec) => world.set_wave_field(spec.generate()),
             ReplayInput::ClearWaveField => world.clear_wave_field(),
         }
+        true
     }
 }
 
@@ -164,6 +165,60 @@ mod tests {
         net.add_compartment(Compartment::new("Средний", l, 6.0, 0.0, 3.0).at_x(-10.0 + l));
         net.add_compartment(Compartment::new("Нос", l, 6.0, 0.0, 3.0).at_x(-10.0 + 2.0 * l));
         w.with_flooding(net, ImpactMaterials::default())
+    }
+
+    #[test]
+    fn resume_preserves_last_unstepped_commands_and_recorder() {
+        let mut live = build();
+        let mut log = record(&mut live, 24, &[]);
+        let spec = Spectrum {
+            mean_direction: 1.25,
+            ..Spectrum::default()
+        };
+        for input in [
+            ReplayInput::WaveSpectrum(spec),
+            ReplayInput::MakeBreach {
+                compartment: 1,
+                area_m2: 0.06,
+                z_m: 0.0,
+            },
+            ReplayInput::Order {
+                order: Order::SetOpening {
+                    index: 0,
+                    open: false,
+                },
+                delay_s: 0.25,
+            },
+        ] {
+            assert!(input.apply(&mut live));
+            log.inputs.push(ScheduledInput { tick: 24, input });
+        }
+        let json = serde_json::to_string(&log).unwrap();
+        let decoded: ReplayLog = serde_json::from_str(&json).unwrap();
+        let mut restored = build();
+        let recorder = decoded.resume(&mut restored, 12).unwrap();
+        assert_eq!(recorder.frames.len(), 2);
+        assert_eq!(restored.clock.tick, 24);
+        for _ in 0..120 {
+            assert_eq!(restored.state_hash(), live.state_hash());
+            live.step();
+            restored.step();
+        }
+    }
+
+    #[test]
+    fn resume_rejects_bad_hash_and_unsorted_inputs() {
+        let mut log = record(&mut build(), 4, &[]);
+        log.hashes[1] ^= 1;
+        assert!(log.resume(&mut build(), 1).unwrap_err().contains("шаге 2"));
+        log.hashes[1] ^= 1;
+        for tick in [3, 1] {
+            log.inputs.push(ScheduledInput {
+                tick,
+                input: ReplayInput::ClearWaveField,
+            });
+        }
+        assert!(log.resume(&mut build(), 1).is_err());
     }
 
     fn hit(t: f64) -> ImpactEvent {

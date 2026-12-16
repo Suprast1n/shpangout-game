@@ -1,0 +1,91 @@
+//! Versioned trial saves. Replay rebuilds transient state (including the black box
+//! event cursors) without serializing the internals of the physics engine.
+use super::{BlackBox, ReplayInput, ReplayLog, ShipWorld};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorldRecipe {
+    pub blueprint_json: String,
+    pub mass_kg: f64,
+    pub kg: f64,
+    pub flooding_json: Option<String>,
+    pub cargo_json: Option<String>,
+    pub breakup: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TrialSave {
+    pub version: u32,
+    pub recipe: WorldRecipe,
+    pub log: ReplayLog,
+    pub stride: u64,
+    pub frame_remainder: f64,
+    pub current_hash: u64,
+    pub last_impact: Option<String>,
+}
+
+impl TrialSave {
+    pub const VERSION: u32 = 1;
+
+    pub fn decode(json: &str) -> Result<Self, String> {
+        let save: Self = serde_json::from_str(json).map_err(|e| format!("Файл испытания: {e}"))?;
+        if save.version != Self::VERSION {
+            return Err("Несовместимая версия испытания".into());
+        }
+        if save.recipe.mass_kg <= 0.0 || save.stride == 0 || save.frame_remainder < 0.0 {
+            return Err("Неверные параметры испытания".into());
+        }
+        Ok(save)
+    }
+
+    pub fn restore(&self, mut world: ShipWorld) -> Result<(ShipWorld, BlackBox), String> {
+        if self.frame_remainder > world.clock.dt * f64::from(world.clock.max_steps_per_frame) {
+            return Err("Некорректный остаток времени".into());
+        }
+        let recorder = self.log.resume(&mut world, self.stride)?;
+        if world.state_hash() != self.current_hash {
+            return Err("Итоговое состояние испытания не совпало".into());
+        }
+        Ok((world, recorder))
+    }
+}
+
+impl ReplayLog {
+    /// Walk inputs once. Commands issued while paused after the last completed
+    /// step belong to the current tick and must not advance the clock.
+    pub fn resume(&self, world: &mut ShipWorld, stride: u64) -> Result<BlackBox, String> {
+        if stride == 0 || world.clock.tick != 0 {
+            return Err("Нужен новый мир и положительный шаг записи".into());
+        }
+        let mut recorder = BlackBox::new();
+        let mut inputs = self.inputs.iter().peekable();
+        for tick in 0..=self.hashes.len() {
+            while let Some(item) = inputs.next_if(|item| item.tick == tick as u64) {
+                if let ReplayInput::WaveSpectrum(spec) = &item.input {
+                    if !(1..=32).contains(&spec.components)
+                        || spec.wind_speed <= 0.0
+                        || spec.fetch <= 0.0
+                    {
+                        return Err("Недопустимый спектр волн".into());
+                    }
+                }
+                if !item.input.apply(world) {
+                    return Err(format!("Команда не принята на тике {tick}"));
+                }
+            }
+            if let Some(expected) = self.hashes.get(tick) {
+                world.step();
+                if world.state_hash() != *expected {
+                    return Err(format!("Расхождение на шаге {}", tick + 1));
+                }
+                if world.clock.tick % stride == 0 {
+                    recorder.record(world);
+                }
+            }
+        }
+        if inputs.next().is_some() {
+            return Err("Неверный порядок или время команд".into());
+        }
+        Ok(recorder)
+    }
+}

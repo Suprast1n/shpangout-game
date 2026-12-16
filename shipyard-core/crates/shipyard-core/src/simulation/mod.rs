@@ -8,6 +8,7 @@ mod clock;
 mod debris;
 mod orders;
 mod replay;
+mod session;
 mod world;
 
 pub use blackbox::{BlackBox, BlackBoxEvent, BlackBoxFrame};
@@ -16,6 +17,7 @@ pub use clock::FixedClock;
 pub use debris::DebrisField;
 pub use orders::{Order, OrderRecord, ScheduledOrder};
 pub use replay::{record, replay, ReplayInput, ReplayLog, ReplayVerification, ScheduledInput};
+pub use session::{TrialSave, WorldRecipe};
 pub use world::{
     Controls, Damping, HullSegment, ShipWorld, StepReport, StructuralEvent, StructureState,
 };

@@ -15,7 +15,7 @@ use godot::prelude::*;
 use shipyard_core::export;
 use shipyard_core::hydrostatics::{FloatState, SeaSurface};
 use shipyard_core::prelude::*;
-use shipyard_core::simulation::{Controls, Damping};
+use shipyard_core::simulation::{Controls, Damping, TrialSave, WorldRecipe};
 // Spectrum/SpectrumModel/WaveField приходят из shipyard_core::prelude::*.
 
 // Индексы массивов Mesh (стабильные константы Godot; ArrayType в gdext — newtype
@@ -50,19 +50,6 @@ pub struct ShipSim {
     replay_hashes: Vec<u64>,
     /// Последние записанные тяга/руль: greybox шлёт их каждый тик, пишем только смену.
     last_controls: Option<Controls>,
-}
-
-/// Рецепт пересборки мира для replay (ПАКЕТ 010): всё, что нужно, чтобы
-/// воспроизвести сессию с нуля тем же конструктором. Волна/море — не часть
-/// рецепта: их изменения записываются как входы (`ReplayInput::Sea`/`WaveSpectrum`).
-#[derive(Clone)]
-struct WorldRecipe {
-    blueprint_json: String,
-    mass_kg: f64,
-    kg: f64,
-    flooding_json: Option<String>,
-    cargo_json: Option<String>,
-    breakup: bool,
 }
 
 #[godot_api]
@@ -100,6 +87,94 @@ impl INode3D for ShipSim {
 
 #[godot_api]
 impl ShipSim {
+    /// Opaque UTF-8 data. Never round-trip the 64-bit hashes through Godot JSON.
+    #[func]
+    fn trial_save(&mut self) -> GString {
+        self.last_error.clear();
+        let (Some(recipe), Some(world)) = (&self.recipe, &self.world) else {
+            self.last_error = "Нет активного испытания".into();
+            return GString::new();
+        };
+        let save = TrialSave {
+            version: TrialSave::VERSION,
+            recipe: recipe.clone(),
+            log: ReplayLog {
+                inputs: self.replay_inputs.clone(),
+                hashes: self.replay_hashes.clone(),
+            },
+            stride: self.blackbox_stride,
+            frame_remainder: self.frame_clock.accumulator,
+            current_hash: world.state_hash(),
+            last_impact: self.last_impact.clone(),
+        };
+        match serde_json::to_string(&save) {
+            Ok(json) => GString::from(json.as_str()),
+            Err(e) => {
+                self.last_error = e.to_string();
+                GString::new()
+            }
+        }
+    }
+
+    /// Build and verify in isolation. Failed loads must leave the live trial intact.
+    #[func]
+    fn load_trial(&mut self, json: GString) -> bool {
+        self.last_error.clear();
+        let result = TrialSave::decode(&json.to_string()).and_then(|save| {
+            let (world, recorder) = save.restore(Self::build_world(&save.recipe)?)?;
+            Ok((save, world, recorder))
+        });
+        let (save, world, recorder) = match result {
+            Ok(data) => data,
+            Err(e) => {
+                self.last_error = e;
+                return false;
+            }
+        };
+        self.frame_clock = FixedClock::new(world.clock.dt);
+        self.frame_clock.accumulator = save.frame_remainder;
+        self.blackbox = recorder;
+        self.blackbox_stride = save.stride;
+        self.last_impact = save.last_impact;
+        self.recipe = Some(save.recipe);
+        self.replay_inputs = save.log.inputs;
+        self.replay_hashes = save.log.hashes;
+        self.last_controls = self.replay_inputs.iter().rev().find_map(|item| match &item.input {
+            ReplayInput::Controls(c) => Some(*c),
+            _ => None,
+        });
+        let tr = Self::world_transform(&world);
+        self.world = Some(world);
+        self.base_mut().set_transform(tr);
+        true
+    }
+
+    #[func]
+    fn trial_blueprint(&self) -> GString {
+        self.recipe.as_ref().map(|r| GString::from(r.blueprint_json.as_str())).unwrap_or_default()
+    }
+
+    #[func]
+    fn simulation_time(&self) -> f64 {
+        self.world.as_ref().map(|w| w.clock.time()).unwrap_or_default()
+    }
+
+    #[func]
+    fn active_weather(&self) -> GString {
+        let Some(field) = self.world.as_ref().and_then(|w| w.wave_field.as_ref()) else {
+            return "{}".into();
+        };
+        for item in self.replay_inputs.iter().rev() {
+            if let ReplayInput::WaveSpectrum(spec) = &item.input {
+                return GString::from(serde_json::json!({
+                    "wind": spec.wind_speed, "direction": spec.mean_direction.to_degrees(),
+                    "seed": spec.seed.to_string(), "height": field.significant_height()
+                }).to_string().as_str());
+            }
+        }
+        "{}".into()
+    }
+
     /// Загрузка чертежа (JSON-строка) и постановка в равновесие.
     /// Возвращает false при ошибке; текст ошибки — в `last_error()`.
     /// Новая сессия: самописец и запись replay начинаются с нуля (ПАКЕТ 010).
@@ -124,6 +199,7 @@ impl ShipSim {
                 self.replay_inputs.clear();
                 self.replay_hashes.clear();
                 self.last_controls = None;
+                self.last_impact = None;
                 self.base_mut().set_transform(tr);
                 true
             }
@@ -270,6 +346,16 @@ impl ShipSim {
     /// для физики и шейдера; один seed → один и тот же набор компонент (детерминизм реплея).
     #[func]
     fn set_wave_spectrum(&mut self, model: GString, wind_speed: f64, fetch: f64, seed: i64) -> bool {
+        self.set_directed_spectrum(model, wind_speed, fetch, seed, 0.0)
+    }
+
+    #[func]
+    fn set_directed_spectrum(&mut self, model: GString, wind_speed: f64, fetch: f64, seed: i64, degrees: f64) -> bool {
+        self.last_error.clear();
+        if !wind_speed.is_finite() || wind_speed <= 0.0 || !fetch.is_finite() || fetch <= 0.0 || !degrees.is_finite() {
+            self.last_error = "Проверьте параметры волнения".into();
+            return false;
+        }
         let Some(w) = self.world.as_mut() else {
             self.last_error = "мир не загружен".to_string();
             return false;
@@ -278,7 +364,8 @@ impl ShipSim {
             "jonswap" | "jonswap_lite" => SpectrumModel::JonswapLite,
             _ => SpectrumModel::PiersonMoskowitz,
         };
-        let spec = Spectrum::new(m, wind_speed, fetch, seed as u64);
+        let mut spec = Spectrum::new(m, wind_speed, fetch, seed as u64);
+        spec.mean_direction = degrees.to_radians();
         w.set_wave_field(spec.generate());
         self.record_input(ReplayInput::WaveSpectrum(spec));
         true
