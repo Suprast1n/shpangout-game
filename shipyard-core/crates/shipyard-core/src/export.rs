@@ -65,6 +65,8 @@ pub struct HydroSnapshot {
     pub kb_m: f64,
     pub bm_t_m: f64,
     pub km_t_m: f64,
+    #[serde(default)]
+    pub kg_m: f64,
     pub gm_m: f64,
     pub gm_fluid_m: f64,
     pub gm_longitudinal_m: f64,
@@ -315,6 +317,7 @@ pub fn hydro_snapshot(
         kb_m: h.kb,
         bm_t_m: h.bm_t,
         km_t_m: h.km_t,
+        kg_m: mass.kg,
         gm_m: h.gm(mass.kg),
         gm_fluid_m: crate::hydrostatics::gm_fluid(h.gm(mass.kg), free_surface_moment_sum, h.volume),
         gm_longitudinal_m: h.gm_longitudinal(mass.kg),

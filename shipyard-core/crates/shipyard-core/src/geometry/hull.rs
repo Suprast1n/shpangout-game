@@ -63,6 +63,8 @@ pub struct Hull {
     pub name: String,
     /// Шпангоуты, отсортированы по возрастанию `station`.
     pub frames: Vec<Frame>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<super::Part>,
 }
 
 impl Hull {
@@ -71,11 +73,15 @@ impl Hull {
         Self {
             name: name.into(),
             frames,
+            parts: Vec::new(),
         }
     }
 
     /// Проверка чертежа. Ошибки формулируются так, чтобы UI показал их человеку.
     pub fn validate(&self) -> Result<()> {
+        for part in &self.parts {
+            part.validate()?;
+        }
         if self.frames.len() < 2 {
             return Err(CoreError::TooFewPoints {
                 need: 2,

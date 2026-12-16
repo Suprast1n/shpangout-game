@@ -1,0 +1,394 @@
+//! Сборка гидравлической сети из деталей чертежа. Границы расчётных
+//! ячеек сами по себе не мешают течению. Стенку создаёт только материал.
+use super::{Compartment, FloodingNetwork, Opening, OpeningKind as Kind, Port, Pump};
+use crate::{
+    geometry::{area, clip_half_plane, HalfPlane, Hull, Part, Point2D, Tool},
+    CoreError, Result,
+};
+
+#[derive(Clone, Copy)]
+struct Layer {
+    bottom: f64,
+    top: f64,
+    port: Port,
+}
+
+fn cuts(lo: f64, hi: f64, values: impl Iterator<Item = f64>) -> Vec<f64> {
+    let mut list = vec![lo, hi];
+    list.extend(values.filter(|&x| x > lo && x < hi));
+    list.sort_by(f64::total_cmp);
+    list.dedup();
+    list
+}
+
+// Объём среза по шпангоутам. Между станциями линейно меняется
+// площадь отсечённой части сечения, как при интегрировании трапециями.
+fn capacity(hull: &Hull, x: &[f64], y: &[f64], z: &[f64]) -> f64 {
+    let planes = [
+        HalfPlane::new(Point2D::new(-1., 0.), -y[0]),
+        HalfPlane::new(Point2D::new(1., 0.), y[1]),
+        HalfPlane::upright(z[0]).flipped(),
+        HalfPlane::upright(z[1]),
+    ];
+    let section = |i: usize| {
+        let mut poly = hull.frames[i].section.clone();
+        for p in &planes {
+            poly = clip_half_plane(&poly, p);
+        }
+        area(&poly)
+    };
+    let mut volume = 0.;
+    for (i, pair) in hull.frames.windows(2).enumerate() {
+        let (a, b) = (pair[0].station, pair[1].station);
+        let (l, r) = (a.max(x[0]), b.min(x[1]));
+        if r <= l {
+            continue;
+        }
+        let weight = ((l + r) * 0.5 - a) / (b - a);
+        volume += (r - l) * (section(i) * (1. - weight) + section(i + 1) * weight);
+    }
+    volume
+}
+
+fn horizontal(parts: &[Part], xy: [f64; 2], z: f64) -> Option<Tool> {
+    parts
+        .iter()
+        .rev()
+        .find(|p| {
+            !p.vertical()
+                && p.kind != Tool::Pump
+                && p.a[2] == z
+                && p.covers(0, xy[0])
+                && p.covers(1, xy[1])
+        })
+        .map(|p| p.kind)
+}
+
+impl FloodingNetwork {
+    pub fn from_design(hull: &Hull, draft: f64) -> Result<Self> {
+        hull.validate()?;
+        let mut net = Self::new(draft);
+        net.spatial = true;
+        let parts = &hull.parts;
+        let points = hull
+            .frames
+            .iter()
+            .flat_map(|f| f.section.iter().map(|p| p.x));
+        let coords = |k: usize| {
+            parts
+                .iter()
+                .filter(|p| p.kind != Tool::Pump)
+                .flat_map(move |p| [p.a[k], p.b[k]])
+        };
+        let xs = cuts(
+            hull.frames[0].station,
+            hull.frames[hull.frames.len() - 1].station,
+            coords(0),
+        );
+        let ys = cuts(
+            points.clone().fold(f64::INFINITY, f64::min),
+            points.fold(f64::NEG_INFINITY, f64::max),
+            coords(1),
+        );
+        let (nx, ny) = (xs.len() - 1, ys.len() - 1);
+        let limit =
+            CoreError::Invalid("слишком много пересечений на плане, совместите края деталей");
+        if nx.saturating_mul(ny) > 16384 {
+            return Err(limit);
+        }
+        let mut columns: Vec<Vec<Layer>> = Vec::new();
+        let top = hull.depth();
+        for (i, x) in xs.windows(2).enumerate() {
+            for (j, y) in ys.windows(2).enumerate() {
+                let xy = [(x[0] + x[1]) / 2., (y[0] + y[1]) / 2.];
+                let levels = cuts(
+                    hull.min_y(),
+                    top,
+                    parts
+                        .iter()
+                        .filter(|p| {
+                            !p.vertical()
+                                && p.kind != Tool::Pump
+                                && p.covers(0, xy[0])
+                                && p.covers(1, xy[1])
+                        })
+                        .map(|p| p.a[2])
+                        .filter(|&z| horizontal(parts, xy, z) != Some(Tool::Stairs)),
+                );
+                let mut column: Vec<Layer> = Vec::new();
+                for z in levels.windows(2) {
+                    if net.compartments.len() >= 16384 {
+                        return Err(limit);
+                    }
+                    let (l, h) = (x[1] - x[0], z[1] - z[0]);
+                    let v = capacity(hull, x, y, z);
+                    if v <= 1e-10 {
+                        continue;
+                    }
+                    let n = net.compartments.len() + 1;
+                    let mut cell =
+                        Compartment::new(format!("№{n}"), l, v / (l * h), z[0], h).at_x(x[0]);
+                    cell.y_center = xy[1];
+                    let port = Port::Compartment(net.add_compartment(cell));
+                    let cover = horizontal(parts, xy, z[1]);
+                    if cover != Some(Tool::Floor) {
+                        let exterior = z[1] == top;
+                        if exterior
+                            && cover.is_none()
+                            && (i == 0 || i + 1 == nx || j == 0 || j + 1 == ny)
+                        {
+                            for (edge, pos, width) in [
+                                (j == 0, [xy[0], y[0]], l),
+                                (j + 1 == ny, [xy[0], y[1]], l),
+                                (i == 0, [x[0], xy[1]], y[1] - y[0]),
+                                (i + 1 == nx, [x[1], xy[1]], y[1] - y[0]),
+                            ] {
+                                if edge {
+                                    let mut o = Opening::new(
+                                        format!("→ {n}"),
+                                        Port::Sea,
+                                        port,
+                                        width * h,
+                                        top + h / 2.,
+                                        Kind::Gunwale,
+                                    );
+                                    o.span = h;
+                                    o.xy = Some(pos);
+                                    net.add_opening(o);
+                                }
+                            }
+                        } else if exterior {
+                            net.deck_hole(Port::Sea, port, xy, z[1], l * (y[1] - y[0]), cover);
+                        }
+                    }
+                    if let Some(lower) = column.last() {
+                        let floor = horizontal(parts, xy, z[0]);
+                        if lower.top == z[0] && floor != Some(Tool::Floor) {
+                            net.deck_hole(port, lower.port, xy, z[0], l * (y[1] - y[0]), floor);
+                        }
+                    }
+                    column.push(Layer {
+                        bottom: z[0],
+                        top: z[1],
+                        port,
+                    });
+                }
+                for p in parts.iter().filter(|p| p.kind == Tool::Pump) {
+                    let inside = |k: usize, r: &[f64], last: bool| {
+                        p.a[k] >= r[0] && (p.a[k] < r[1] || (last && p.a[k] == r[1]))
+                    };
+                    if inside(0, x, i + 1 == nx) && inside(1, y, j + 1 == ny) {
+                        if let Some(Layer {
+                            port: Port::Compartment(id),
+                            ..
+                        }) = column
+                            .iter()
+                            .rev()
+                            .find(|c| c.bottom <= p.a[2] && p.a[2] <= c.top)
+                        {
+                            net.add_pump(Pump::new(
+                                format!("Насос №{}", id + 1),
+                                *id,
+                                Port::Sea,
+                                0.08,
+                                6000.,
+                            ));
+                        }
+                    }
+                }
+                for (axis, idx, count, stride, r, s) in [(0, i, nx, ny, x, y), (1, j, ny, 1, y, x)]
+                {
+                    for &cell in &column {
+                        if idx > 0 {
+                            for &prev in &columns[columns.len() - stride] {
+                                net.face(parts, axis, r[0], s, cell, Some(prev));
+                            }
+                        } else {
+                            net.face(parts, axis, r[0], s, cell, None);
+                        }
+                        if idx + 1 == count {
+                            net.face(parts, axis, r[1], s, cell, None);
+                        }
+                    }
+                }
+                columns.push(column);
+            }
+        }
+        net.validate()?;
+        Ok(net)
+    }
+
+    fn deck_hole(
+        &mut self,
+        a: Port,
+        b: Port,
+        xy: [f64; 2],
+        z: f64,
+        area: f64,
+        cover: Option<Tool>,
+    ) {
+        let (kind, name) = match cover {
+            Some(Tool::Vent) => (Kind::Vent, "Вентиляция"),
+            Some(Tool::Stairs) => (Kind::Passage, "Лестница"),
+            _ => (Kind::Passage, "Открытый верх"),
+        };
+        let mut o = Opening::new(name, a, b, area, z, kind);
+        o.xy = Some(xy);
+        self.add_opening(o);
+    }
+
+    fn face(
+        &mut self,
+        parts: &[Part],
+        axis: usize,
+        at: f64,
+        s: &[f64],
+        cell: Layer,
+        other: Option<Layer>,
+    ) {
+        let mid = (s[0] + s[1]) / 2.;
+        let mut xy = [mid; 2];
+        xy[axis] = at;
+        let (mut lo, mut hi, b) = (cell.bottom, cell.top, other.map_or(Port::Sea, |l| l.port));
+        if let Some(prev) = other {
+            lo = lo.max(prev.bottom);
+            hi = hi.min(prev.top);
+        }
+        if hi <= lo {
+            return;
+        }
+        let panels: Vec<_> = parts
+            .iter()
+            .filter(|p| {
+                p.vertical() && p.a[axis] == at && p.b[axis] == at && p.covers(1 - axis, mid)
+            })
+            .collect();
+        let levels = cuts(lo, hi, panels.iter().flat_map(|p| [p.a[2], p.b[2]]));
+        for z in levels.windows(2) {
+            let height = z[1] - z[0];
+            let center = (z[0] + z[1]) / 2.;
+            let surface = panels
+                .iter()
+                .rev()
+                .find(|p| p.covers(2, center))
+                .map(|p| p.kind);
+            let kind = match surface {
+                Some(Tool::Door) => Kind::Door,
+                Some(Tool::Window) => Kind::Window,
+                None if other.is_some() => Kind::Passage,
+                _ => continue,
+            };
+            let mut o = Opening::new(
+                format!("{:.2}, {:.2}", xy[0], xy[1]),
+                cell.port,
+                b,
+                height * (s[1] - s[0]),
+                center,
+                kind,
+            );
+            o.span = height;
+            o.xy = Some(xy);
+            if kind == Kind::Window {
+                o = o.closed();
+                o.glazing_pa = Some([6500., 18000.]);
+            }
+            self.add_opening(o);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::{preset, preset_names, Stock};
+    fn part(kind: Tool, a: [f64; 3], b: [f64; 3]) -> Part {
+        Part {
+            kind,
+            a,
+            b,
+            material: Stock::Steel,
+        }
+    }
+    fn hull() -> Hull {
+        Hull::barge("проект", 10., 4., 3., 5)
+    }
+    #[test]
+    fn wall_blocks_but_door_and_gap_pass_water() {
+        let mut h = hull();
+        let wall = part(Tool::Wall, [-5., -1., 0.], [5., -1., 3.]);
+        for mode in 0..3 {
+            h.parts = vec![wall];
+            if mode == 1 {
+                h.parts
+                    .push(part(Tool::Door, [-5., -1., 0.], [-4., -1., 2.]));
+            }
+            if mode == 2 {
+                h.parts[0].a[0] = -4.;
+            }
+            let mut net = FloodingNetwork::from_design(&h, 0.).unwrap();
+            net.compartments[0].water = 0.5;
+            for _ in 0..100 {
+                net.step(1. / 120.);
+            }
+            assert_eq!(net.compartments[1].water > 0., mode != 0);
+            assert!((net.total_water() - 0.5).abs() < 1e-10);
+        }
+    }
+    #[test]
+    fn stairwell_joins_decks_in_both_directions() {
+        let mut h = hull();
+        h.parts
+            .push(part(Tool::Floor, [-5., -2., 1.], [5., 2., 1.]));
+        let mut net = FloodingNetwork::from_design(&h, 0.).unwrap();
+        net.compartments[1].water = 2.;
+        net.step(0.01);
+        assert_eq!(net.compartments[0].water, 0.);
+        h.parts
+            .push(part(Tool::Stairs, [-5., -2., 1.], [-4., 2., 1.]));
+        let mut net = FloodingNetwork::from_design(&h, 0.).unwrap();
+        assert_eq!(net.compartments.len(), 3);
+        net.compartments[2].water = 4.;
+        for _ in 0..120 {
+            net.step(1. / 120.);
+        }
+        assert!(net.compartments[1].water > 0.);
+        let mut net = FloodingNetwork::from_design(&h, 0.).unwrap();
+        net.compartments[0].water = 8.;
+        net.step(0.01);
+        assert!(net.compartments[2].water > 0.);
+    }
+    #[test]
+    fn all_hulls_conserve_volume_with_partial_decks() {
+        for name in preset_names() {
+            let mut h = preset(name).unwrap();
+            h.parts
+                .push(part(Tool::Floor, [-1., -0.4, 0.5], [1., 0.6, 0.5]));
+            let net = FloodingNetwork::from_design(&h, 0.).unwrap();
+            let volume: f64 = net.compartments.iter().map(Compartment::volume).sum();
+            assert!((volume - h.enclosed_volume()).abs() < 1e-8, "{name}");
+        }
+    }
+    #[test]
+    fn no_template_and_local_exterior_openings() {
+        let mut h = hull();
+        let open = FloodingNetwork::from_design(&h, 0.).unwrap();
+        assert_eq!(open.compartments.len(), 1);
+        assert!(open.pumps.is_empty());
+        h.parts
+            .push(part(Tool::Floor, [-5., -2., 3.], [5., 2., 3.]));
+        h.parts.push(part(Tool::Vent, [1., 1., 3.], [2., 2., 3.]));
+        h.parts
+            .push(part(Tool::Window, [1., -2., 1.], [2., -2., 2.]));
+        let mut net = FloodingNetwork::from_design(&h, 3.2).unwrap();
+        assert!(!net.openings.iter().any(|o| o.kind == Kind::Gunwale));
+        net.step(0.01);
+        assert!(net
+            .openings
+            .iter()
+            .any(|o| o.kind == Kind::Vent && o.moved > 0.));
+        assert!(net
+            .openings
+            .iter()
+            .any(|o| o.kind == Kind::Window && o.cracked));
+    }
+}

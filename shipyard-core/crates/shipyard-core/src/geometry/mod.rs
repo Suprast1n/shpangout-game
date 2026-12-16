@@ -5,6 +5,8 @@
 mod clip;
 mod hull;
 mod loft;
+mod part;
+pub use part::{panel_load, Part, Stock, Tool};
 mod point;
 mod polygon;
 mod presets;

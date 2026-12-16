@@ -72,6 +72,31 @@ fn main() {
         });
     };
 
+    {
+        use shipyard_core::geometry::{panel_load, Part, Stock, Tool};
+        let floor = Part {
+            kind: Tool::Floor,
+            a: [0., 0., 1.],
+            b: [4., 2., 1.],
+            material: Stock::Steel,
+        };
+        let stairs = Part {
+            kind: Tool::Stairs,
+            b: [1., 1., 1.],
+            ..floor
+        };
+        let (m, moment) = panel_load(&[floor, stairs]);
+        add("план", "стальная палуба с вырезом", "кг", m, 219.8, 1e-10);
+        add(
+            "план",
+            "смещение центра из-за выреза",
+            "м",
+            moment[1] / m,
+            7.5 / 7.,
+            1e-10,
+        );
+    }
+
     // Эталон интеграла Торричелли: 1 м ширины, нижние 0.5 м двери под водой.
     {
         let mut net = FloodingNetwork::new(1.);
