@@ -44,30 +44,52 @@ const KIND_RU := {
 
 func _ready() -> void:
 	$Sun.rotation_degrees = Vector3(-55, 35, 0)
+	var resuming := not TrialSession.pending.is_empty()
+	var loaded: bool = ship.load_trial(TrialSession.pending) if resuming else _start_new()
+	TrialSession.pending = ""
+	if not loaded:
+		TrialSession.notice = "Ошибка запуска: " + ship.last_error()
+		process_mode = Node.PROCESS_MODE_DISABLED
+		get_tree().change_scene_to_file.call_deferred(TrialSession.MENU)
+		return
+	if resuming and TrialSession.mode == "editor":
+		TrialSession.blueprint = ship.trial_blueprint()
+	hull.mesh = ship.build_mesh(24)
+	_build_trial_controls()
+	_build_strength_panel()
+	_sync_ocean()
+	_build_compartment_rows()
+	_update_hud()
+
+	if resuming:
+		_toggle_pause()
+		trial_notice.text = "Загружено · нажмите P"
+		trial_notice.show()
+	elif TrialSession.mode == "demo":
+		_load_weak_demo()
+
+func _start_new() -> bool:
 	var json := TrialSession.blueprint
 	if json.is_empty():
 		json = FileAccess.get_file_as_string("res://blueprints/barge.json")
 	var custom := not TrialSession.blueprint.is_empty()
 	var loaded: bool = ship.load_design(json) if custom else ship.load_blueprint(json, 123000.0, 1.5)
 	if not loaded:
-		push_error("Чертёж не загружен: " + ship.last_error())
-		return
-	hull.mesh = ship.build_mesh(24)
+		return false
 	var net_json := FileAccess.get_file_as_string("res://blueprints/barge_flooding.json")
 	var attached: bool = ship.attach_design_layout(net_json) if custom else ship.attach_flooding(net_json)
 	if not attached:
-		push_error("Граф затопления не подключён: " + ship.last_error())
+		return false
 	# Фаза 5: корпусная балка с умеренным палубным грузом (2×15 т на ±8 м).
 	var cargo_json := "[]" if custom else FileAccess.get_file_as_string("res://blueprints/barge_cargo.json")
 	if not ship.attach_structure(cargo_json):
-		push_warning("Прочность не подключена: " + ship.last_error())
+		return false
 	ship.set_blackbox_stride(12)  # самописец 10 Гц для длинной интерактивной сессии
-	_build_strength_panel()
-	_sync_ocean()
-	_build_compartment_rows()
-	_update_hud()
+	return true
 
 func _process(delta: float) -> void:
+	if _spectral:
+		ocean.mesh.material.set_shader_parameter("sim_time", ship.simulation_time())
 	_hud_accum += delta
 	if _hud_accum >= 0.1:  # debounce 100 мс (конвенция Фазы 3)
 		_hud_accum = 0.0
@@ -79,7 +101,7 @@ func _physics_process(_delta: float) -> void:
 	var thrust := 0.0
 	if Input.is_key_pressed(KEY_W):
 		thrust = 20000.0
-	elif Input.is_key_pressed(KEY_S):
+	elif Input.is_key_pressed(KEY_S) and not Input.is_key_pressed(KEY_CTRL):
 		thrust = -10000.0
 	var rudder := 0.0
 	if Input.is_key_pressed(KEY_A):
@@ -92,15 +114,18 @@ func _physics_process(_delta: float) -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
+		if event.ctrl_pressed and event.keycode == KEY_S:
+			_save()
+			return
 		if not ship.can_process() and event.keycode not in [KEY_P, KEY_F11, KEY_ESCAPE, KEY_F8, KEY_F9]:
 			return
 		match event.keycode:
 			KEY_P:
 				_toggle_pause()
 			KEY_F1:
-				ship.set_calm()
-				_sync_ocean()
+				_set_weather(0.0, 0.0, 0)
 			KEY_F2:
+				ship.clear_wave_field()
 				ship.set_wave(0.3, 20.0, 0.0)
 				_sync_ocean()
 			KEY_F3:
@@ -131,13 +156,105 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_ESCAPE:
 				_confirm_main_menu()
 
+const WeatherDialog := preload("res://scripts/weather_dialog.gd")
+var weather_dialog := WeatherDialog.new()
+var weather_label := Label.new()
+var save_button := Button.new()
+var weather_button := Button.new()
+var _spectral := false
+var trial_notice := Label.new()
+
+func _style_panel(panel: PanelContainer) -> void:
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color("#0D2334ED")
+	style.set_corner_radius_all(8)
+	style.set_content_margin_all(10)
+	style.border_color = Color("#436680")
+	style.set_border_width_all(1)
+	panel.add_theme_stylebox_override("panel", style)
+
+
+func _build_trial_controls() -> void:
+	var panel := PanelContainer.new()
+	_style_panel($HUD/Panel)
+	_style_panel(dcc)
+	_style_panel(panel)
+	panel.position = Vector2(394, 16)
+	panel.custom_minimum_size.x = 270
+	$HUD.add_child(panel)
+	var column := VBoxContainer.new()
+	panel.add_child(column)
+	var row := HBoxContainer.new()
+	column.add_child(row)
+	save_button.text = "Сохранить"
+	save_button.tooltip_text = "Заменить последнее сохранение испытания (Ctrl+S)"
+	save_button.pressed.connect(_save)
+	row.add_child(save_button)
+	weather_button.text = "Погода"
+	weather_button.pressed.connect(func(): weather_dialog.show_settings(JSON.parse_string(ship.active_weather())))
+	row.add_child(weather_button)
+	var console := Button.new()
+	console.text = "Живучесть"
+	console.tooltip_text = "Борьба за живучесть"
+	console.pressed.connect(func(): dcc.visible = not dcc.visible)
+	row.add_child(console)
+	weather_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	weather_label.add_theme_font_size_override("font_size", 14)
+	column.add_child(weather_label)
+	trial_notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	trial_notice.add_theme_color_override("font_color", Color("#7AEDD1"))
+	trial_notice.add_theme_font_size_override("font_size", 13)
+	trial_notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	trial_notice.hide()
+	column.add_child(trial_notice)
+	for button in [save_button, weather_button, console]:
+		button.add_theme_font_size_override("font_size", 14)
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	add_child(weather_dialog)
+	weather_dialog.weather_selected.connect(_set_weather)
+
+func _save() -> void:
+	var result := TrialSession.save_trial(ship)
+	trial_notice.show()
+	if result == OK:
+		trial_notice.text = "Испытание сохранено · %.1f с" % ship.simulation_time()
+	else:
+		trial_notice.text = "Ошибка сохранения · " + error_string(result)
+
+func _set_weather(wind: float, direction: float, seed_value: int) -> void:
+	if wind == 0.0:
+		ship.clear_wave_field()
+		ship.set_calm()
+	elif not ship.set_directed_spectrum("jonswap", wind, 125000.0 if wind >= 18.0 else 50000.0, seed_value, direction):
+		replay_label.text = ship.last_error()
+		return
+	_sync_ocean()
+
+func _uniforms(values: PackedFloat32Array) -> PackedVector4Array:
+	var packed := PackedVector4Array()
+	for i in range(0, values.size(), 4):
+		packed.append(Vector4(values[i], values[i+1], values[i+2], values[i+3]))
+	return packed
+
 func _sync_ocean() -> void:
 	var p: PackedFloat64Array = ship.wave_params()
 	var mat := ocean.mesh.material as ShaderMaterial
-	if mat:
-		mat.set_shader_parameter("amplitude", p[0])
-		mat.set_shader_parameter("wavelength", p[1])
-		mat.set_shader_parameter("phase", p[2])
+	var count: int = ship.wave_count()
+	_spectral = count > 0
+	mat.set_shader_parameter("amplitude", p[0])
+	mat.set_shader_parameter("wavelength", p[1])
+	mat.set_shader_parameter("phase", p[2])
+	mat.set_shader_parameter("wave_count", count)
+	if _spectral:
+		var settings: Dictionary = JSON.parse_string(ship.active_weather())
+		mat.set_shader_parameter("waves_a", _uniforms(ship.wave_uniforms_a()))
+		mat.set_shader_parameter("waves_b", _uniforms(ship.wave_uniforms_b()))
+		mat.set_shader_parameter("sim_time", ship.simulation_time())
+		mat.set_shader_parameter("height_scale", settings.height * 0.5)
+		weather_label.text = "Ветер %d м/с · Hs %.2f м\nВолны %d° · seed %s" % [
+			settings.wind, settings.height, roundi(settings.direction), settings.seed]
+	else:
+		weather_label.text = "Штиль" if p[0] == 0.0 else "Регулярная волна"
 
 # ---------------- построение строк консоли ----------------
 
@@ -249,7 +366,7 @@ func _update_hud() -> void:
 	if typeof(h) != TYPE_DICTIONARY:
 		return
 	var gm: float = h.get("gm_m", 0.0)
-	var txt := "[b]Испытание судна[/b]\n"
+	var txt := "[color=#95D8ED][b]ИСПЫТАНИЕ СУДНА[/b][/color]\n"
 	txt += "Осадка: %.3f м\n" % h.get("draft_m", 0.0)
 	txt += "Крен: %+.2f°   Дифферент: %+.2f°\n" % [h.get("heel_deg", 0.0), h.get("trim_deg", 0.0)]
 	txt += "GM: [color=%s]%.3f м[/color]\n" % [_gm_color(gm), gm]
@@ -257,10 +374,10 @@ func _update_hud() -> void:
 	txt += "Запас плавучести: %.0f%%\n" % h.get("reserve_buoyancy_pct", 0.0)
 	for w in h.get("warnings", []):
 		txt += "[color=%s]• %s[/color]\n" % [_level_color(w.get("level", "info")), w.get("message", "")]
-	report.text = txt
+	report.text = txt.strip_edges()
 	var s = JSON.parse_string(ship.state_report())
 	if typeof(s) == TYPE_DICTIONARY:
-		state_label.text = "tick %d · t=%.2f с\nhash %s" % [ship.tick(), s.get("time_s", 0.0), ship.state_hash()]
+		state_label.text = "%.2f с  ·  тик %d  ·  %s" % [ship.simulation_time(), ship.tick(), ship.state_hash()]
 		_update_dcc(s)
 	_update_strength()
 	if ship.is_broken() and not _debris_built:
@@ -272,12 +389,13 @@ func _update_dcc(s: Dictionary) -> void:
 		summary.text = "[i]Граф затопления не подключён[/i]"
 		return
 	var status: String = f.get("hull_status", "intact")
-	var st_color := "#2E7D32"
+	var st_color := "#72E5BB"
 	if status == "compromised":
-		st_color = "#EF6C00"
+		st_color = "#FFAD65"
 	elif status == "critical" or status == "broken":
-		st_color = "#C62828"
-	var txt := "[b]Корпус: [color=%s]%s[/color][/b]\n" % [st_color, status]
+		st_color = "#FF8986"
+	var names := {"intact": "цел", "compromised": "повреждён", "critical": "критическое состояние", "broken": "разломлен"}
+	var txt := "[b]Корпус: [color=%s]%s[/color][/b]\n" % [st_color, names.get(status, status)]
 	txt += "Вода: %.1f м³ · приток через пробоины: %.3f м³/с\n" % [f.get("total_water_m3", 0.0), f.get("breach_inflow_m3s", 0.0)]
 	txt += "ΔGM (свободные поверхности): −%.3f м\n" % f.get("free_surface_loss_gm_m", 0.0)
 	txt += "Насосы: %d вкл · энергия %.2f кВт·ч" % [f.get("pumps_on", 0), f.get("power_used_kwh", 0.0)]
@@ -354,7 +472,7 @@ func _update_dcc(s: Dictionary) -> void:
 			"order": color = "#4FC3F7"
 			"breach", "impact": color = "#EF9A9A"
 			"bulkhead": color = "#FFCC80"
-			"full": color = "#C62828"
+			"full": color = "#FF8986"
 		log_txt += "[color=%s]t=%6.1f  %s[/color]\n" % [color, e.get("time_s", 0.0), e.get("message", "")]
 	log_view.text = log_txt
 
@@ -372,31 +490,32 @@ func _order_text(order: Dictionary) -> String:
 
 func _gm_color(gm: float) -> String:
 	if gm < 0.0:
-		return "#C62828"
+		return "#FF8986"
 	if gm < 0.15:
-		return "#EF6C00"
+		return "#FFAD65"
 	if gm < 0.30:
-		return "#F9A825"
-	return "#2E7D32"
+		return "#FFDE80"
+	return "#72E5BB"
 
 func _level_color(level: String) -> String:
 	match level:
 		"red":
-			return "#C62828"
+			return "#FF8986"
 		"orange":
-			return "#EF6C00"
+			return "#FFAD65"
 		"yellow":
-			return "#F9A825"
+			return "#FFDE80"
 		"green":
-			return "#2E7D32"
+			return "#72E5BB"
 		_:
-			return "#1565C0"
+			return "#85CEFF"
 
 # ---------------- ПАКЕТ 010 (Фаза 5): прочность / обломки / отчёты ----------------
 
 var pause_button: Button
 
 func _toggle_pause() -> void:
+	trial_notice.hide()
 	var paused := ship.process_mode != Node.PROCESS_MODE_DISABLED
 	ship.process_mode = Node.PROCESS_MODE_DISABLED if paused else Node.PROCESS_MODE_INHERIT
 	pause_button.text = "Продолжить (P)" if paused else "Пауза (P)"
@@ -404,12 +523,18 @@ func _toggle_pause() -> void:
 func _build_strength_panel() -> void:
 	strength_panel = PanelContainer.new()
 	strength_panel.offset_left = 16.0
-	strength_panel.offset_top = 410.0
+	_style_panel(strength_panel)
+	strength_panel.offset_top = 392.0
 	strength_panel.offset_right = 380.0
-	strength_panel.offset_bottom = 700.0
+	strength_panel.anchor_bottom = 1.0
+	strength_panel.offset_bottom = -16.0
 	$HUD.add_child(strength_panel)
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	strength_panel.add_child(scroll)
 	var box := VBoxContainer.new()
-	strength_panel.add_child(box)
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(box)
 	var actions := HBoxContainer.new()
 	box.add_child(actions)
 	pause_button = Button.new()
@@ -421,35 +546,40 @@ func _build_strength_panel() -> void:
 	restart.pressed.connect(func(): get_tree().reload_current_scene())
 	actions.add_child(restart)
 	var title := Label.new()
-	title.text = "ПРОЧНОСТЬ КОРПУСА — Фаза 5 (F7)"
+	title.add_theme_color_override("font_color", Color("#95D8ED"))
+	title.add_theme_font_size_override("font_size", 14)
+	title.text = "ПРОЧНОСТЬ КОРПУСА (F7)"
 	box.add_child(title)
 	strength_label = RichTextLabel.new()
+	strength_label.add_theme_font_size_override("normal_font_size", 14)
+	strength_label.add_theme_font_size_override("italics_font_size", 14)
 	strength_label.bbcode_enabled = true
 	strength_label.fit_content = true
-	strength_label.custom_minimum_size = Vector2(340, 120)
+	strength_label.custom_minimum_size = Vector2(310, 72)
 	box.add_child(strength_label)
-	var btns := HBoxContainer.new()
+	var btns := HFlowContainer.new()
 	box.add_child(btns)
 	var b_plots := Button.new()
-	b_plots.text = "Эпюры M/V/GZ"
+	b_plots.text = "Эпюры"
 	b_plots.pressed.connect(_open_plots_window)
 	btns.add_child(b_plots)
 	var b_bb := Button.new()
-	b_bb.text = "Почему это произошло?"
+	b_bb.text = "Чёрный ящик"
 	b_bb.pressed.connect(_open_blackbox_window)
 	btns.add_child(b_bb)
 	var b_export := Button.new()
-	b_export.text = "Экспорт replay"
+	b_export.text = "Экспорт Replay"
 	b_export.pressed.connect(_export_replay)
-	box.add_child(b_export)
+	btns.add_child(b_export)
 	var b_replay := Button.new()
-	b_replay.text = "Replay (F9)"
+	b_replay.text = "Проверить Replay (F9)"
 	b_replay.pressed.connect(_run_replay_verify)
 	btns.add_child(b_replay)
 	replay_label = Label.new()
 	replay_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	replay_label.custom_minimum_size = Vector2(340, 44)
-	replay_label.text = "Replay: запись сессии идёт с загрузки чертежа"
+	replay_label.custom_minimum_size = Vector2(310, 26)
+	replay_label.add_theme_font_size_override("font_size", 14)
+	replay_label.text = "Replay · идёт запись"
 	box.add_child(replay_label)
 
 func _update_strength() -> void:
@@ -460,13 +590,13 @@ func _update_strength() -> void:
 		strength_label.text = "[i]Прочность не подключена (attach_structure)[/i]"
 		return
 	var u: float = st.get("max_utilization", 0.0)
-	var color := "#2E7D32"
+	var color := "#72E5BB"
 	if u > 1.0:
-		color = "#C62828"
+		color = "#FF8986"
 	elif u > 0.75:
-		color = "#EF6C00"
+		color = "#FFAD65"
 	elif u > 0.5:
-		color = "#F9A825"
+		color = "#FFDE80"
 	var n_crack := 0
 	var n_rup := 0
 	for d in st.get("damage", []):
@@ -478,7 +608,7 @@ func _update_strength() -> void:
 	txt += "Критическая станция: x = %.2f м\n" % st.get("critical_x_m", 0.0)
 	txt += "Трещины: %d · Разрывы: %d\n" % [n_crack, n_rup]
 	if ship.is_broken():
-		txt += "[color=#C62828]КОРПУС РАЗЛОМЛЕН: %d обломков[/color]\n" % ship.debris_count()
+		txt += "[color=#FF8986]КОРПУС РАЗЛОМЛЕН: %d обломков[/color]\n" % ship.debris_count()
 	txt += "[i]%s[/i]" % st.get("explain", "")
 	strength_label.text = txt
 
@@ -526,6 +656,10 @@ func _load_weak_demo() -> void:
 	if not ship.attach_structure(cargo_json):
 		push_warning("Грузы: " + ship.last_error())
 	ship.enable_breakup()
+	trial_notice.hide()
+	TrialSession.mode = "demo"
+	TrialSession.blueprint = ""
+	_sync_ocean()
 	hull.mesh = ship.build_mesh(24)
 	hull.visible = true
 	_clear_debris()

@@ -1,12 +1,62 @@
 extends Node
-## Исходное состояние испытания. Текущее состояние физики принадлежит ShipSim.
+## JSON мира читает только ShipSim для сохранения точности f64 и u64.
+const TRIAL := "res://scenes/damage_control.tscn"
+const MENU := "res://scenes/main_menu.tscn"
+const MAX_BYTES := 64 * 1024 * 1024
+var save_path := "user://trial.save"
 var blueprint := ""
+var pending := ""
+var mode := "sandbox"
+var notice := ""
 
 func reset() -> void:
 	blueprint = ""
+	pending = ""
+	mode = "sandbox"
 
 func launch(json: String) -> Error:
-	var result := get_tree().change_scene_to_file("res://scenes/damage_control.tscn")
+	var result := get_tree().change_scene_to_file(TRIAL)
 	if result == OK:
 		blueprint = json
+		mode = "editor"
+	return result
+
+func save_trial(ship: Node) -> Error:
+	var payload: String = ship.trial_save()
+	if payload.is_empty():
+		return ERR_INVALID_DATA
+	var data := mode + "\n" + payload
+	var bytes := (data.sha256_text() + "\n" + data).to_utf8_buffer()
+	if bytes.size() > MAX_BYTES:
+		return ERR_OUT_OF_MEMORY
+	var tmp := save_path + ".tmp"
+	var file := FileAccess.open(tmp, FileAccess.WRITE)
+	if not file:
+		return FileAccess.get_open_error()
+	var written := file.store_buffer(bytes)
+	file.flush()
+	var success := written and file.get_error() == OK and file.get_length() == bytes.size()
+	file.close()
+	if not success:
+		DirAccess.remove_absolute(tmp)
+		return ERR_FILE_CANT_WRITE
+	return DirAccess.rename_absolute(tmp, save_path)
+
+func resume_trial() -> Error:
+	var file := FileAccess.open(save_path, FileAccess.READ)
+	if not file:
+		return FileAccess.get_open_error()
+	if file.get_length() > MAX_BYTES:
+		return ERR_FILE_CORRUPT
+	var data := file.get_as_text().split("\n", true, 2)
+	var checksum := data[0]
+	file.close()
+	if data.size() != 3 or data[1] not in ["editor", "sandbox", "demo"] or data[2].is_empty():
+		return ERR_FILE_CORRUPT
+	if checksum != (data[1] + "\n" + data[2]).sha256_text():
+		return ERR_FILE_CORRUPT
+	var result := get_tree().change_scene_to_file(TRIAL)
+	if result == OK:
+		mode = data[1]
+		pending = data[2]
 	return result

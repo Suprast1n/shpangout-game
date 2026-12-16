@@ -1,5 +1,5 @@
-//! Versioned trial saves. Replay rebuilds transient state (including the black box
-//! event cursors) without serializing the internals of the physics engine.
+//! Сохранение испытания. Replay восстанавливает мир и позицию самописца
+//! в ленте событий без сериализации внутренних структур физического движка.
 use super::{BlackBox, ReplayInput, ReplayLog, ShipWorld};
 use serde::{Deserialize, Serialize};
 
@@ -51,8 +51,8 @@ impl TrialSave {
 }
 
 impl ReplayLog {
-    /// Walk inputs once. Commands issued while paused after the last completed
-    /// step belong to the current tick and must not advance the clock.
+    /// Один проход по ленте. Команды на паузе после последнего шага
+    /// относятся к текущему тику и не должны продвигать часы.
     pub fn resume(&self, world: &mut ShipWorld, stride: u64) -> Result<BlackBox, String> {
         if stride == 0 || world.clock.tick != 0 {
             return Err("Нужен новый мир и положительный шаг записи".into());
@@ -62,10 +62,7 @@ impl ReplayLog {
         for tick in 0..=self.hashes.len() {
             while let Some(item) = inputs.next_if(|item| item.tick == tick as u64) {
                 if let ReplayInput::WaveSpectrum(spec) = &item.input {
-                    if !(1..=32).contains(&spec.components)
-                        || spec.wind_speed <= 0.0
-                        || spec.fetch <= 0.0
-                    {
+                    if !(1..=32).contains(&spec.components) {
                         return Err("Недопустимый спектр волн".into());
                     }
                 }

@@ -77,32 +77,37 @@ material_override = SubResource("hull_mat")
 offset_left = 16.0
 offset_top = 16.0
 offset_right = 380.0
-offset_bottom = 400.0
+offset_bottom = 380.0
 
 [node name="VBox" type="VBoxContainer" parent="HUD/Panel"]
 layout_mode = 2
 
 [node name="Report" type="RichTextLabel" parent="HUD/Panel/VBox"]
 layout_mode = 2
-custom_minimum_size = Vector2(340, 230)
+theme_override_font_sizes/normal_font_size = 15
+theme_override_font_sizes/bold_font_size = 15
+custom_minimum_size = Vector2(330, 184)
 bbcode_enabled = true
-fit_content = true
+fit_content = false
 
 [node name="State" type="Label" parent="HUD/Panel/VBox"]
 layout_mode = 2
+theme_override_font_sizes/font_size = 13
 theme_override_colors/font_color = Color(0.7, 0.8, 0.9, 1)
 
 [node name="Help" type="Label" parent="HUD/Panel/VBox"]
 layout_mode = 2
-theme_override_colors/font_color = Color(0.6, 0.65, 0.7, 1)
-text = "W/S — тяга · A/D — руль
+theme_override_font_sizes/font_size = 13
+theme_override_colors/font_color = Color(0.72, 0.82, 0.89, 1)
+text = "W/S — тяга · A/D — руль · P — пауза
 F1 — штиль · F2 — волна · F3 — груз
-F4 — консоль · F5 — удар · F6 — пробоина
-F7 — прочность · F8 — чёрный ящик
-F9 — replay · F10 — разлом (демо) · F11 — редактор
-Esc — меню\nЛКМ — орбита · колесо — зум"
+F4 — живучесть · F5 — удар · F6 — пробоина
+F7 — прочность · F8 — отчёт · F9 — Replay
+F10 — демо разлома · F11 — редактор
+Esc — меню · мышь — орбита и масштаб"
 
 [node name="DCC" type="PanelContainer" parent="HUD"]
+visible = false
 anchor_left = 1.0
 anchor_right = 1.0
 anchor_bottom = 1.0
@@ -123,11 +128,11 @@ size_flags_vertical = 3
 [node name="Title" type="Label" parent="HUD/DCC/Scroll/DCCBox"]
 layout_mode = 2
 theme_override_colors/font_color = Color(0.9, 0.95, 1.0, 1)
-text = "БОРЬБА ЗА ЖИВУЧЕСТЬ — Damage Control Console"
+text = "БОРЬБА ЗА ЖИВУЧЕСТЬ"
 
 [node name="Summary" type="RichTextLabel" parent="HUD/DCC/Scroll/DCCBox"]
 layout_mode = 2
-custom_minimum_size = Vector2(560, 84)
+custom_minimum_size = Vector2(540, 84)
 bbcode_enabled = true
 fit_content = true
 
@@ -167,6 +172,6 @@ text = "— Журнал —"
 
 [node name="Log" type="RichTextLabel" parent="HUD/DCC/Scroll/DCCBox"]
 layout_mode = 2
-custom_minimum_size = Vector2(560, 200)
+custom_minimum_size = Vector2(540, 200)
 bbcode_enabled = true
 fit_content = true

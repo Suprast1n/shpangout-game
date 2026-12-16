@@ -87,7 +87,7 @@ impl INode3D for ShipSim {
 
 #[godot_api]
 impl ShipSim {
-    /// Opaque UTF-8 data. Never round-trip the 64-bit hashes through Godot JSON.
+    /// JSON читается только в Rust, чтобы Godot не округлил 64-битные хеши.
     #[func]
     fn trial_save(&mut self) -> GString {
         self.last_error.clear();
@@ -116,7 +116,7 @@ impl ShipSim {
         }
     }
 
-    /// Build and verify in isolation. Failed loads must leave the live trial intact.
+    /// При ошибке загрузки живой мир должен остаться без изменений.
     #[func]
     fn load_trial(&mut self, json: GString) -> bool {
         self.last_error.clear();
@@ -352,7 +352,7 @@ impl ShipSim {
     #[func]
     fn set_directed_spectrum(&mut self, model: GString, wind_speed: f64, fetch: f64, seed: i64, degrees: f64) -> bool {
         self.last_error.clear();
-        if !wind_speed.is_finite() || wind_speed <= 0.0 || !fetch.is_finite() || fetch <= 0.0 || !degrees.is_finite() {
+        if !wind_speed.is_finite() || !fetch.is_finite() || !degrees.is_finite() {
             self.last_error = "Проверьте параметры волнения".into();
             return false;
         }

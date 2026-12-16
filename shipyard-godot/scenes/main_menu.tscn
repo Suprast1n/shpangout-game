@@ -53,6 +53,12 @@ custom_minimum_size = Vector2(0, 52)
 layout_mode = 2
 text = "Испытательный полигон"
 
+[node name="Resume" type="Button" parent="Center/Menu"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 52)
+layout_mode = 2
+text = "Продолжить испытание"
+
 [node name="Exit" type="Button" parent="Center/Menu"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 52)
