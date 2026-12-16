@@ -62,6 +62,8 @@ pub struct HydroSnapshot {
     pub volume_m3: f64,
     /// Центр величины в корабельной СК (x в нос, y на правый борт, z вверх), м.
     pub cb: [f64; 3],
+    #[serde(default)]
+    pub cg: [f64; 3],
     pub kb_m: f64,
     pub bm_t_m: f64,
     pub km_t_m: f64,
@@ -317,6 +319,7 @@ pub fn hydro_snapshot(
         displacement_t: h.displacement_kg(rho) / 1000.0,
         volume_m3: h.volume,
         cb: [h.cb.x, h.cb.y, h.cb.z],
+        cg: [mass.lcg, mass.tcg, mass.kg],
         kb_m: h.kb,
         bm_t_m: h.bm_t,
         km_t_m: h.km_t,

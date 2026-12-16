@@ -227,6 +227,12 @@ impl ShipSim {
 
     /// Серый меш корпуса из лофта ядра. Конверсия осей + наружные нормали.
     #[func]
+    fn design_mesh(&mut self, json:GString)->Option<Gd<ArrayMesh>>{
+        let hull=Self::parse_hull(&json.to_string()).ok()?;
+        Self::mesh_from_hull(&hull,32)
+    }
+
+    #[func]
     fn build_mesh(&self, samples: i64) -> Option<Gd<ArrayMesh>> {
         let w = self.world.as_ref()?;
         Self::mesh_from_hull(&w.hull, samples)
@@ -1136,13 +1142,17 @@ impl ShipSim {
             }
         };
         let kind = edit.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-        let fi = if matches!(kind,"place"|"erase") {0} else {edit.get("frame").and_then(|v| v.as_i64()).unwrap_or(-1)};
+        let fi = if matches!(kind,"place"|"erase"|"workbench") {0} else {edit.get("frame").and_then(|v| v.as_i64()).unwrap_or(-1)};
         if fi < 0 || fi as usize >= hull.frames.len() {
             self.last_error = "индекс шпангоута вне диапазона".to_string();
             return GString::new();
         }
         let fi = fi as usize;
         match kind {
+            "workbench" => match serde_json::from_value(edit["data"].clone()){
+                Ok(data)=>hull.workbench=Some(data),
+                Err(e)=>{self.last_error=format!("Верфь: {e}");return GString::new();}
+            },
             "place" => match serde_json::from_value(edit["part"].clone()) {
                 Ok(p) => hull.parts.push(p),
                 Err(e) => {self.last_error=format!("Деталь: {e}");return GString::new();}
@@ -1300,8 +1310,8 @@ impl ShipSim {
             Hull::from_json(&r.blueprint_json).map_err(|e| format!("JSON чертежа: {e}"))?;
         hull.validate().map_err(|e| format!("Чертёж: {e}"))?;
         let mut mp = MassProperties::new(r.mass_kg, r.kg);
-        if !hull.parts.is_empty() {
-            let (_, [mx, my, _]) = shipyard_core::geometry::panel_load(&hull.parts);
+        if !hull.parts.is_empty() || hull.workbench.is_some() {
+            let (_, [mx, my, _]) = hull.equipment_load();
             mp.tcg = my / r.mass_kg;
             mp.lcg = mx / r.mass_kg;
         }

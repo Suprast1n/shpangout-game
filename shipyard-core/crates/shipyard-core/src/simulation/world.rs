@@ -181,7 +181,25 @@ impl ShipWorld {
         rule: IntegrationRule,
         st: FloatState,
     ) -> Self {
-        let inertia = box_inertia(mass.mass, hull.length(), hull.breadth(), hull.depth());
+        let mut inertia = box_inertia(mass.mass, hull.length(), hull.breadth(), hull.depth());
+        if let Some(w) = &hull.workbench {
+            let parallel =
+                |r: Vec3, m: f64| (Vec3::repeat(r.norm_squared()) - r.component_mul(&r)) * m;
+            let mut base_mass = mass.mass;
+            let mut base_moment = mass.cg() * mass.mass;
+            for b in &w.blocks {
+                let [x, y, z] = b.dimensions();
+                let m = b.mass();
+                let center = Vec3::from(b.center());
+                base_mass -= m;
+                base_moment -= center * m;
+                inertia += box_inertia(m, x, y, z) + parallel(center - mass.cg(), m)
+                    - box_inertia(m, hull.length(), hull.breadth(), hull.depth());
+            }
+            if base_mass > 0. {
+                inertia += parallel(base_moment / base_mass - mass.cg(), base_mass);
+            }
+        }
         let mut body = RigidBody6::new(mass.mass, inertia);
         // R = Rx(−крен)·Ry(дифферент) — конвенция ADR-0001.
         let qx = UnitQuaternion::from_axis_angle(&Vec3::x_axis(), -st.heel);

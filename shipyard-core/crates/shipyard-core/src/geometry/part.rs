@@ -10,6 +10,7 @@ pub enum Tool {
     Door,
     Window,
     Stairs,
+    Hatch,
     Vent,
     Pump,
 }
@@ -50,8 +51,10 @@ impl Part {
         }
         Ok(())
     }
-    fn surface_density(&self) -> f64 {
-        match self.material {
+}
+impl Stock {
+    pub(super) fn surface_density(&self) -> f64 {
+        match self {
             Stock::Steel => Material::STEEL.density * 0.004,
             Stock::Wood => Material::WOOD.density * 0.025,
             Stock::Aluminum => Material::ALUMINUM.density * 0.005,
@@ -108,7 +111,7 @@ pub fn panel_load(parts: &[Part]) -> (f64, [f64; 3]) {
                 {
                     continue;
                 }
-                let dm = (x[1] - x[0]) * (y[1] - y[0]) * p.surface_density();
+                let dm = (x[1] - x[0]) * (y[1] - y[0]) * p.material.surface_density();
                 mass += dm;
                 for k in 0..3 {
                     moments[k] += dm * center[k];

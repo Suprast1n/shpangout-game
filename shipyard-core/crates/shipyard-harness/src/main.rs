@@ -124,6 +124,43 @@ fn main() {
         );
     }
 
+    {
+        use shipyard_core::geometry::{Block, Component, Stock, Workbench};
+        let b = Block {
+            id: 1,
+            kind: Component::Block,
+            at: [100, 0, 0],
+            size: [25, 100, 100],
+            axes: [1, 2, 3],
+            material: Stock::Steel,
+            colors: std::array::from_fn(|_| "838383".into()),
+            glow: [false; 6],
+            name: String::new(),
+            limit: 90.,
+            active: false,
+        };
+        add("верфь", "лист стали 4 мм, 1 м²", "кг", b.mass(), 31.4, 1e-9);
+        let mut hull = Hull::barge("тест", 20., 6., 3., 11);
+        hull.workbench = Some(Workbench {
+            bounds: [4000, 2000, 1000],
+            step_cm: 25,
+            blocks: vec![b],
+            links: vec![],
+        });
+        let (_, mp) = hydrostatics::design_float(&hull).unwrap();
+        let world = ShipWorld::at_equilibrium(hull, mp, RHO_SEAWATER, 1. / 120., RULE).unwrap();
+        let base = 129150.;
+        let expected = base * 45. / 12. + 31.4 * 2. / 12. + base * 31.4 / (base + 31.4) * 1.25;
+        add(
+            "верфь",
+            "инерция крена с блоком",
+            "кг·м²",
+            world.body.inertia_body.x,
+            expected,
+            1e-7,
+        );
+    }
+
     // Эталон интеграла Торричелли: 1 м ширины, нижние 0.5 м двери под водой.
     {
         let mut net = FloodingNetwork::new(1.);

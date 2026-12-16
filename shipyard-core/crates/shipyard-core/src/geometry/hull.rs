@@ -65,6 +65,8 @@ pub struct Hull {
     pub frames: Vec<Frame>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<super::Part>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workbench: Option<super::Workbench>,
 }
 
 impl Hull {
@@ -74,11 +76,15 @@ impl Hull {
             name: name.into(),
             frames,
             parts: Vec::new(),
+            workbench: None,
         }
     }
 
     /// Проверка чертежа. Ошибки формулируются так, чтобы UI показал их человеку.
     pub fn validate(&self) -> Result<()> {
+        if let Some(w) = &self.workbench {
+            w.validate()?;
+        }
         for part in &self.parts {
             part.validate()?;
         }

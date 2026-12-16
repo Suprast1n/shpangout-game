@@ -69,7 +69,11 @@ impl FloodingNetwork {
         hull.validate()?;
         let mut net = Self::new(draft);
         net.spatial = true;
-        let parts = &hull.parts;
+        let mut geometry = hull.parts.clone();
+        if let Some(w) = &hull.workbench {
+            w.hydraulic_parts(&mut geometry);
+        }
+        let parts = &geometry;
         let points = hull
             .frames
             .iter()
@@ -121,6 +125,17 @@ impl FloodingNetwork {
                         return Err(limit);
                     }
                     let (l, h) = (x[1] - x[0], z[1] - z[0]);
+                    if hull.workbench.as_ref().is_some_and(|w| {
+                        w.blocks.iter().any(|b| {
+                            let center = [xy[0], xy[1], (z[0] + z[1]) / 2.];
+                            b.kind == crate::geometry::Component::Block
+                                && (0..3).all(|k| {
+                                    (center[k] - b.center()[k]).abs() < b.dimensions()[k] * 0.5
+                                })
+                        })
+                    }) {
+                        continue;
+                    }
                     let v = capacity(hull, x, y, z);
                     if v <= 1e-10 {
                         continue;
@@ -214,6 +229,32 @@ impl FloodingNetwork {
                 columns.push(column);
             }
         }
+        if let Some(w) = &hull.workbench {
+            use crate::geometry::{Channel, Component};
+            for b in &w.blocks {
+                let on = b.active || w.connected(b.id, Channel::Bool, Component::Switch);
+                if matches!(b.kind, Component::Door | Component::Hatch | Component::Vent) {
+                    for o in &mut net.openings {
+                        let Some([x, y]) = o.xy else {
+                            continue;
+                        };
+                        if matches!(
+                            (b.kind, o.kind),
+                            (Component::Door, Kind::Door)
+                                | (Component::Hatch, Kind::Hatch)
+                                | (Component::Vent, Kind::Vent)
+                        ) && [x, y, o.z]
+                            .iter()
+                            .enumerate()
+                            .all(|(i, v)| (v - b.center()[i]).abs() <= b.dimensions()[i] / 2.)
+                        {
+                            o.open = on;
+                            o.name = b.name.clone();
+                        }
+                    }
+                }
+            }
+        }
         net.validate()?;
         Ok(net)
     }
@@ -228,6 +269,7 @@ impl FloodingNetwork {
         cover: Option<Tool>,
     ) {
         let (kind, name) = match cover {
+            Some(Tool::Hatch) => (Kind::Hatch, "Люк"),
             Some(Tool::Vent) => (Kind::Vent, "Вентиляция"),
             Some(Tool::Stairs) => (Kind::Passage, "Лестница"),
             _ => (Kind::Passage, "Открытый верх"),
