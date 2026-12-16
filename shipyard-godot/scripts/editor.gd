@@ -77,6 +77,10 @@ func _build_ui() -> void:
 	var bar := HBoxContainer.new()
 	bar.add_theme_constant_override("separation", 6)
 	root.add_child(bar)
+	var menu_b := Button.new()
+	menu_b.text = "Меню"
+	menu_b.pressed.connect(_confirm_main_menu)
+	bar.add_child(menu_b)
 	_preset_menu = OptionButton.new()
 	_preset_menu.item_selected.connect(func(i: int): load_preset(_preset_menu.get_item_text(i)))
 	bar.add_child(_preset_menu)
@@ -597,3 +601,14 @@ func handoff_to_simulation() -> void:
 	f.store_string(JSON.stringify(payload))
 	f.close()
 	get_tree().change_scene_to_file("res://scenes/damage_control.tscn")
+
+
+func _confirm_main_menu() -> void:
+	var dialog := ConfirmationDialog.new()
+	dialog.title = "Возврат в меню"
+	dialog.dialog_text = "Несохранённые изменения чертежа будут потеряны. Продолжить?"
+	dialog.confirmed.connect(func(): get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
+	dialog.confirmed.connect(dialog.queue_free)
+	dialog.canceled.connect(dialog.queue_free)
+	add_child(dialog)
+	dialog.popup_centered()
