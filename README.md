@@ -12,7 +12,7 @@
 ## Статус
 
 **Фаза 0 закрыта.** Движконезависимое ядро на Rust стоит и верифицировано:
-200 юнит-тестов, differential harness 83/83 против аналитических эталонов.
+202 юнит-тестов, differential harness 83/83 против аналитических эталонов.
 **Фаза 2 закрыта** (`v0.2-phase2`): gdext-мост в Godot 4 и серая баржа на воде, приёмка
 PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, детерминированный хеш). **ПАКЕТ 002**:
 волновое поле `WaveField` (спектр PM/JONSWAP-lite → Герстнер) — единый источник η для
@@ -55,7 +55,7 @@ bash tools/check.sh --quick                                                    #
 bash tools/bootstrap_rust.sh && eval "$(bash tools/bootstrap_rust.sh --env)"
 cd shipyard-core
 
-cargo test -j1                                   # 200 тестов
+cargo test -j1                                   # 202 тестов
 cargo run -j1 -p shipyard-harness                # таблица «численно vs эталон»
 cargo run -j1 -p shipyard-cli -- barge           # гидростатика, GM, крен от груза, кривая GZ
 cargo run -j1 -p shipyard-cli -- beam            # эпюры V/M, σ, hogging на волне
@@ -89,3 +89,22 @@ shipyard-godot/               проект Godot 4: сцена, скрипты, 
 Сначала вертикальный срез MVP: баржа → гидростатика → плавание → затопление → разлом →
 «чёрный ящик». Ничего из v1.5+ (лайнеры, война, FFT-океан, автоматизация строительства)
 не начинается до готовности Фазы 6.
+
+## Запуск Фазы 6 на Linux
+
+Нужны Rust stable, системный линкер и Godot 4.5 в PATH под именем godot.
+Из корня проекта выполните
+
+```bash
+bash tools/build_gdext.sh
+mkdir -p shipyard-godot/.godot
+printf '%s\n' 'res://shipyard_gdext.gdextension' > shipyard-godot/.godot/extension_list.cfg
+godot --path shipyard-godot
+```
+
+Выберите «Построить судно», измените чертёж и нажмите «В симуляцию».
+P ставит испытание на паузу, «Начать заново» повторяет спуск, F11 возвращает
+исходный чертёж в редактор. Esc завершает сессию после подтверждения.
+Полигон из главного меню всегда открывает учебную баржу.
+F8 открывает «чёрный ящик», F9 сверяет Replay. Экспорт JSON содержит входы
+и хеши. Для сохранения чертежа используйте редактор до выхода в меню.

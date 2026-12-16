@@ -21,6 +21,7 @@
 | **ПАКЕТ 009** (`PACKET-009`) | Damage Control Console (Фаза 4) | ✅ код готов | мост `attach_flooding`/`queue_impact`/`make_breach`/`order_*`/`flooding_report`, консоль, граф `barge_flooding.json`, приёмка `acceptance_phase4.tscn`; ADR-0012; 184 теста, harness 83/83 |
 | **ПАКЕТ 010** (`PACKET-010`) | Фаза 5 в Godot: прочность/разлом/обломки/«чёрный ящик»/replay | ✅ код готов | мост `attach_structure`/`enable_breakup`/отчёты/replay-запись и сверка, свободные поверхности в `hydro_report`, панель прочности + эпюры M/V/GZ + «Почему это произошло?», рендер обломков, F10; приёмка `acceptance_phase5.tscn` (×2 + diff); 192 теста, harness 83/83 |
 | **ПАКЕТ 011** (`PACKET-011`) | Редактор v1 + панель жизнеспособности (Фаза 3) | ✅ код готов | `geometry::presets` (5 корпусов), `design_float` (конвенция CLI), мост `preset_*`/`validate`/`normalize`/`design_hydro_report`/`design_waterline_report`/`mirror_section`, `scenes/editor.tscn` (миллиметровка, снапы, симметрия, undo/redo, debounce 100 мс, save/load бит-в-бит, «Проба 60 с», F11); приёмка `acceptance_phase3.tscn` (×2 + diff); 200 тестов, harness 83/83 |
+| **Фаза 6** | Сессия испытаний | 🔨 в работе | Меню, передача чертежа, пауза, перезапуск, возврат, экспорт Replay, приёмка phase6. Далее — сохранение состояния, шторм, слемминг и итог испытания. |
 
 ## Ключевые значения приёмки Фазы 2 (эталон для регрессии)
 
@@ -166,7 +167,7 @@
   на русском (не паника). `cargo check` + clippy gdext `-D warnings` чистые.
 - GDScript редактора/вида/приёмки парсится Godot 4.5 headless (`--check-only`),
   `--import` проходит, `.uid` закоммичены. F11 в greybox открывает редактор;
-  «В симуляцию» передаёт чертёж через одноразовый `user://editor_handoff.json`.
+  «В симуляцию» теперь передаёт чертёж через TrialSession в памяти.
 - Регрессии: золотой хеш Фазы 2 `b17deaa8baf4ec81` и хеши 003–010 не изменились;
   harness 83/83; **200 юнит-тестов** (однопоточно + parallel); полный `check.sh` зелёный.
 - Godot-приёмка Фазы 3 (`acceptance_phase3.tscn`, ×2 + diff) — на машине >1 ГБ / CI:
