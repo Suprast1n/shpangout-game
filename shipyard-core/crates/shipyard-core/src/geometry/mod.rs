@@ -10,6 +10,8 @@ pub use member::Profile;
 mod workbench;
 pub use workbench::{Block, Channel, Component, Link, Workbench, GRID};
 mod loft;
+mod shell;
+pub use shell::ShellSeed;
 mod part;
 pub use part::{panel_load, Part, Stock, Tool};
 mod point;

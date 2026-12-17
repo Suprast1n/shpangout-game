@@ -23,6 +23,7 @@ extends Node3D
 var onboard := preload("res://scripts/onboard_walk.gd").new()
 var walk_button := Button.new()
 var comparison: VBoxContainer
+var legacy_hull_skin: Material
 var sea_mask := preload("res://scripts/sea_mask.gd").new()
 var inside := preload("res://scripts/flood_view.gd").new()
 var blocks := preload("res://scripts/bench/chunks.gd").new()
@@ -67,13 +68,25 @@ func _ready() -> void:
 	ocean.mesh = ocean.mesh.duplicate()
 	ocean.mesh.material = ocean.mesh.material.duplicate()
 	hull.add_child(blocks)
+	legacy_hull_skin=hull.material_override
 	var design: Dictionary = {} if TrialSession.blueprint.is_empty() else JSON.parse_string(TrialSession.blueprint)
 	if not design.get("block_hull",false):
 		hull.mesh = ship.build_mesh(24)
+	if design.get("lofted_shell",false):
+		var steel := ShaderMaterial.new()
+		steel.shader=preload("res://shaders/lofted_steel.gdshader")
+		hull.material_override=steel
+		var profiles := preload("res://scripts/bench/loft_members.gd").new()
+		hull.add_child(profiles)
+		profiles.name="LoftMembers"
+		profiles.rebuild(design)
 	if design.has("workbench"):
 		flood_plan.panels=design.workbench.blocks.filter(func(b):return b.kind in ["solid","block"])
 	hull.add_child(inside)
 	inside.setup(self,flood_plan.panels)
+	if design.get("lofted_shell",false):
+		var materials: Array[ShaderMaterial] = [ocean.mesh.material,inside.water]
+		preload("res://scripts/loft_volume.gd").new().bind(design,materials)
 	if not design.is_empty():
 		sea_mask.build(ship.flood_render_boxes())
 		_sync_sea_mask(true)
@@ -142,6 +155,8 @@ func _start_new() -> bool:
 
 func _sync_sea_mask(bind: bool = false) -> void:
 	var mat := ocean.mesh.material as ShaderMaterial
+	if ship.is_broken():
+		mat.set_shader_parameter("loft_frames",0)
 	if bind and sea_mask.count > 0:
 		mat.set_shader_parameter("ship_water_boxes",sea_mask.texture)
 	mat.set_shader_parameter("ship_water_nodes",0 if ship.is_broken() else sea_mask.count)
@@ -827,6 +842,14 @@ func _load_weak_demo() -> void:
 	flood_plan.panels.clear()
 	flood_plan.selected = -1
 	TrialSession.blueprint = ""
+	var profiles := hull.get_node_or_null("LoftMembers")
+	if profiles:
+		profiles.hide()
+		profiles.queue_free()
+		hull.material_override=legacy_hull_skin
+		inside.original=legacy_hull_skin
+	ocean.mesh.material.set_shader_parameter("loft_frames",0)
+	inside.water.set_shader_parameter("loft_frames",0)
 	sea_mask.build(PackedVector3Array())
 	_sync_sea_mask()
 	_sync_ocean()

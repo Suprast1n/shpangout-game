@@ -9,6 +9,9 @@ var single := CheckBox.new()
 var deck := CheckBox.new()
 var info := Label.new()
 var build := Button.new()
+var shape := Button.new()
+var seed := {}
+var seed_workbench := {}
 var preview := MeshInstance3D.new()
 var parts := []
 
@@ -55,6 +58,11 @@ func setup(owner_bench, group: FoldableContainer) -> void:
 	build.text="Построить каркас"
 	add_child(build)
 	build.pressed.connect(_apply)
+	shape.name="ShapeFrameSeries"
+	shape.text="Задать форму шпангоутов →"
+	shape.tooltip_text="Откроет редактируемые сечения цельного корпуса. Существующие киль и профили останутся."
+	add_child(shape)
+	shape.pressed.connect(_apply_shape)
 	fold.folding_changed.connect(refresh,CONNECT_DEFERRED)
 	visibility_changed.connect(refresh,CONNECT_DEFERRED)
 
@@ -75,6 +83,8 @@ func _piece(kind: String, caption: String, at: Vector3i, dims: Vector3i, tint: S
 func refresh() -> void:
 	preview.mesh=null
 	parts.clear()
+	shape.disabled=true
+	seed.clear()
 	if not is_inside_tree() or fold.folded or bench.data.is_empty():
 		return
 	build.disabled=true
@@ -118,6 +128,19 @@ func refresh() -> void:
 	var h := int(fields.height.value)
 	var center := start.y+(width>>1)
 	var z := start.z+depth
+	if bench.preview_hull.get("block_hull",false) and not single.button_pressed and center==0 and not bench.data.blocks.any(
+			func(b): return b.kind in ["solid","block"]):
+		# Станции включают обе оконечности. Длина формы та же, что у киля.
+		seed = {"x0":start.x*0.01,"length":length_cm*0.01,"z":z*0.01,"height":h*0.01,
+			"stern":fields.stern.value*0.01,"beam":fields.middle.value*0.01,"bow":fields.bow.value*0.01,
+			"count":clampi(1+roundi(float(length_cm)/spacing),3,128)}
+		seed_workbench=bench.data.duplicate(true)
+		if not existing:
+			Select.paste(seed_workbench,{"blocks":[parts[0]],"links":[]},start)
+		shape.disabled=false
+		shape.tooltip_text="Откроет редактируемые сечения цельного корпуса. Существующий киль останется."
+	else:
+		shape.tooltip_text="Нужен киль на диаметральной плоскости и стапель без блочных стенок."
 	var margin := int(fields.offset.value) if single.button_pressed else (length_cm-20-(count-1)*spacing)>>1
 	for i in count:
 		var t := (2.0*i/(count-1)-1.0) if count>1 else 0.0
@@ -138,6 +161,7 @@ func refresh() -> void:
 	var dock := Vector3(Grid.xyz(bench.data.bounds))
 	var limit := AABB(Vector3(-floorf(dock.x/2),-floorf(dock.y/2),0),dock)
 	if not limit.has_point(bounds.position) or bounds.end.max(limit.end)!=limit.end:
+		shape.disabled=true
 		info.text="Каркас выходит за габариты верфи."
 		return
 	info.text=("Рамы: %d  ·  Детали: %d  ·  " % [count,parts.size()])+("на киле" if existing else "с килем")
@@ -158,3 +182,9 @@ func _apply() -> void:
 		bench.ids=ids
 		bench._fit()
 		bench._update()
+
+
+func _apply_shape() -> void:
+	refresh()
+	if not shape.disabled:
+		bench.edit_requested.emit({"kind":"shell_seed","seed":seed,"workbench":seed_workbench})

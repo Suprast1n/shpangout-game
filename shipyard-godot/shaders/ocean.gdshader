@@ -2,6 +2,8 @@
 shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_schlick_ggx;
 
+#include "res://shaders/loft_volume.gdshaderinc"
+
 uniform bool inspecting = false;
 uniform int wave_count = 0;
 uniform vec4 waves_a[32];
@@ -81,9 +83,9 @@ void vertex() {
 }
 
 void fragment() {
-	if (!inspecting && ship_water_nodes > 0 &&
-		in_ship((ship_world_to_local * vec4(world_point, 1.0)).xyz)) {
-		discard;
+	if (!inspecting && (loft_frames > 0 || ship_water_nodes > 0)) {
+		vec3 point = (ship_world_to_local * vec4(world_point, 1.0)).xyz;
+		if (loft_frames > 0 ? loft_contains(point) : in_ship(point)) { discard; }
 	}
 	float a = max(wave_count > 0 ? height_scale : amplitude, 0.0001);
 	float crest = clamp(wave_height / a * 0.5 + 0.5, 0.0, 1.0);

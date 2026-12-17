@@ -11,6 +11,7 @@ var shell := MeshInstance3D.new()
 var skin := ShaderMaterial.new()
 var opaque := ShaderMaterial.new()
 var guides := MeshInstance3D.new()
+var frame_profiles := preload("res://scripts/bench/loft_members.gd").new()
 var grid := MeshInstance3D.new()
 var ghost := MeshInstance3D.new()
 var selected := MeshInstance3D.new()
@@ -41,6 +42,7 @@ var pick_inside := false
 var visible_grid := true
 var plane_only := false
 var has_steel_shell := false
+var is_shell_preview := false
 var show_cladding := true
 
 func _ready() -> void:
@@ -63,7 +65,7 @@ func _ready() -> void:
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-48,-34,0)
 	sun.light_energy = 1.24
-	for node in [camera,sun,shell,model,grid,guides,ghost,selected,links,dots,marks]:
+	for node in [camera,sun,shell,model,grid,guides,frame_profiles,ghost,selected,links,dots,marks]:
 		viewport.add_child(node)
 	var shader := Shader.new()
 	shader.code = """
@@ -211,7 +213,9 @@ func set_cladding_visible(visible_in_editor: bool) -> void:
 
 func geometry(hull: Dictionary, mesh: ArrayMesh) -> void:
 	shell.mesh = mesh
-	has_steel_shell = mesh != null and not hull.frames.is_empty() and hull.frames.all(
+	frame_profiles.rebuild(hull)
+	is_shell_preview = hull.has("lofted_shell") and not hull.lofted_shell
+	has_steel_shell = not is_shell_preview and mesh != null and not hull.frames.is_empty() and hull.frames.all(
 		func(f): return f.get("material",{}).get("name","") == "Сталь")
 	set_cladding_visible(show_cladding)
 	var pts := PackedVector3Array()
@@ -250,11 +254,12 @@ func update_model(data: Dictionary, ids: Array, channel: String) -> void:
 	step = data.step_cm
 	model.sync(blocks,cut)
 	model.xray(xray or channel!="")
-	shell.material_override = skin if xray or channel!="" or plane < deck_cm else opaque
+	shell.material_override = skin if is_shell_preview or xray or channel!="" or plane < deck_cm else opaque
 	opaque.set_shader_parameter("cut",Vector3(cut)*0.01)
 	skin.set_shader_parameter("cut", Vector3(cut)*0.01)
-	skin.set_shader_parameter("opacity",0.15)
+	skin.set_shader_parameter("opacity", 0.19 if is_shell_preview else 0.15)
 	guides.visible = xray
+	frame_profiles.visible = is_shell_preview or xray
 	var pts := PackedVector3Array()
 	var group := blocks.filter(func(b):return int(b.id) in ids)
 	if not group.is_empty():

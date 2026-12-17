@@ -2,6 +2,8 @@
 shader_type spatial;
 render_mode unshaded, cull_disabled, fog_disabled;
 
+#include "res://shaders/loft_volume.gdshaderinc"
+
 uniform float sim_time = 0.0;
 uniform bool onboard = false;
 varying vec3 local;
@@ -27,6 +29,7 @@ float noise2(vec2 p) {
 }
 
 void fragment() {
+	if (loft_frames > 0 && !loft_contains(local)) { discard; }
 	if (UV.y >= 1.5) {
 		// Вытянутые полосы пены бегут от кромки к приёмнику.
 		float s = UV.y - 2.0;

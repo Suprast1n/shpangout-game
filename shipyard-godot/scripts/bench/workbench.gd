@@ -530,7 +530,7 @@ func _update() -> void:
 	stage.pick_inside = mode==5 or (stage.xray and mode in [3,6])
 	stage.update_model(data,ids,CHANNELS[channel.selected] if mode==5 else "")
 	stage.shell.visible = not special and not preview_hull.get("block_hull",false)
-	stage.guides.visible = stage.shell.visible and stage.xray
+	stage.guides.visible = stage.shell.visible and (stage.xray or stage.is_shell_preview)
 	if not special:
 		frames.refresh()
 	_member_display()

@@ -1,0 +1,300 @@
+//! Каркас по станциям и устанавливаемая стальная обшивка.
+use super::{loft, Frame, Hull, Point2D};
+use crate::{CoreError, Result};
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+pub struct ShellSeed {
+    pub x0: f64,
+    pub length: f64,
+    pub z: f64,
+    pub height: f64,
+    pub stern: f64,
+    pub beam: f64,
+    pub bow: f64,
+    pub count: usize,
+}
+
+impl Hull {
+    /// Отдельный режим для нового каркаса. Существующие проектные корпуса
+    /// сохраняют старую условную загрузку, а блочные — старый расчёт.
+    pub fn shape_shell(&mut self, seed: ShellSeed) -> Result<()> {
+        if !self.block_hull
+            || self
+                .workbench
+                .as_ref()
+                .map_or(true, |w| w.blocks.iter().any(|b| b.kind.is_solid()))
+        {
+            return Err(CoreError::Invalid(
+                "форму начинают на стапеле без блочной обшивки",
+            ));
+        }
+        let ShellSeed {
+            x0,
+            length,
+            z,
+            height,
+            stern,
+            beam,
+            bow,
+            count,
+        } = seed;
+        let w = self
+            .workbench
+            .as_ref()
+            .ok_or(CoreError::Invalid("нет данных стапеля"))?;
+        let [dx, dy, dz] = w.bounds.map(|x| f64::from(x) / 100.);
+        if [x0, length, z, height, stern, beam, bow]
+            .iter()
+            .any(|x| !x.is_finite())
+            || !(3..=128).contains(&count)
+            || length < 0.4
+            || height < 0.7
+            || stern.min(beam).min(bow) < 0.1
+            || stern.max(beam).max(bow) > dy
+            || z < 0.
+            || z + height > dz
+            || x0 < -dx / 2.
+            || x0 + length > dx / 2.
+        {
+            return Err(CoreError::Invalid(
+                "проверьте размер и положение каркаса на стапеле",
+            ));
+        }
+        self.frames = (0..count)
+            .map(|i| {
+                let t = i as f64 / (count - 1) as f64;
+                let u = (2. * t - 1.).abs();
+                let end = if t < 0.5 { stern } else { bow };
+                let b = 0.5 * (beam + (end - beam) * u * u);
+                let section = [
+                    (0., 0.),
+                    (0.50, 0.04),
+                    (0.80, 0.15),
+                    (0.96, 0.36),
+                    (1., 0.66),
+                    (0.98, 1.),
+                    (-0.98, 1.),
+                    (-1., 0.66),
+                    (-0.96, 0.36),
+                    (-0.80, 0.15),
+                    (-0.50, 0.04),
+                ]
+                .into_iter()
+                .map(|(y, h)| Point2D::new(y * b, z + h * height))
+                .collect();
+                Frame::new(x0 + t * length, section)
+            })
+            .collect();
+        self.block_hull = false;
+        self.lofted_shell = Some(false);
+        self.validate()
+    }
+
+    pub fn lofted_member_load(&self) -> (f64, [f64; 3]) {
+        if self.lofted_shell.is_none() {
+            return (0., [0.; 3]);
+        }
+        let mut mass = 0.;
+        let mut moment = [0.; 3];
+        let mut segment = |a: [f64; 3], b: [f64; 3], side: f64| {
+            let a = crate::hydrostatics::Vec3::from(a);
+            let b = crate::hydrostatics::Vec3::from(b);
+            let m = (b - a).norm() * side * side * crate::materials::Material::STEEL.density;
+            mass += m;
+            for (sum, p) in moment.iter_mut().zip((a + b).iter()) {
+                *sum += m * p * 0.5;
+            }
+        };
+        for (i, f) in self.frames.iter().enumerate() {
+            let pt = |p: Point2D| [f.station, p.x, p.y];
+            for j in 0..f.section.len() {
+                segment(
+                    pt(f.section[j]),
+                    pt(f.section[(j + 1) % f.section.len()]),
+                    0.04,
+                );
+            }
+            if self.lofted_stringers && i > 0 {
+                let aft = &self.frames[i - 1];
+                for j in [2, 4, 7, 9] {
+                    let (Some(a), Some(b)) = (aft.section.get(j), f.section.get(j)) else {
+                        continue;
+                    };
+                    segment([aft.station, a.x, a.y], pt(*b), 0.035);
+                }
+            }
+        }
+        (mass, moment)
+    }
+
+    /// Площадь каждого треугольника фактической обшивки × толщина × плотность.
+    /// Пропорции по станциям те же, что у оболочки в Godot, включая заглушки.
+    pub fn lofted_shell_load(&self) -> (f64, [f64; 3]) {
+        if self.lofted_shell != Some(true) {
+            return (0., [0.; 3]);
+        }
+        let Ok(mesh) = loft(self, 24) else {
+            return (0., [0.; 3]);
+        };
+        let n = self.frames[0].section.len();
+        let sigma = |i: usize| {
+            let f = &self.frames[i / n];
+            f.plate_thickness * f.material.density
+        };
+        let mut mass = 0.;
+        let mut moment = [0.; 3];
+        for t in mesh.indices.chunks_exact(3) {
+            let [ia, ib, ic] = [t[0], t[1], t[2]].map(|i| i as usize);
+            let [a, b, c] = [ia, ib, ic].map(|i| crate::hydrostatics::Vec3::from(mesh.vertices[i]));
+            let m = (b - a).cross(&(c - a)).norm() * 0.5 * (sigma(ia) + sigma(ib) + sigma(ic)) / 3.;
+            mass += m;
+            for (sum, p) in moment.iter_mut().zip((a + b + c).iter()) {
+                *sum += m * p / 3.;
+            }
+        }
+        // Тонкостенная оболочка; при различной толщине соседних станций
+        // треугольник получает среднюю поверхностную плотность.
+        (mass, moment)
+    }
+}
+
+fn turn(a: Point2D, b: Point2D, c: Point2D) -> f64 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+pub(super) fn simple_ring(points: &[Point2D]) -> bool {
+    let n = points.len();
+    let on = |a: Point2D, b: Point2D, p: Point2D| {
+        turn(a, b, p).abs() <= 1e-10
+            && p.x >= a.x.min(b.x) - 1e-10
+            && p.x <= a.x.max(b.x) + 1e-10
+            && p.y >= a.y.min(b.y) - 1e-10
+            && p.y <= a.y.max(b.y) + 1e-10
+    };
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (a, b) = (points[i], points[j]);
+        if (b - a).length() < 1e-6 {
+            return false;
+        }
+        for k in i + 1..n {
+            let l = (k + 1) % n;
+            if k == j || l == i {
+                continue;
+            }
+            let (c, d) = (points[k], points[l]);
+            let (u, v, w, t) = (turn(a, b, c), turn(a, b, d), turn(c, d, a), turn(c, d, b));
+            if ((u > 0.) != (v > 0.) && (w > 0.) != (t > 0.))
+                || on(a, b, c)
+                || on(a, b, d)
+                || on(c, d, a)
+                || on(c, d, b)
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+pub(super) fn cap(points: &[Point2D]) -> Result<Vec<[usize; 3]>> {
+    let mut ring: Vec<usize> = (0..points.len()).collect();
+    let mut triangles = Vec::new();
+    while ring.len() > 3 {
+        let n = ring.len();
+        let Some(k) = (0..n).find(|&i| {
+            let [a, b, c] = [ring[(i + n - 1) % n], ring[i], ring[(i + 1) % n]];
+            turn(points[a], points[b], points[c]) > 1e-12
+                && ring.iter().all(|&p| {
+                    p == a
+                        || p == b
+                        || p == c
+                        || (turn(points[a], points[b], points[p]) < -1e-12
+                            || turn(points[b], points[c], points[p]) < -1e-12
+                            || turn(points[c], points[a], points[p]) < -1e-12)
+                })
+        }) else {
+            return Err(CoreError::Invalid("не удалось закрыть окончание корпуса"));
+        };
+        triangles.push([ring[(k + n - 1) % n], ring[k], ring[(k + 1) % n]]);
+        ring.remove(k);
+    }
+    triangles.push([ring[0], ring[1], ring[2]]);
+    Ok(triangles)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{flooding::FloodingNetwork, geometry::is_watertight, hydrostatics::design_float};
+
+    #[test]
+    fn rectangular_skin_matches_analytic_shell_area_and_weight() {
+        let mut h = Hull::barge("Листовой корпус", 10., 4., 2., 3);
+        h.lofted_shell = Some(true);
+        assert!(is_watertight(&loft(&h, 24).unwrap()));
+        let analytic_area = 2. * (10. * 4. + 10. * 2. + 4. * 2.);
+        let (mass, cg_times_mass) = h.lofted_shell_load();
+        assert!((mass - analytic_area * 0.01 * 7850.).abs() < 1e-8);
+        assert!((cg_times_mass[2] / mass - 1.).abs() < 1e-10);
+        assert!(cg_times_mass[0].abs() < 1e-8 && cg_times_mass[1].abs() < 1e-8);
+    }
+
+    #[test]
+    fn shaped_shell_preserves_keel_and_controls_draft_and_flood_volume() {
+        let mut h = Hull::from_json(include_str!(
+            "../../../../../shipyard-godot/blueprints/empty.json"
+        ))
+        .unwrap();
+        h.shape_shell(ShellSeed {
+            x0: -6.,
+            length: 12.,
+            z: 0.3,
+            height: 2.5,
+            stern: 3.5,
+            beam: 5.,
+            bow: 0.7,
+            count: 7,
+        })
+        .unwrap();
+        assert_eq!(h.lofted_shell, Some(false));
+        assert!(design_float(&h).is_err());
+        assert_eq!(h.lofted_shell_load().0, 0.);
+        h.lofted_shell = Some(true);
+        assert!(is_watertight(&loft(&h, 24).unwrap()));
+        let (float, mass) = design_float(&h).unwrap();
+        let original = h.enclosed_volume();
+        let before = FloodingNetwork::from_design(&h, float.sinkage)
+            .unwrap()
+            .compartments
+            .iter()
+            .map(|c| c.volume())
+            .sum::<f64>();
+        for section in &mut h.frames[5..=6] {
+            for p in &mut section.section {
+                p.x *= 0.55;
+            }
+        }
+        let (edited, updated_mass) = design_float(&h).unwrap();
+        let after = FloodingNetwork::from_design(&h, edited.sinkage)
+            .unwrap()
+            .compartments
+            .iter()
+            .map(|c| c.volume())
+            .sum::<f64>();
+        assert!(h.enclosed_volume() < original && after < before);
+        assert_ne!(float.sinkage, edited.sinkage);
+        assert_ne!(mass.mass, updated_mass.mass);
+        let canonical = h.to_json().unwrap();
+        assert_eq!(
+            Hull::from_json(&canonical).unwrap().to_json().unwrap(),
+            canonical
+        );
+        h.lofted_stringers = true;
+        assert!(design_float(&h).unwrap().1.mass > updated_mass.mass);
+        let n = h.frames[6].section.len();
+        h.frames[6].section.swap(2, n - 2);
+        assert!(h.validate().is_err());
+    }
+}

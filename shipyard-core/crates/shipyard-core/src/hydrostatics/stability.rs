@@ -325,7 +325,7 @@ pub struct Warning {
 pub fn design_float(hull: &Hull) -> Result<(FloatState, MassProperties)> {
     hull.validate()?;
     hull.check_shell()?;
-    let mass = if hull.block_hull {
+    let mass = if hull.block_hull || hull.lofted_shell.is_some() {
         0.
     } else {
         crate::RHO_SEAWATER * hull.enclosed_volume() * 0.35

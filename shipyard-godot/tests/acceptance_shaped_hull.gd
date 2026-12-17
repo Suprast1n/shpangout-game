@@ -1,0 +1,81 @@
+extends Node
+## Стапель → киль → форма → шпангоуты и стрингеры → обшивка → спуск и прогулка.
+func _ready() -> void:
+	run.call_deferred()
+
+func _check(condition: bool,label: String) -> bool:
+	print("SHAPED: ",label,": ",condition)
+	return condition
+
+func run() -> void:
+	var tree := get_tree()
+	tree.current_scene=null
+	tree.change_scene_to_file("res://scenes/editor.tscn")
+	await tree.scene_changed
+	var editor = tree.current_scene
+	var ok := _check(editor.load_preset("Пустой стапель"),"empty slipway")
+	var bench = editor.bench
+	var frames = bench.frames
+	frames.fold.folded=false
+	frames.refresh()
+	frames.shape.pressed.emit()
+	if not _check(editor.hull.get("lofted_shell")==false and editor.hull.frames.size()>4 and
+			bench.data.blocks.size()==1 and bench.data.blocks[0].kind=="keel","one keel and editable stations"):
+		printerr(editor._status.text)
+		tree.quit(1)
+		return
+	var before: String = editor.current_json()
+	ok = _check(not editor.run_probe(0.0).ok and editor.view_choice.selected==0,
+		"unplated shape opens in section editor and does not float") and ok
+	editor._set_mode(4)
+	ok = _check(bench.stage.is_shell_preview and bench.stage.shell.mesh!=null,
+		"preview exists before installing the sheets") and ok
+	editor.stringer_button.pressed.emit()
+	ok = _check(editor.hull.lofted_stringers and bench.stage.frame_profiles.get_child_count()==2,
+		"longitudinals follow the edited section points") and ok
+	editor.plate_button.pressed.emit()
+	var first: Dictionary = editor.refresh_panel().duplicate()
+	if not _check(not first.is_empty() and editor.hull.lofted_shell and bench.stage.has_steel_shell,
+		"continuous shell is now structural and riveted"):
+		printerr(editor._status.text," · ",editor.ship.last_error())
+		tree.quit(1)
+		return
+	var bow: int = editor.hull.frames.size()-1
+	editor.select_frame(bow)
+	editor._set_mode(0)
+	var original: Dictionary = editor.hull.frames[bow].section[4].duplicate()
+	var h: Vector2 = Vector2(original.x+0.2,original.y)
+	ok = _check(editor.move_point(bow,4,h),"move bow control point") and ok
+	var modified: Dictionary = editor.refresh_panel()
+	ok = _check(not modified.is_empty() and absf(first.draft_m-modified.draft_m)>0.00001
+		and first.displacement_t!=modified.displacement_t,"shape changes actual draft and mass") and ok
+	ok = _check(editor.undo() and editor.redo() and editor.current_json()!=before,
+		"undo and redo preserve the shaped project") and ok
+	# Настил сделан обычным блоком рабочего чертежа, а не в подменной сцене.
+	var data: Dictionary = bench.data.duplicate(true)
+	var floor: Dictionary = data.blocks[0].duplicate(true)
+	floor.merge({"id":200,"kind":"block","name":"Испытательный настил","at":[-100,-65,65],
+		"size":[200,130,10],"axes":[1,2,3]},true)
+	data.blocks.append(floor)
+	bench._commit(data)
+	var launched: String = editor.current_json()
+	editor.find_child("LaunchAndWalk",true,false).pressed.emit()
+	if tree.current_scene==editor:
+		printerr(editor._status.text)
+		tree.quit(1)
+		return
+	await tree.scene_changed
+	var trial = tree.current_scene
+	for i in 12:
+		await tree.physics_frame
+	ok = _check(trial.onboard.active and trial.hull.mesh!=null and
+		trial.hull.has_node("LoftMembers") and TrialSession.blueprint==launched,
+		"launch and first person use the edited shell and the actual deck") and ok
+	trial._toggle_pause()
+	var water_before: float = trial.ship.flood_volume_m3()
+	var breach: int = trial.ship.make_breach(0,0.2,0.34)
+	trial.ship.advance_ticks(120)
+	ok = _check(breach>=0 and trial.ship.flood_volume_m3()>water_before
+		and JSON.parse_string(trial.ship.replay_verify()).ok,"shaped hull leaks through an actual breach") and ok
+	print("ACCEPTANCE SHAPED HULL: ","PASS" if ok else "FAIL")
+	tree.quit(0 if ok else 1)

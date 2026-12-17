@@ -11,7 +11,10 @@ extends Control
 const ViewScript := preload("res://scripts/blueprint_view.gd")
 var bench := preload("res://scripts/bench/workbench.gd").new()
 var view_choice := OptionButton.new()
-const BUILDS := {"Север · 3D":"sever", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors"}
+var plate_button := Button.new()
+var shape_view_button := Button.new()
+var stringer_button := Button.new()
+const BUILDS := {"Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors"}
 var plan := preload("res://scripts/interior_plan.gd").new()
 var hull_controls: Array[Control] = []
 const UNDO_CAP := 100
@@ -157,6 +160,18 @@ func _build_ui() -> void:
 	walk_b.text = "Спуск и прогулка"
 	walk_b.pressed.connect(handoff_to_simulation.bind(true))
 	bar.add_child(walk_b)
+	plate_button.name="PlateHull"
+	plate_button.pressed.connect(_plate_hull)
+	plate_button.hide()
+	bar.add_child(plate_button)
+	shape_view_button.text="Сечения ↔ 3D"
+	shape_view_button.pressed.connect(func(): _set_mode(0 if view_choice.selected==4 else 4))
+	shape_view_button.hide()
+	bar.add_child(shape_view_button)
+	stringer_button.name="AddStringers"
+	stringer_button.pressed.connect(func(): _edit_plan({"kind":"shell_stringers"}))
+	stringer_button.hide()
+	bar.add_child(stringer_button)
 
 	var frow := HBoxContainer.new()
 	frow.add_theme_constant_override("separation", 6)
@@ -264,6 +279,9 @@ func _project_action(id: int) -> void:
 		1: _load_dialog()
 		2: run_probe(60.0)
 
+func _plate_hull() -> void:
+	_edit_plan({"kind":"shell_plate"})
+
 func _edit_plan(edit: Dictionary) -> void:
 	var previous := canonical
 	if _apply_edit(edit):
@@ -271,7 +289,26 @@ func _edit_plan(edit: Dictionary) -> void:
 		if undo_stack.size() > UNDO_CAP:
 			undo_stack.pop_front()
 		redo_stack.clear()
-		_status.text = "Деталей в проекте  %d" % (hull.get("parts", []).size()+bench.data.blocks.size())
+		match edit.kind:
+			"shell_seed":
+				set_snap(0.1)
+				selected_frame = hull.frames.size()/2
+				_sync_frame_ui()
+				_view.selected_frame=selected_frame
+				_set_mode(0)
+				_status.text="Перетащите точки сечения, проверьте корпус в 3D, затем установите обшивку."
+			"shell_stringers":
+				_set_mode(4)
+				_status.text="Продольные стрингеры установлены." if hull.get("lofted_stringers",false) else "Продольные стрингеры сняты."
+			"shell_plate":
+				_set_mode(4)
+				refresh_panel()
+				if not hull.lofted_shell:
+					_status.text="Обшивка снята. Шпангоуты и внутренние детали сохранены."
+				elif not design.is_empty():
+					_status.text="Стальные листы установлены. Корпус готов к проектной пробе."
+			_:
+				_status.text = "Деталей в проекте  %d" % (hull.get("parts", []).size()+bench.data.blocks.size())
 
 
 func _set_mode(m: int) -> void:
@@ -468,6 +505,11 @@ func _apply_edit(edit: Dictionary) -> bool:
 
 func _sync_frame_ui() -> void:
 	var free_build: bool = hull.get("block_hull",false)
+	plate_button.visible=hull.has("lofted_shell")
+	shape_view_button.visible=plate_button.visible
+	stringer_button.visible=plate_button.visible
+	stringer_button.text="Снять стрингеры" if hull.get("lofted_stringers",false) else "Добавить стрингеры"
+	plate_button.text="Снять обшивку" if hull.get("lofted_shell",false) else "Обшить сталью"
 	for i in 4:
 		view_choice.set_item_disabled(i,free_build)
 	if free_build:
@@ -532,6 +574,9 @@ func refresh_panel() -> Dictionary:
 	bench.status.text = ""
 	bench.stage.centers({})
 	if ship == null or canonical == "":
+		return {}
+	if hull.has("lofted_shell") and not hull.lofted_shell:
+		bench.status.text="Каркас · %d станций. Для спуска установите обшивку." % hull.frames.size()
 		return {}
 	if hull.frames.is_empty():
 		bench.status.text = "Каркас  ·  %d дет.   Добавьте обшивку для спуска." % bench.data.blocks.size() if not bench.data.blocks.is_empty() else "Откройте «Каркас и шпангоуты» или начните с любой детали."

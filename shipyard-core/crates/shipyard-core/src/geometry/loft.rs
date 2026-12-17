@@ -115,14 +115,23 @@ fn resample(section: &[Point2D], n: usize) -> Vec<Point2D> {
 pub fn loft(hull: &Hull, samples_per_section: usize) -> Result<LoftMesh> {
     hull.validate()?;
     let s = hull.frames.len();
-    let n = samples_per_section.max(3);
-
+    let matched = hull.lofted_shell.is_some();
+    let n = if matched {
+        hull.frames[0].section.len()
+    } else {
+        samples_per_section.max(3)
+    };
     let rings: Vec<Vec<Point2D>> = hull
         .frames
         .iter()
-        .map(|f| resample(&canonical(&f.section), n))
+        .map(|f| {
+            if matched {
+                f.section.clone()
+            } else {
+                resample(&canonical(&f.section), n)
+            }
+        })
         .collect();
-
     let mut vertices = Vec::with_capacity(s * n);
     for (si, f) in hull.frames.iter().enumerate() {
         for p in &rings[si] {
@@ -147,9 +156,18 @@ pub fn loft(hull: &Hull, samples_per_section: usize) -> Result<LoftMesh> {
         }
     }
     // Заглушки: корма (нормаль −X) — обратный обход, нос (+X) — прямой.
-    for i in 1..n - 1 {
-        indices.extend_from_slice(&[idx(0, 0), idx(0, i + 1), idx(0, i)]);
-        indices.extend_from_slice(&[idx(s - 1, 0), idx(s - 1, i), idx(s - 1, i + 1)]);
+    if matched {
+        for t in super::shell::cap(&rings[0])? {
+            indices.extend_from_slice(&[idx(0, t[0]), idx(0, t[2]), idx(0, t[1])]);
+        }
+        for t in super::shell::cap(&rings[s - 1])? {
+            indices.extend_from_slice(&[idx(s - 1, t[0]), idx(s - 1, t[1]), idx(s - 1, t[2])]);
+        }
+    } else {
+        for i in 1..n - 1 {
+            indices.extend_from_slice(&[idx(0, 0), idx(0, i + 1), idx(0, i)]);
+            indices.extend_from_slice(&[idx(s - 1, 0), idx(s - 1, i), idx(s - 1, i + 1)]);
+        }
     }
 
     if s < 2 {

@@ -65,6 +65,11 @@ impl Hull {
 
     /// Не соединяем раздельные конструкции невидимым силовым корпусом.
     pub fn check_shell(&self) -> Result<()> {
+        if self.lofted_shell == Some(false) {
+            return Err(CoreError::Invalid(
+                "сначала установите стальную обшивку на каркас",
+            ));
+        }
         if !self.block_hull {
             return Ok(());
         }

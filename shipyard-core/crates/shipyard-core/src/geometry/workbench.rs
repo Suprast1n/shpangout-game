@@ -283,6 +283,14 @@ impl Workbench {
 impl Hull {
     pub fn equipment_load(&self) -> (f64, [f64; 3]) {
         let (mut mass, mut moment) = super::panel_load(&self.parts);
+        if self.lofted_shell.is_some() {
+            for (extra, extra_moment) in [self.lofted_member_load(), self.lofted_shell_load()] {
+                mass += extra;
+                for (total, m) in moment.iter_mut().zip(extra_moment) {
+                    *total += m;
+                }
+            }
+        }
         if let Some(w) = &self.workbench {
             for b in &w.blocks {
                 let m = b.mass();

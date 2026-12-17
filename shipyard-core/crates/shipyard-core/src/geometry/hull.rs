@@ -69,6 +69,11 @@ pub struct Hull {
     pub workbench: Option<super::Workbench>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub block_hull: bool,
+    /// None — старый чертёж, Some(false) — каркас, Some(true) — стальная оболочка.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lofted_shell: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lofted_stringers: bool,
 }
 
 impl Hull {
@@ -80,6 +85,8 @@ impl Hull {
             parts: Vec::new(),
             workbench: None,
             block_hull: false,
+            lofted_shell: None,
+            lofted_stringers: false,
         }
     }
 
@@ -101,6 +108,23 @@ impl Hull {
             if !(w[1].station > w[0].station) {
                 return Err(CoreError::StationsNotSorted);
             }
+        }
+        if self.lofted_shell.is_some()
+            && (self.block_hull
+                || self.frames.len() > 128
+                || self.frames[0].section.len() > 64
+                || self.frames.iter().any(|f| {
+                    f.section.len() != self.frames[0].section.len()
+                        || f.section.len() < 3
+                        || !f.station.is_finite()
+                        || !f.plate_thickness.is_finite()
+                        || super::signed_area(&f.section) <= 1e-8
+                        || !super::shell::simple_ring(&f.section)
+                }))
+        {
+            return Err(CoreError::Invalid(
+                "контур должен быть замкнутым, без самопересечений",
+            ));
         }
         for f in &self.frames {
             if f.section.len() < 3 {

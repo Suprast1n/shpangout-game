@@ -1283,13 +1283,54 @@ impl ShipSim {
             }
         };
         let kind = edit.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-        let fi = if matches!(kind,"place"|"erase"|"workbench") {0} else {edit.get("frame").and_then(|v| v.as_i64()).unwrap_or(-1)};
-        if (fi < 0 || fi as usize >= hull.frames.len()) && kind!="workbench" {
+        let global = matches!(kind, "workbench" | "shell_seed" | "shell_plate" | "shell_stringers");
+        let fi = if global || matches!(kind, "place" | "erase") {
+            0
+        } else {
+            edit.get("frame").and_then(|v| v.as_i64()).unwrap_or(-1)
+        };
+        if !global && (fi < 0 || fi as usize >= hull.frames.len()) {
             self.last_error = "индекс шпангоута вне диапазона".to_string();
             return GString::new();
         }
         let fi = fi as usize;
         match kind {
+            "shell_seed" => {
+                let seed = match serde_json::from_value(edit["seed"].clone()) {
+                    Ok(seed) => seed,
+                    Err(e) => { self.last_error = format!("Форма каркаса: {e}"); return GString::new(); }
+                };
+                if !edit["workbench"].is_null() {
+                    match serde_json::from_value(edit["workbench"].clone()) {
+                        Ok(data) => hull.workbench = Some(data),
+                        Err(e) => { self.last_error = format!("Верфь: {e}"); return GString::new(); }
+                    }
+                }
+                if let Err(e) = hull.shape_shell(seed) {
+                    self.last_error = e.to_string();
+                    return GString::new();
+                }
+            }
+            "shell_stringers" => {
+                if hull.lofted_shell.is_none() {
+                    self.last_error = "сначала задайте форму шпангоутов".into();
+                    return GString::new();
+                }
+                hull.lofted_stringers = !hull.lofted_stringers;
+            }
+            "shell_plate" => {
+                let Some(plate) = hull.lofted_shell else {
+                    self.last_error = "сначала задайте форму шпангоутов".into();
+                    return GString::new();
+                };
+                if !plate {
+                    if let Err(e) = loft(&hull, 24) {
+                        self.last_error = e.to_string();
+                        return GString::new();
+                    }
+                }
+                hull.lofted_shell = Some(!plate);
+            }
             "workbench" => match serde_json::from_value(edit["data"].clone()){
                 Ok(data)=>hull.workbench=Some(data),
                 Err(e)=>{self.last_error=format!("Верфь: {e}");return GString::new();}
