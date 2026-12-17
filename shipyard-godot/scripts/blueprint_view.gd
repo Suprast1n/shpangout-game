@@ -58,7 +58,7 @@ func _draw() -> void:
 	draw_string(ThemeDB.fallback_font, Vector2(12, 20), titles[mode],
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 14, INK)
 	draw_string(ThemeDB.fallback_font, Vector2(12, size.y - 10),
-		"ЛКМ: выбрать шпангоут, тянуть точку · снап %g м · сетка в метрах" % snap_step,
+		"ЛКМ: выбрать шпангоут, тянуть точку · снап %s м · сетка в метрах" % String.num(snap_step,2),
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 11, INK)
 
 
@@ -131,7 +131,7 @@ func _draw_grid() -> void:
 		var b := _to_screen(Vector2(x, y1))
 		draw_line(a, b, GRID_MAJOR if is_major else GRID_MINOR, 1.0)
 		if is_major:
-			draw_string(ThemeDB.fallback_font, Vector2(a.x + 2, size.y - 24), "%g" % x,
+			draw_string(ThemeDB.fallback_font, Vector2(a.x + 2, size.y - 24), String.num(x,2),
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 9, GRID_MAJOR.darkened(0.3))
 		x += minor
 	var y := y0
@@ -141,7 +141,7 @@ func _draw_grid() -> void:
 		var b := _to_screen(Vector2(x1, y))
 		draw_line(a, b, GRID_MAJOR if is_major else GRID_MINOR, 1.0)
 		if is_major:
-			draw_string(ThemeDB.fallback_font, Vector2(4, a.y - 2), "%g" % y,
+			draw_string(ThemeDB.fallback_font, Vector2(4, a.y - 2), String.num(y,2),
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 9, GRID_MAJOR.darkened(0.3))
 		y += minor
 

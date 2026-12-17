@@ -158,6 +158,6 @@ jobs:
             > "$log" 2>&1 || { cat "$log"; exit 1; }
           cat "$log"
           grep -q '^ACCEPTANCE SHAPED HULL: PASS$' "$log"
-          if grep -Ei 'SHADER ERROR|shader.*(fail|invalid)|SCRIPT ERROR' "$log"; then
+          if grep -Ei 'SHADER ERROR|shader.*(fail|invalid)|SCRIPT ERROR|String formatting error' "$log"; then
             exit 1
           fi

@@ -238,6 +238,7 @@ func _build_ui() -> void:
 	split.split_offset = 700
 	root.add_child(split)
 	_view = ViewScript.new()
+	_view.clip_contents = true
 	_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_view.edit_started.connect(begin_edit)

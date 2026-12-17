@@ -36,6 +36,10 @@ func run() -> void:
 	var before: String = editor.current_json()
 	ok = _check(not editor.run_probe(0.0).ok and editor.view_choice.selected==0,
 		"unplated shape opens in section editor and does not float") and ok
+	# В OpenGL-приёмке реально отрисовываем сетку вида «Сечение».
+	if DisplayServer.get_name()!="headless":
+		await tree.process_frame
+		await RenderingServer.frame_post_draw
 	editor._set_mode(4)
 	ok = _check(bench.stage.is_shell_preview and bench.stage.shell.mesh!=null,
 		"preview exists before installing the sheets") and ok
