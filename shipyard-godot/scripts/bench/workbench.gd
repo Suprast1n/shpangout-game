@@ -5,8 +5,9 @@ signal notice(text: String)
 const Grid := preload("res://scripts/bench/chunks.gd")
 const Select := preload("res://scripts/bench/selection.gd")
 const TYPES := {"block":"Блок", "decor":"Декор", "door":"Дверь","window":"Окно","hatch":"Люк","stairs":"Лестница","pump":"Насос","battery":"Батарея","switch":"Кнопка","light":"Свет","valve":"Клапан","motor":"Мотор","shaft":"Вал","sensor":"Датчик","display":"Дисплей",
-	"girder":"Балка · X","beam":"Бимс · Y","webframe":"Рама · Z","pillar":"Пиллерс","solid":"Массив"}
+	"keel":"Киль","girder":"Балка · X","beam":"Бимс · Y","webframe":"Шпангоут · Z","pillar":"Пиллерс","solid":"Массив"}
 const PROFILES := {
+	"keel":[[1,2,3],[1200,20,30]],
 	"girder":[[1,2,3],[400,20,30]],
 	"beam":[[2,-1,3],[20,600,30]],
 	"webframe":[[3,1,2],[20,30,270]],
@@ -54,7 +55,24 @@ var angle := SpinBox.new()
 var status := Label.new()
 var coords := Label.new()
 var help := Label.new()
-var sidebar := VBoxContainer.new()
+var sections := VBoxContainer.new()
+var sidebar: VBoxContainer
+var groups := {}
+const FrameTool := preload("res://scripts/bench/frames.gd")
+var frames: FrameTool
+
+func _section(caption: String, opened := false) -> void:
+	var tab := FoldableContainer.new()
+	tab.title = caption
+	tab.add_theme_color_override("font_color",Color("95ddd9"))
+	tab.add_theme_font_size_override("font_size",15)
+	tab.folded = not opened
+	sections.add_child(tab)
+	groups[caption] = tab
+	sidebar = VBoxContainer.new()
+	sidebar.add_theme_constant_override("separation",7)
+	tab.add_child(sidebar)
+
 var special := false
 var detail_window: Window
 var detail_undo := []
@@ -103,18 +121,36 @@ func _check(box: Control, text: String, fn: Callable) -> CheckBox:
 func _ready() -> void:
 	size_flags_vertical = SIZE_EXPAND_FILL
 	var tools := HFlowContainer.new()
+	tools.add_theme_constant_override("h_separation",5)
 	add_child(tools)
 	var group := ButtonGroup.new()
 	for i in MODES.size():
 		var b := _button(tools,MODES[i],choose.bind(i))
 		b.button_group = group
+		var flat := StyleBoxEmpty.new()
+		flat.set_content_margin_all(7)
+		b.add_theme_stylebox_override("normal",flat)
+		b.add_theme_color_override("font_color",Color("bed3e7"))
+		b.add_theme_color_override("font_pressed_color",Color("08282f"))
+		var active := StyleBoxFlat.new()
+		active.bg_color = Color("6ae1c7")
+		active.set_corner_radius_all(5)
+		active.set_content_margin_all(7)
+		b.add_theme_stylebox_override("pressed",active)
+		b.add_theme_stylebox_override("hover_pressed",active)
 		b.toggle_mode = true
 		modes.append(b)
-	tools.add_child(VSeparator.new())
+	var spacer := Control.new()
+	spacer.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	tools.add_child(spacer)
 	_label(tools,"Шаг, см")
 	_spin(tools,step,1,1000,25).value_changed.connect(change_step)
 	_label(tools,"Плоскость Z, см")
 	_spin(tools,elevation,0,100000,300).value_changed.connect(func(v):stage.plane = int(v); stage.update_grid();_update())
+	step.size_flags_horizontal=Control.SIZE_SHRINK_BEGIN
+	elevation.size_flags_horizontal=Control.SIZE_SHRINK_BEGIN
+	step.custom_minimum_size.x=96
+	elevation.custom_minimum_size.x=104
 	var mid := HBoxContainer.new()
 	mid.size_flags_vertical = SIZE_EXPAND_FILL
 	add_child(mid)
@@ -137,27 +173,44 @@ func _ready() -> void:
 		cladding.set_pressed_no_signal(true)
 		cladding.tooltip_text = "Автоматическая раскладка на стальном корпусе по шпангоутам. Вид обшивки, не отдельные игровые детали."
 	_button(view,"Вписать",_fit)
+	var camera_mode := OptionButton.new()
+	camera_mode.tooltip_text="Дрон: WASD, Q / E, Shift для ускорения. Колесо — вперёд и назад, Ctrl — медленно. Орбита: ПКМ вращает вид вокруг цели."
+	camera_mode.add_item("Дрон")
+	camera_mode.add_item("Орбита")
+	camera_mode.item_selected.connect(func(i):
+		stage.orbit=i==1
+		if stage.orbit:
+			_fit())
+	view.add_child(camera_mode)
 	view.add_child(coords)
+	stage.measured.connect(func(d):coords.text="%.2f × %.2f × %.2f м" % [d.x*0.01,d.y*0.01,d.z*0.01])
+	status.clip_text=true
+	help.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	left.add_child(status)
 	left.add_child(help)
 	help.add_theme_font_size_override("font_size",13)
 	status.add_theme_color_override("font_color",Color("95e3dc"))
 	var scroll := ScrollContainer.new()
 	mid.add_child(scroll)
-	scroll.custom_minimum_size.x = 315
-	sidebar.size_flags_horizontal = SIZE_EXPAND_FILL
-	scroll.add_child(sidebar)
-	_label(sidebar,"ДЕТАЛЬ    /    МАТЕРИАЛ")
+	scroll.custom_minimum_size.x = 340
+	scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	sections.size_flags_horizontal = SIZE_EXPAND_FILL
+	sections.add_theme_constant_override("separation",8)
+	scroll.add_child(sections)
+	_section("Деталь и материал",true)
 	var row := _row()
 	for name_ru in TYPES.values():
 		type.add_item(name_ru)
 	for mat in ["Сталь","Дерево","Алюминий"]:
 		stock_menu.add_item(mat)
 	type.size_flags_horizontal = SIZE_EXPAND_FILL
+	type.fit_to_longest_item=false
 	row.add_child(type)
 	row.add_child(stock_menu)
 	type.item_selected.connect(_select_type)
 	stock_menu.item_selected.connect(func(_i):_member_display())
+	stock_menu.fit_to_longest_item=false
+	stock_menu.custom_minimum_size.x=125
 	door_gap_row = _row()
 	var gap_label := _label(door_gap_row,"Помеха двери, мм")
 	gap_label.tooltip_text = "Зазор под водонепроницаемой дверью при закрытии. Деревянная дверь имеет свои щели."
@@ -186,6 +239,13 @@ func _ready() -> void:
 	report.add_theme_font_size_override("font_size",14)
 	sidebar.add_child(report)
 	report.hide()
+	if not special:
+		_section("Каркас и шпангоуты")
+		frames = FrameTool.new()
+		sidebar.add_child(frames)
+		frames.setup(self,groups["Каркас и шпангоуты"])
+		frames.visibility_changed.connect(_toggle_frames)
+	_section("Покраска")
 	row = _row()
 	palette.color = Color("e49544")
 	palette.custom_minimum_size.x = 64
@@ -195,8 +255,8 @@ func _ready() -> void:
 	glow.text = "Свечение"
 	row.add_child(whole)
 	row.add_child(glow)
-	sidebar.add_child(HSeparator.new())
-	_label(sidebar,"СРЕЗ   /   ЗЕРКАЛО   /   ЦЕНТР, СМ")
+	_section("Срез и симметрия")
+	_label(sidebar,"Ось     Срез            Зеркало    Центр, см")
 	for i in 3:
 		row = _row()
 		_label(row,"XYZ"[i])
@@ -212,7 +272,7 @@ func _ready() -> void:
 		var offset := _spin(row,SpinBox.new(),-100000,100000,0)
 		offset.step = 0.5
 		offsets.append(offset)
-	sidebar.add_child(HSeparator.new())
+	_section("Точная установка")
 	row = _row()
 	_label(row,"Угол X, Y, Z  ·  см")
 	position_button = _button(row,"Поставить",_position)
@@ -221,7 +281,7 @@ func _ready() -> void:
 	row = _row()
 	for k in 3:
 		origin.append(_spin(row,SpinBox.new(),0 if k==2 else -150000,300000,0))
-	_label(sidebar,"СВОЙСТВА   /   СВЯЗИ")
+	_section("Свойства и связи")
 	title.placeholder_text = "Имя детали"
 	sidebar.add_child(title)
 	row = _row()
@@ -238,7 +298,7 @@ func _ready() -> void:
 	channel.select(3)
 	channel.item_selected.connect(func(_v):ids.clear();choose(5))
 	row.add_child(channel)
-	_label(sidebar,"ВЫДЕЛЕНИЕ   /   СБОРКИ")
+	_section("Выделение и сборки",special)
 	row = _row()
 	_button(row,"Копия",copy.bind(false))
 	_button(row,"Вырезать",copy.bind(true))
@@ -254,12 +314,20 @@ func _ready() -> void:
 		var history := _row()
 		_button(history,"Отменить",_detail_history.bind(false))
 		_button(history,"Повторить",_detail_history.bind(true))
-	_label(sidebar,"Габариты верфи X, Y, Z  ·  м")
+	_section("Габариты верфи")
+	_label(sidebar,"Длина, ширина, высота  ·  м")
 	row = _row()
 	for i in 3:
 		dock.append(_spin(row,SpinBox.new(),1,3000,40))
 	_button(sidebar,"Изменить габариты",set_bounds)
 	choose(0)
+
+func _toggle_frames() -> void:
+	if frames.is_visible_in_tree() and not groups["Каркас и шпангоуты"].folded:
+		groups["Деталь и материал"].folded=true
+		frames.refresh()
+		if not data.is_empty() and data.blocks.is_empty() and not frames.parts.is_empty():
+			_fit_boxes(frames.parts)
 
 func _select_type(i: int) -> void:
 	var kind: String = TYPES.keys()[i]
@@ -335,10 +403,19 @@ func _member_display() -> void:
 func choose(i: int) -> void:
 	if i==5 or mode==5:
 		ids.clear()
+	stage.cancel_drag()
+	if not special:
+		groups["Каркас и шпангоуты"].folded=true
+		frames.preview.mesh=null
 	mode=i
+	var context: String = {4:"Покраска",5:"Свойства и связи",6:"Выделение и сборки",7:"Выделение и сборки"}.get(i,"Деталь и материал")
+	for key in ["Покраска","Свойства и связи","Выделение и сборки","Деталь и материал"]:
+		groups[key].folded = key!=context and not (special and key=="Выделение и сборки")
+	if i==6:
+		groups["Деталь и материал"].folded = false
 	modes[i].button_pressed=true
 	stage.building = mode in [0,1,7]
-	help.text = "ЛКМ — действие   ·   ПКМ — вращение   ·   Колесо — масштаб   ·   СКМ — сдвиг"
+	help.text = "ЛКМ — растянуть   ·   Shift — квадрат   ·   ПКМ — обзор   ·   WASD — полёт   ·   Q / E — высота   ·   Esc — отмена"
 	if mode==6:
 		help.text = "Выберите блок, затем Shift + ЛКМ на втором углу объёма. Поворот и отражение работают с выделением."
 	elif mode==5:
@@ -351,6 +428,13 @@ func choose(i: int) -> void:
 func _brush() -> void:
 	if dimensions.size()!=3:
 		return
+	var kind: String = TYPES.keys()[type.selected]
+	stage.stretch_axis = -2
+	if mode==0:
+		if kind in PROFILES:
+			stage.stretch_axis = absi(brush_axes[0])-1
+		elif kind in ["solid","block","decor"]:
+			stage.stretch_axis = -1
 	stage.brush = Vector3i(dimensions[0].value,dimensions[1].value,dimensions[2].value)
 	if mode==7 and clipboard.has("blocks"):
 		stage.brush = Vector3i(Select.bounds(clipboard.blocks).size)
@@ -397,6 +481,8 @@ func load_data(hull: Dictionary, canonical: String, bridge) -> void:
 			o.value=0
 		previous_name=hull.name
 		stage.fit(length_m,z)
+		if stage.size.x<10:
+			_fit.call_deferred()
 		elevation.set_value_no_signal(roundi(z*100))
 		stage.plane = int(elevation.value)
 		stage.deck_cm = stage.plane
@@ -416,18 +502,24 @@ func load_data(hull: Dictionary, canonical: String, bridge) -> void:
 	stage.step = data.step_cm
 	if mode==6 and ids.size()==1:
 		_pick_properties(_find(ids[0]))
+	stage.cancel_drag()
+	if refit and free_build and not data.blocks.is_empty():
+		_fit()
 	stage.geometry(hull,null if free_build else ship.design_mesh(canonical))
 	if cladding != null:
 		cladding.visible = stage.has_steel_shell
 	_update()
 
+func _fit_boxes(blocks: Array) -> void:
+	stage.fit_blocks(Select.bounds(blocks))
+
 func _fit() -> void:
-	if preview_hull.get("block_hull",false) and not data.blocks.is_empty():
-		var box := Select.bounds(data.blocks)
-		stage.target=Grid.pos(box.get_center())
-		stage.extent=maxf(1,box.size.length()*0.01)
-		stage._camera()
-		stage.update_grid()
+	if not is_inside_tree():
+		return
+	if not special and not groups["Каркас и шпангоуты"].folded and not frames.parts.is_empty():
+		_fit_boxes(data.blocks+frames.parts)
+	elif preview_hull.get("block_hull",false) and not data.blocks.is_empty():
+		_fit_boxes(data.blocks)
 	else:
 		stage.fit(previous_length,previous_depth)
 
@@ -439,6 +531,8 @@ func _update() -> void:
 	stage.update_model(data,ids,CHANNELS[channel.selected] if mode==5 else "")
 	stage.shell.visible = not special and not preview_hull.get("block_hull",false)
 	stage.guides.visible = stage.shell.visible and stage.xray
+	if not special:
+		frames.refresh()
 	_member_display()
 
 func _find(id: int) -> Dictionary:
@@ -570,9 +664,11 @@ func _new_block(at: Vector3i) -> Dictionary:
 		b.door_gap_mm = int(door_gap.value)
 	return b
 
-func _place(at: Vector3i) -> void:
+func _place(at: Vector3i, dims := Vector3i.ZERO) -> void:
 	var d := data.duplicate(true)
 	var fragment: Dictionary = clipboard if mode==7 else {"blocks":[_new_block(at)],"links":[]}
+	if mode==0 and dims!=Vector3i.ZERO:
+		fragment.blocks[0].size = Grid.array(dims)
 	if fragment.is_empty() or fragment.blocks.is_empty():
 		notice.emit("Сначала скопируйте или импортируйте сборку")
 		return
@@ -611,7 +707,7 @@ func _pick_properties(b: Dictionary) -> void:
 
 func _action(_button_index: int, hit: Dictionary, shift: bool) -> void:
 	if mode in [0,7]:
-		_place(hit.at)
+		_place(hit.at,hit.get("dims",Vector3i.ZERO))
 		return
 	var id := int(hit.id)
 	var b := _find(id)

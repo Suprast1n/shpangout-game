@@ -28,6 +28,8 @@ func _exercise() -> void:
 	press.pressed=true
 	press.position=center
 	stage._gui_input(press)
+	press.pressed=false
+	stage._gui_input(press)
 	var count: int = bench.data.blocks.size()
 	print("P6: workbench placed ",count," · ",editor._status.text)
 	ok = ok and count==1
@@ -149,9 +151,8 @@ func _exercise() -> void:
 	print("P6: power link and door hinge: ",ok)
 	editor.load_json(base)
 	print("P6: workbench orbit, grid, face paint, copy, mirror, cut, trial: ",ok)
-	var interior: Button = editor.find_child("Interior",true,false)
-	interior.button_pressed = true
-	interior.pressed.emit()
+	editor.view_choice.select(3)
+	editor.view_choice.item_selected.emit(3)
 	await tree.process_frame
 	await tree.process_frame
 	var plan = editor.plan
@@ -356,6 +357,9 @@ func _exercise() -> void:
 	tree.current_scene.get_node("%Build").pressed.emit()
 	await tree.scene_changed
 	editor = tree.current_scene
+	var tools_ok: bool = await _exercise_tools(editor)
+	print("P6: drone, stretch, keel, frame series, long pontoon: ",tools_ok)
+	ok = ok and tools_ok
 	var framing_ok: bool = _exercise_framing(editor)
 	print("P6: empty dock, framing and pillar contact: ",framing_ok)
 	ok = ok and framing_ok
@@ -568,4 +572,84 @@ func _exercise_framing(editor) -> bool:
 	var free = JSON.parse_string(sim.member_report(editor.current_json(),6,10000.0))
 	ok = ok and free.support_count==0 and is_equal_approx(free.stress_mpa,4.0*supported.stress_mpa)
 	ok = ok and editor.undo() and editor.current_json()==built
+	return ok
+
+func _stretch(stage, a: Vector3, b: Vector3, square := false) -> void:
+	var mouse := InputEventMouseButton.new()
+	mouse.button_index=MOUSE_BUTTON_LEFT
+	mouse.shift_pressed=square
+	mouse.pressed=true
+	mouse.position=stage.camera.unproject_position(a)
+	stage._gui_input(mouse)
+	var move := InputEventMouseMotion.new()
+	move.shift_pressed=square
+	move.button_mask=MOUSE_BUTTON_MASK_LEFT
+	move.position=stage.camera.unproject_position(b)
+	stage._gui_input(move)
+	mouse.position=move.position
+	mouse.pressed=false
+	stage._gui_input(mouse)
+
+func _exercise_tools(editor) -> bool:
+	var b=editor.bench
+	var stage=b.stage
+	if not editor.load_preset("Пустой стапель"):
+		return false
+	await get_tree().process_frame
+	await get_tree().process_frame
+	b._fit()
+	var blank: String=editor.current_json()
+	var ok: bool=not stage.orbit and stage.camera.projection==Camera3D.PROJECTION_PERSPECTIVE
+	var eye: Vector3=stage.camera.position
+	var focus: Vector3=stage.target
+	var zoom := InputEventMouseButton.new()
+	zoom.position=stage.size*0.5
+	zoom.button_index=MOUSE_BUTTON_WHEEL_UP
+	zoom.pressed=true
+	stage._gui_input(zoom)
+	ok = ok and stage.camera.position.distance_to(focus)<eye.distance_to(focus)
+	var look:=InputEventMouseMotion.new()
+	look.relative=Vector2(12,-5)
+	look.button_mask=MOUSE_BUTTON_MASK_RIGHT
+	eye=stage.camera.position
+	stage._gui_input(look)
+	ok = ok and eye.is_equal_approx(stage.camera.position)
+	_stretch(stage,Vector3(0.1,0,-0.1),Vector3(-0.9,0,-0.6),true)
+	if b.data.blocks.is_empty():
+		return false
+	var plate: Dictionary=b.data.blocks[0]
+	print("P6: rectangle ",plate.at," ",plate.size)
+	ok = ok and plate.at==[-100,0,0] and plate.size==[125,125,25]
+	ok = ok and editor.undo() and editor.current_json()==blank
+	if not ok:
+		return false
+	b._select_type(b.TYPES.keys().find("keel"))
+	_stretch(stage,Vector3(-2.4,0,-0.1),Vector3(2.35,0,-0.1))
+	if b.data.blocks.is_empty():
+		return false
+	var keel: Dictionary=b.data.blocks[0]
+	ok = ok and keel.kind=="keel" and keel.size==[500,20,30]
+	var bare: String=editor.current_json()
+	b._select_type(b.TYPES.keys().find("beam"))
+	_stretch(stage,Vector3(0.1,0,-1.1),Vector3(0.6,0,-2.1))
+	ok = ok and b.data.blocks.size()==2 and b.data.blocks[1].size==[20,125,30]
+	ok = ok and editor.undo() and editor.current_json()==bare
+	b.groups["Каркас и шпангоуты"].folded=false
+	await get_tree().process_frame
+	await get_tree().process_frame
+	ok = ok and b.frames.preview.mesh!=null
+	b.frames.build.pressed.emit()
+	print("P6: keel ",keel.size," and frame pieces ",b.data.blocks.size())
+	ok = ok and b.data.blocks.size()==17 and b.data.blocks[0]==keel
+	var assembled: String=editor.current_json()
+	b.groups["Каркас и шпангоуты"].folded=false
+	b.frames.single.button_pressed=true
+	b.frames.fields.offset.value=75
+	b.frames.deck.button_pressed=false
+	b.frames.build.pressed.emit()
+	ok = ok and b.data.blocks.size()==20 and editor.undo() and editor.current_json()==assembled
+	b.frames.single.button_pressed=false
+	b.frames.deck.button_pressed=true
+	ok = ok and editor.undo() and editor.current_json()==bare and editor.redo() and editor.current_json()==assembled
+	ok = ok and editor.load_preset("Понтон · 36,24 м") and editor.ship.load_design(editor.current_json()) and editor.ship.attach_build()
 	return ok

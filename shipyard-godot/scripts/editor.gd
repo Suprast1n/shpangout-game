@@ -10,8 +10,8 @@ extends Control
 
 const ViewScript := preload("res://scripts/blueprint_view.gd")
 var bench := preload("res://scripts/bench/workbench.gd").new()
-var mode_buttons := []
-const BUILDS := {"Север · 3D":"sever", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Бортовые коридоры":"corridors"}
+var view_choice := OptionButton.new()
+const BUILDS := {"Север · 3D":"sever", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors"}
 var plan := preload("res://scripts/interior_plan.gd").new()
 var hull_controls: Array[Control] = []
 const UNDO_CAP := 100
@@ -46,6 +46,19 @@ const LEVEL_COLORS := {
 
 func _ready() -> void:
 	ship = ClassDB.instantiate("ShipSim")
+	theme = Theme.new()
+	theme.default_font_size=15
+	var bg := ColorRect.new()
+	bg.color=Color("0c1724")
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	bg.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	add_child(bg)
+	for state in ["normal","hover","pressed","disabled","hover_pressed"]:
+		var panel := StyleBoxFlat.new()
+		panel.bg_color=Color({"normal":"203449","hover":"32516b","pressed":"18685f","disabled":"182537","hover_pressed":"20766c"}[state])
+		panel.set_corner_radius_all(5)
+		panel.set_content_margin_all(7)
+		theme.set_stylebox(state,"Button",panel)
 	_build_ui()
 	if ship == null:
 		_status.text = "GDExtension не загружен: редактор недоступен (соберите shipyard-gdext)"
@@ -95,20 +108,11 @@ func _build_ui() -> void:
 	_preset_menu.item_selected.connect(func(i: int): load_preset(_preset_menu.get_item_text(i)))
 	bar.add_child(_preset_menu)
 	bar.add_child(VSeparator.new())
-	var group := ButtonGroup.new()
 	for m in ["Сечение", "Бок", "Полуширота", "Интерьер", "3D"]:
-		var b := Button.new()
-		b.text = m
-		if m == "Интерьер":
-			b.name = "Interior"
-		b.toggle_mode = true
-		b.button_group = group
-		b.pressed.connect(func(): _set_mode(["Сечение", "Бок", "Полуширота", "Интерьер", "3D"].find(m)))
-		bar.add_child(b)
-		mode_buttons.append(b)
-		if m == "3D":
-			b.button_pressed = true
-	bar.add_child(VSeparator.new())
+		view_choice.add_item(m)
+	view_choice.tooltip_text="Вид редактора: чертежи, интерьер или 3D"
+	bar.add_child(view_choice)
+	view_choice.item_selected.connect(_set_mode)
 	var snap_menu := OptionButton.new()
 	for s in ["0.1", "0.25", "0.5", "1.0"]:
 		snap_menu.add_item("снап " + s + " м")
@@ -130,20 +134,22 @@ func _build_ui() -> void:
 	redo_b.pressed.connect(redo)
 	bar.add_child(redo_b)
 	bar.add_child(VSeparator.new())
-	var save_b := Button.new()
-	save_b.text = "Сохранить…"
-	save_b.pressed.connect(_save_dialog)
-	bar.add_child(save_b)
-	var load_b := Button.new()
-	load_b.text = "Открыть…"
-	load_b.pressed.connect(_load_dialog)
-	bar.add_child(load_b)
-	var probe_b := Button.new()
-	probe_b.text = "Проба 60 с"
-	probe_b.pressed.connect(func(): run_probe(60.0))
-	bar.add_child(probe_b)
+	var file_menu := MenuButton.new()
+	file_menu.text = "Проект  ▾"
+	file_menu.get_popup().add_item("Сохранить…",0)
+	file_menu.get_popup().add_item("Открыть…",1)
+	file_menu.get_popup().add_separator()
+	file_menu.get_popup().add_item("Проба 60 с",2)
+	file_menu.get_popup().id_pressed.connect(_project_action)
+	bar.add_child(file_menu)
+	var space := Control.new()
+	space.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	bar.add_child(space)
 	var sim_b := Button.new()
 	sim_b.text = "Спуск →"
+	var launch: StyleBoxFlat = theme.get_stylebox("normal","Button").duplicate()
+	launch.bg_color=Color("167361")
+	sim_b.add_theme_stylebox_override("normal",launch)
 	sim_b.pressed.connect(handoff_to_simulation)
 	bar.add_child(sim_b)
 	var walk_b := Button.new()
@@ -252,6 +258,12 @@ func _lbl(text: String) -> Label:
 	return l
 
 
+func _project_action(id: int) -> void:
+	match id:
+		0: _save_dialog()
+		1: _load_dialog()
+		2: run_probe(60.0)
+
 func _edit_plan(edit: Dictionary) -> void:
 	var previous := canonical
 	if _apply_edit(edit):
@@ -263,6 +275,7 @@ func _edit_plan(edit: Dictionary) -> void:
 
 
 func _set_mode(m: int) -> void:
+	view_choice.select(m)
 	for control in hull_controls:
 		control.visible = m < 3
 	plan.visible = m == 3
@@ -456,9 +469,8 @@ func _apply_edit(edit: Dictionary) -> bool:
 func _sync_frame_ui() -> void:
 	var free_build: bool = hull.get("block_hull",false)
 	for i in 4:
-		mode_buttons[i].disabled = free_build
+		view_choice.set_item_disabled(i,free_build)
 	if free_build:
-		mode_buttons[4].button_pressed = true
 		_set_mode(4)
 	else:
 		plan.set_hull(hull)
@@ -522,7 +534,7 @@ func refresh_panel() -> Dictionary:
 	if ship == null or canonical == "":
 		return {}
 	if hull.frames.is_empty():
-		bench.status.text = "Задайте размер днища и поставьте первый блок на стапель"
+		bench.status.text = "Каркас  ·  %d дет.   Добавьте обшивку для спуска." % bench.data.blocks.size() if not bench.data.blocks.is_empty() else "Откройте «Каркас и шпангоуты» или начните с любой детали."
 		return {}
 	var rep = JSON.parse_string(ship.design_hydro_report(canonical))
 	if typeof(rep) != TYPE_DICTIONARY or rep.is_empty():

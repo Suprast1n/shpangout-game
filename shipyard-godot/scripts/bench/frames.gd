@@ -1,0 +1,160 @@
+extends VBoxContainer
+## Каркас остаётся набором обычных редактируемых профилей.
+const Grid := preload("res://scripts/bench/chunks.gd")
+const Select := preload("res://scripts/bench/selection.gd")
+var bench
+var fold: FoldableContainer
+var fields := {}
+var single := CheckBox.new()
+var deck := CheckBox.new()
+var info := Label.new()
+var build := Button.new()
+var preview := MeshInstance3D.new()
+var parts := []
+
+func setup(owner_bench, group: FoldableContainer) -> void:
+	bench = owner_bench
+	fold = group
+	bench.stage.viewport.add_child(preview)
+	single.text="Одна рама"
+	single.tooltip_text="Позиция задаётся от кормового конца киля до начала рамы."
+	add_child(single)
+	single.toggled.connect(func(_on):refresh())
+	for spec in [
+		["length","Длина киля",1200,40],
+		["spacing","Шпация",150,20],
+		["offset","От кормы",0,0],
+		["stern","Ширина кормы",400,80],
+		["middle","Ширина в центре",500,80],
+		["bow","Ширина носа",120,80],
+		["height","Высота рамы",250,70]
+	]:
+		var row := HBoxContainer.new()
+		add_child(row)
+		var label := Label.new()
+		label.text=spec[1]
+		label.size_flags_horizontal=SIZE_EXPAND_FILL
+		row.add_child(label)
+		var spin := SpinBox.new()
+		spin.min_value=spec[3]
+		spin.max_value=300000
+		spin.value=spec[2]
+		spin.suffix="см"
+		spin.custom_minimum_size.x=125
+		row.add_child(spin)
+		fields[spec[0]]=spin
+		spin.value_changed.connect(func(_value):refresh())
+	deck.text="Замкнуть рамы бимсами"
+	deck.button_pressed=true
+	add_child(deck)
+	deck.toggled.connect(func(_on):refresh())
+	info.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	info.add_theme_font_size_override("font_size",13)
+	info.modulate=Color("acd8ea")
+	add_child(info)
+	build.text="Построить каркас"
+	add_child(build)
+	build.pressed.connect(_apply)
+	fold.folding_changed.connect(refresh,CONNECT_DEFERRED)
+	visibility_changed.connect(refresh,CONNECT_DEFERRED)
+
+func _piece(kind: String, caption: String, at: Vector3i, dims: Vector3i, tint: String) -> void:
+	var b: Dictionary = bench._new_block(at)
+	b.id=parts.size()+1
+	b.kind=kind
+	b.name=caption
+	b.size=Grid.array(dims)
+	b.axes=bench.PROFILES[kind][0].duplicate()
+	b.gauge_mm=int(bench.gauge.value)
+	b.erase("door_gap_mm")
+	b.active=false
+	b.glow.fill(false)
+	b.colors.fill(tint)
+	parts.append(b)
+
+func refresh() -> void:
+	preview.mesh=null
+	parts.clear()
+	if not is_inside_tree() or fold.folded or bench.data.is_empty():
+		return
+	build.disabled=true
+	var keels: Array = bench.data.blocks.filter(func(b):return b.kind=="keel")
+	var picked := keels.filter(func(b):return b.id in bench.ids)
+	if picked.size()==1:
+		keels=picked
+	if keels.size()>1:
+		info.text="Выберите один киль на стапеле."
+		return
+	var existing := not keels.is_empty()
+	fields.length.editable=not existing
+	var length_cm := int(fields.length.value)
+	var start := Vector3i(-(length_cm>>1),-10,bench.data.step_cm)
+	var width := 20
+	var depth := 30
+	if existing:
+		var keel: Dictionary=keels[0]
+		if absi(keel.axes[0])!=1:
+			info.text="Для серии рам нужен киль вдоль X."
+			return
+		start=Grid.xyz(keel.at)
+		length_cm=keel.size[0]
+		width=keel.size[1]
+		depth=keel.size[2]
+		fields.length.set_value_no_signal(length_cm)
+	fields.offset.get_parent().visible=single.button_pressed
+	fields.middle.get_parent().get_child(0).text="Ширина рамы" if single.button_pressed else "Ширина в центре"
+	for key in ["spacing","stern","bow"]:
+		fields[key].get_parent().visible=not single.button_pressed
+	fields.offset.max_value=maxi(0,length_cm-20)
+	var spacing := int(fields.spacing.value)
+	var count := 1+floori(float(length_cm-20)/spacing)
+	if single.button_pressed and length_cm>=20:
+		count=1
+	if count<1 or count>1000:
+		info.text="Проверьте длину и шпацию. За один раз можно поставить до 1000 рам."
+		return
+	if not existing:
+		_piece("keel","Киль",start,Vector3i(length_cm,width,depth),"e6984d")
+	var h := int(fields.height.value)
+	var center := start.y+(width>>1)
+	var z := start.z+depth
+	var margin := int(fields.offset.value) if single.button_pressed else (length_cm-20-(count-1)*spacing)>>1
+	for i in count:
+		var t := (2.0*i/(count-1)-1.0) if count>1 else 0.0
+		var end_width: float = fields.stern.value if t<0 else fields.bow.value
+		var half := roundi(lerpf(fields.middle.value,end_width,absf(t))*0.5)
+		var x := start.x+margin+i*spacing
+		var suffix := " №%d" % (i+1)
+		_piece("beam","Флор"+suffix,Vector3i(x,center-half,z),Vector3i(20,half*2,20),"56acb7")
+		for y in [center-half,center+half-20]:
+			_piece("webframe","Шпангоут"+suffix,Vector3i(x,y,z+20),Vector3i(20,20,h-20-(20 if deck.button_pressed else 0)),"8cc2d7")
+		if deck.button_pressed:
+			_piece("beam","Бимс"+suffix,Vector3i(x,center-half,z+h-20),Vector3i(20,half*2,20),"5d93b7")
+	var lines := PackedVector3Array()
+	for b in parts:
+		bench.stage._box(lines,AABB(Vector3(Grid.xyz(b.at)),Vector3(Grid.xyz(b.size))))
+	bench.stage._lines(preview,lines,Color("65e9c383"))
+	var bounds := Select.bounds(parts)
+	var dock := Vector3(Grid.xyz(bench.data.bounds))
+	var limit := AABB(Vector3(-floorf(dock.x/2),-floorf(dock.y/2),0),dock)
+	if not limit.has_point(bounds.position) or bounds.end.max(limit.end)!=limit.end:
+		info.text="Каркас выходит за габариты верфи."
+		return
+	info.text=("Рамы: %d  ·  Детали: %d  ·  " % [count,parts.size()])+("на киле" if existing else "с килем")
+	build.text="Поставить раму" if single.button_pressed else "Построить каркас"
+	build.disabled=false
+
+func _apply() -> void:
+	refresh()
+	if build.disabled:
+		return
+	var d: Dictionary=bench.data.duplicate(true)
+	var ids := Select.paste(d,{"blocks":parts,"links":[]},Vector3i(Select.bounds(parts).position))
+	var before: int=bench.data.blocks.size()
+	bench._commit(d)
+	if bench.data.blocks.size()>before:
+		fold.folded=true
+		bench.groups["Деталь и материал"].folded=false
+		bench.ids=ids
+		bench._fit()
+		bench._update()
