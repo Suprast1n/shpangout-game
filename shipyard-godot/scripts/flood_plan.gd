@@ -96,7 +96,12 @@ func update_cells(data: Array, links: Array) -> void:
 	smoke.disabled = selected < 0
 	if selected >= 0:
 		var c: Dictionary = cells[selected]
-		label.text = "%s   %.3f м³   %+.3f м³/с   ·   F6 течь" % [c.name,c.water_m3,c.net_flow_m3s]
+		var v := Vector2(c.current_m_s[0], c.current_m_s[1])
+		var hint := "F6 течь"
+		if v.length() >= 0.01:
+			var arrow := "→↘↓↙←↖↑↗"[posmod(roundi(v.angle() * 4.0 / PI), 8)]
+			hint = "%s %.2f м/с" % [arrow, v.length()]
+		label.text = "%s   %.3f м³   %+.3f м³/с   ·   %s" % [c.name,c.water_m3,c.net_flow_m3s,hint]
 	else:
 		label.text = "ЛБ сверху  ·  Нос →  ·  ЛКМ для выбора"
 	canvas.queue_redraw()

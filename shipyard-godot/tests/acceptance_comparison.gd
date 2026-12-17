@@ -120,6 +120,7 @@ func _open_door_profile() -> bool:
 			var tmp := a
 			a = b
 			b = tmp
+		ok = ok and a.current_m_s[0]>0 and b.current_m_s[0]>0
 		var left: Array = b.channel_profile
 		var right: Array = a.channel_profile
 		ok = ok and o.open and left.size()>=3 and right.size()>=3 and absf(left.back()[1]-right.front()[1])<1e-8
