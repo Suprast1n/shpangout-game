@@ -3,16 +3,21 @@ extends Control
 var cell := {}
 var heel := 0.0
 var moment := 0.0
+var sway := 0.0
+var feedback := false
 
 func _init() -> void:
 	custom_minimum_size = Vector2(244, 114)
-	tooltip_text = "Выберите ячейку на плане F4. Голубая линия показывает воду, пунктир — равновесие при той же посадке. ΔM — изменение момента веса всей воды из-за плескания. Плюс кренит на правый борт."
+	tooltip_text = "Выберите ячейку на плане F4. Голубая линия показывает воду, пунктир — равновесие при той же посадке. ΔM — изменение момента веса всей воды из-за плескания. Плюс кренит на правый борт. Реакция — поперечная сила течения на весь корпус. Плюс направлен к правому борту."
 	hide()
 
 func update_section(report: Dictionary, angle: float, selected: int) -> void:
 	var cells: Array = report.get("compartments", [])
 	cell = {}
 	if report.get("slosh_roll_knm") != null and report.get("total_water_m3",0.0) > 0.0:
+		feedback = report.get("current_sway_kn") != null
+		sway = report.current_sway_kn if feedback else 0.0
+		custom_minimum_size.y = 134 if feedback else 114
 		heel = angle
 		moment = report.slosh_roll_knm
 		if selected >= 0 and selected < cells.size():
@@ -40,6 +45,11 @@ func _draw() -> void:
 	_caption(Vector2(0,59),29,"ЛБ")
 	_caption(Vector2(size.x-29,59),29,"ПБ")
 	_caption(Vector2(0,107),size.x,"ΔM воды  %+.2f кН·м" % moment,gold)
+	if feedback:
+		var value := "%+.2f кН" % sway
+		if absf(sway) < 0.1:
+			value = "%+d Н" % roundi(sway * 1000.0) if absf(sway) >= 0.0005 else "0 Н"
+		_caption(Vector2(0,126),size.x,"Реакция  " + value,cyan)
 	# На схеме высота и ширина масштабируются независимо.
 	var edges := PackedVector2Array()
 	for i in 4:

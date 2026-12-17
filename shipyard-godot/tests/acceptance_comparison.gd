@@ -110,7 +110,7 @@ func _open_door_profile() -> bool:
 	ship.advance_ticks(20*scene.HZ)
 	report = JSON.parse_string(ship.flooding_report())
 	var slices := 0
-	var ok := true
+	var ok := report.get("current_sway_kn") != null and is_finite(float(report.current_sway_kn))
 	for o in report.openings:
 		if o.component_id != scene.DOOR_ID:
 			continue
