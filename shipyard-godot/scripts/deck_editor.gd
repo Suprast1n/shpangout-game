@@ -8,6 +8,9 @@ var menu := OptionButton.new()
 var name_box := LineEdit.new()
 var fields := {}
 var apply := Button.new()
+var add_point := Button.new()
+var straight := CheckButton.new()
+const DeckSurface := preload("res://scripts/deck_surface.gd")
 var remove := Button.new()
 var fields_rows := []
 var applying_new := false
@@ -33,6 +36,16 @@ func _ready() -> void:
 	apply.name="ApplyDeck"
 	apply.text="Установить / применить"
 	apply.pressed.connect(_apply)
+	add_point.name="AddDeckPoint"
+	add_point.pressed.connect(_add_point)
+	bar.add_child(add_point)
+	straight.name="StraightDeck"
+	straight.text="Прямые участки"
+	straight.tooltip_text="Постоянный уклон между двумя соседними точками. Снимите для плавного профиля."
+	straight.toggled.connect(func(_value):
+		if not applying_new and index>=0:
+			_apply())
+	bar.add_child(straight)
 	bar.add_child(name_box)
 	name_box.placeholder_text="Название палубы"
 	name_box.custom_minimum_size.x=168
@@ -59,7 +72,7 @@ func _ready() -> void:
 	fields["thickness"].min_value=0.003
 	fields["width"].min_value=0.7
 	var hint := Label.new()
-	hint.text="«Бок»: три точки кромки по длине. «Сечение»: верх в центре выше кромок на величину погиби. Для прогулки выберите палубу здесь."
+	hint.text="«Бок»: точки кромки по длине. «Сечение»: верх в центре выше кромок на величину погиби. Для прогулки выберите палубу здесь."
 	hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	add_child(hint)
 
@@ -89,6 +102,13 @@ func _controls() -> void:
 	apply.disabled=not enabled
 	remove.disabled=not enabled or applying_new
 	name_box.editable=enabled
+	straight.disabled=not enabled
+	var n := 3
+	var decks: Array=design.get("decks",[])
+	if enabled and not applying_new and index<decks.size():
+		n=DeckSurface.controls(decks[index]).size()
+	add_point.text="+ точка (%d)" % n
+	add_point.disabled=not enabled or applying_new or n>=DeckSurface.MAX_PROFILE_POINTS
 	for key in fields:
 		fields[key].editable=enabled
 
@@ -105,6 +125,7 @@ func _pick(i: int) -> void:
 
 func _values(d: Dictionary) -> void:
 	name_box.text=d.name
+	straight.set_pressed_no_signal(d.get("straight",false))
 	for pair in [["aft",d.x[0]],["fore",d.x[1]],["width",d.width],["thickness",d.thickness],
 		["z0",d.edge_z[0]],["z1",d.edge_z[1]],["z2",d.edge_z[2]],["camber",d.camber]]:
 		fields[pair[0]].set_value_no_signal(pair[1])
@@ -133,11 +154,37 @@ func _new_form() -> void:
 		"width":maxf(0.7,beam*0.52),"edge_z":[z,z,z],"camber":0.0,"thickness":0.025})
 	_controls()
 
-func _apply() -> void:
-	if index<0:
-		return
-	edited.emit({"kind":"deck_set","index":index,
-		"deck":{"name":name_box.text.strip_edges() if not name_box.text.strip_edges().is_empty() else "Палуба "+str(index+1),
+func _form() -> Dictionary:
+	var original: Array=design.get("decks",[])
+	var edge: Array=[fields.z0.value,fields.z1.value,fields.z2.value]
+	var d := {"name":name_box.text.strip_edges() if not name_box.text.strip_edges().is_empty() else "Палуба "+str(index+1),
 		"x":[fields.aft.value,fields.fore.value],"width":fields.width.value,
-		"edge_z":[fields.z0.value,fields.z1.value,fields.z2.value],
-		"camber":fields.camber.value,"thickness":fields.thickness.value}})
+		"edge_z":edge,"camber":fields.camber.value,"thickness":fields.thickness.value,
+		"straight":straight.button_pressed}
+	if not applying_new and index>=0 and index<original.size():
+		var profile: Array=original[index].get("profile",[]).duplicate(true)
+		if not profile.is_empty():
+			for p in profile:
+				if p[0]==0.0 or p[0]==0.5 or p[0]==1.0:
+					p[1]=edge[roundi(p[0]*2.0)]
+			d.profile=profile
+	return d
+
+func _add_point() -> void:
+	if add_point.disabled:
+		return
+	var d := _form()
+	var points: Array=DeckSurface.controls(d).duplicate(true)
+	var best := 0
+	for i in range(1,points.size()-1):
+		if points[i+1][0]-points[i][0]>points[best+1][0]-points[best][0]:
+			best=i
+	var u: float = (points[best][0]+points[best+1][0])*0.5
+	var z := DeckSurface.edge_height(d,lerpf(d.x[0],d.x[1],u))
+	points.insert(best+1,[u,z])
+	d.profile=points
+	edited.emit({"kind":"deck_set","index":index,"deck":d})
+
+func _apply() -> void:
+	if index>=0:
+		edited.emit({"kind":"deck_set","index":index,"deck":_form()})

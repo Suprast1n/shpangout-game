@@ -599,7 +599,8 @@
         2.97
       ],
       "camber": 0.13,
-      "thickness": 0.025
+      "thickness": 0.025,
+      "straight": true
     },
     {
       "name": "Нижняя ровная",

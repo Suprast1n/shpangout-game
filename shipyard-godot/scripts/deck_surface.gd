@@ -2,14 +2,49 @@ extends Node3D
 ## Один меш Rust используется на верстаке, на воде и для коллизии игрока.
 var meshes: Array[Mesh] = []
 
+const CAMBER_HANDLE := 100
+const MAX_PROFILE_POINTS := 17
+
+static func controls(d: Dictionary) -> Array:
+	var profile: Array=d.get("profile",[])
+	return profile if not profile.is_empty() else [[0.0,d.edge_z[0]],[0.5,d.edge_z[1]],[1.0,d.edge_z[2]]]
+
+static func _slope(points: Array,i: int) -> float:
+	var p: Array = points[i]
+	if i==0:
+		return (points[1][1]-p[1])/(points[1][0]-p[0])
+	var h0: float = p[0]-points[i-1][0]
+	var d0: float = (p[1]-points[i-1][1])/h0
+	if i+1==points.size():
+		return d0
+	var h1: float = points[i+1][0]-p[0]
+	var d1: float = (points[i+1][1]-p[1])/h1
+	if d0*d1<=0.0:
+		return 0.0
+	var a := 2.0*h1+h0
+	var b := h1+2.0*h0
+	return (a+b)/(a/d0+b/d1)
+
+static func edge_height(d: Dictionary,x: float) -> float:
+	var u := clampf((x-d.x[0])/(d.x[1]-d.x[0]),0.0,1.0)
+	var points := controls(d)
+	var i := 0
+	while i+1<points.size()-1 and u>points[i+1][0]:
+		i+=1
+	var a: Array = points[i]
+	var b: Array = points[i+1]
+	var h: float = b[0]-a[0]
+	var t: float = (u-a[0])/h
+	if d.get("straight",false):
+		return lerpf(a[1],b[1],t)
+	var m0 := _slope(points,i)
+	var m1 := _slope(points,i+1)
+	return a[1]+t*((b[1]-a[1])*(3.0-2.0*t)*t+h*(1.0-t)*(m0*(1.0-t)-m1*t))
+
 # Оценка для меток чертежа и начальной точки игрока. Сам контакт идёт по мешу.
 static func height(d: Dictionary, x: float, y: float=0.0) -> float:
-	var t := clampf((x-d.x[0])/(d.x[1]-d.x[0]),0.0,1.0)*2.0
-	var i := 0 if t<1.0 else 1
-	var u := t-i
-	var s := u*u*(3.0-2.0*u)
 	var side := clampf(2.0*y/d.width,-1.0,1.0)
-	return lerpf(d.edge_z[i],d.edge_z[i+1],s)+d.camber*(1.0-side*side)
+	return edge_height(d,x)+d.camber*(1.0-side*side)
 
 func rebuild(design: Dictionary, json: String, ship: Node) -> void:
 	meshes.clear()

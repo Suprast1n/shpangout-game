@@ -251,8 +251,8 @@ func _draw_half_breadth(frames: Array) -> void:
 func _deck_handles(d: Dictionary, frames: Array) -> Array[Vector2]:
 	var handles: Array[Vector2] = []
 	if mode==Mode.PROFILE:
-		for i in 3:
-			handles.append(Vector2(lerpf(d.x[0],d.x[1],i*0.5),d.edge_z[i]))
+		for p in DeckSurface.controls(d):
+			handles.append(Vector2(lerpf(d.x[0],d.x[1],p[0]),p[1]))
 	elif mode==Mode.BODY:
 		var x: float = frames[selected_frame].station
 		if x>=d.x[0] and x<=d.x[1]:
@@ -266,8 +266,14 @@ func _draw_decks(frames: Array) -> void:
 	for i in decks.size():
 		var d: Dictionary = decks[i]
 		var line := PackedVector2Array()
+		var samples: Array[float] = []
 		for j in 33:
-			var u := float(j)/32.
+			samples.append(float(j)/32.0)
+		if mode==Mode.PROFILE:
+			for p in DeckSurface.controls(d):
+				samples.append(p[0])
+			samples.sort()
+		for u in samples:
 			if mode==Mode.PROFILE:
 				var x := lerpf(d.x[0],d.x[1],u)
 				line.append(_to_screen(Vector2(x,DeckSurface.height(d,x,d.width*0.5))))
@@ -314,7 +320,7 @@ func _press(pos: Vector2, frames: Array) -> void:
 		var handles := _deck_handles(decks[active_deck],frames)
 		for i in handles.size():
 			if _to_screen(handles[i]).distance_to(pos)<=9.0:
-				_deck_handle=3 if mode==Mode.BODY else i
+				_deck_handle=DeckSurface.CAMBER_HANDLE if mode==Mode.BODY else i
 				edit_started.emit()
 				return
 	if mode == Mode.BODY:

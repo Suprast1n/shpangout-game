@@ -8,6 +8,7 @@ const NY: usize = 8;
 pub(crate) const FLOOD_NX: usize = 6;
 pub(crate) const FLOOD_NY: usize = 4;
 pub const MAX_DECKS: usize = 8;
+pub const MAX_PROFILE_POINTS: usize = 17;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Deck {
@@ -18,18 +19,89 @@ pub struct Deck {
     pub width: f64,
     /// Высоты кромки борта: корма, середина настила, нос.
     pub edge_z: [f64; 3],
+    /// Дополнительные ручки: [доля длины от кормы, высота линии борта].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profile: Vec<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub straight: bool,
     /// Подъём над кромкой по ДП, м.
     pub camber: f64,
     pub thickness: f64,
 }
 
 impl Deck {
+    pub fn controls(&self) -> impl Iterator<Item = [f64; 2]> + '_ {
+        let base = [
+            [0., self.edge_z[0]],
+            [0.5, self.edge_z[1]],
+            [1., self.edge_z[2]],
+        ];
+        base.into_iter()
+            .filter(|_| self.profile.is_empty())
+            .chain(self.profile.iter().copied())
+    }
+
+    fn slope(points: &[[f64; 2]], i: usize) -> f64 {
+        let [u, z] = points[i];
+        if i == 0 {
+            return (points[1][1] - z) / (points[1][0] - u);
+        }
+        let h0 = u - points[i - 1][0];
+        let d0 = (z - points[i - 1][1]) / h0;
+        if i + 1 == points.len() {
+            return d0;
+        }
+        let h1 = points[i + 1][0] - u;
+        let d1 = (points[i + 1][1] - z) / h1;
+        if d0 * d1 <= 0. {
+            return 0.;
+        }
+        let a = 2. * h1 + h0;
+        let b = h1 + 2. * h0;
+        (a + b) / (a / d0 + b / d1)
+    }
+
+    pub fn edge_height(&self, x: f64) -> f64 {
+        let base = [
+            [0., self.edge_z[0]],
+            [0.5, self.edge_z[1]],
+            [1., self.edge_z[2]],
+        ];
+        let points = if self.profile.is_empty() {
+            &base[..]
+        } else {
+            &self.profile[..]
+        };
+        let u = ((x - self.x[0]) / (self.x[1] - self.x[0])).clamp(0., 1.);
+        let i = points
+            .partition_point(|p| p[0] < u)
+            .clamp(1, points.len() - 1)
+            - 1;
+        let ([a, y0], [b, y1]) = (points[i], points[i + 1]);
+        let h = b - a;
+        let t = (u - a) / h;
+        if self.straight {
+            return y0 + (y1 - y0) * t;
+        }
+        // Монотонная интерполяция. На концах используем наклон соседнего
+        // участка, а не обнуляем его, как это делал smoothstep.
+        let (m0, m1) = (Self::slope(points, i), Self::slope(points, i + 1));
+        y0 + t * ((y1 - y0) * (3. - 2. * t) * t + h * (1. - t) * (m0 * (1. - t) - m1 * t))
+    }
+
     pub fn height(&self, x: f64, y: f64) -> f64 {
-        let t = ((x - self.x[0]) / (self.x[1] - self.x[0])).clamp(0., 1.) * 2.;
-        let (i, u) = if t < 1. { (0, t) } else { (1, t - 1.) };
-        let s = u * u * (3. - 2. * u);
         let y = (y * 2. / self.width).clamp(-1., 1.);
-        self.edge_z[i] + (self.edge_z[i + 1] - self.edge_z[i]) * s + self.camber * (1. - y * y)
+        self.edge_height(x) + self.camber * (1. - y * y)
+    }
+
+    fn samples(&self, n: usize) -> Vec<f64> {
+        let mut u: Vec<f64> = (0..=n).map(|i| i as f64 / n as f64).collect();
+        u.extend(self.controls().map(|p| p[0]));
+        u.sort_by(f64::total_cmp);
+        u.dedup_by(|a, b| (*a - *b).abs() < 1e-8);
+        u.into_iter()
+            .map(|t| self.x[0] + (self.x[1] - self.x[0]) * t)
+            .collect()
     }
 
     pub(crate) fn covers(&self, x: f64, y: f64) -> bool {
@@ -37,31 +109,44 @@ impl Deck {
     }
 
     pub(crate) fn cuts(&self, axis: usize) -> impl Iterator<Item = f64> + '_ {
-        let (start, end, n) = if axis == 0 {
-            let sloped = self
-                .edge_z
-                .iter()
-                .any(|z| (*z - self.edge_z[0]).abs() > 1e-8);
-            (self.x[0], self.x[1], if sloped { FLOOD_NX } else { 1 })
+        let custom = if axis == 0
+            && self
+                .controls()
+                .any(|p| (p[1] - self.edge_z[0]).abs() > 1e-8)
+        {
+            self.samples(FLOOD_NX)
         } else {
-            (
-                -self.width * 0.5,
-                self.width * 0.5,
-                if self.camber > 1e-8 { FLOOD_NY } else { 1 },
-            )
+            Vec::new()
         };
-        (0..=n).map(move |i| start + (end - start) * i as f64 / n as f64)
+        let transverse = if self.camber > 1e-8 { FLOOD_NY } else { 1 };
+        let count = if !custom.is_empty() {
+            0
+        } else if axis == 0 {
+            self.x.len()
+        } else {
+            transverse + 1
+        };
+        (0..count)
+            .map(move |i| {
+                if axis == 0 {
+                    self.x[i]
+                } else {
+                    self.width * (i as f64 / transverse as f64 - 0.5)
+                }
+            })
+            .chain(custom)
     }
 
     pub fn mesh(&self) -> LoftMesh {
         let stride = NY + 1;
-        let n = (NX + 1) * stride;
+        let xs = self.samples(NX);
+        let nx = xs.len() - 1;
+        let n = xs.len() * stride;
         let mut vertices = Vec::with_capacity(n * 2);
         let mut indices = Vec::new();
         for bottom in [false, true] {
-            for i in 0..=NX {
+            for &x in &xs {
                 for j in 0..=NY {
-                    let x = self.x[0] + (self.x[1] - self.x[0]) * i as f64 / NX as f64;
                     let y = self.width * (j as f64 / NY as f64 - 0.5);
                     let z = self.height(x, y) - if bottom { self.thickness } else { 0. };
                     vertices.push([x, y, z]);
@@ -69,7 +154,7 @@ impl Deck {
             }
         }
         let mut triangle = |a, b, c| indices.extend([a as u32, b as u32, c as u32]);
-        for i in 0..NX {
+        for i in 0..nx {
             for j in 0..NY {
                 let a = i * stride + j;
                 let b = a + stride;
@@ -79,10 +164,10 @@ impl Deck {
                 triangle(n + a, n + a + 1, n + b + 1);
             }
         }
-        let edge = (0..NX)
+        let edge = (0..nx)
             .map(|i| (i * stride, (i + 1) * stride))
-            .chain((0..NY).map(|j| (NX * stride + j, NX * stride + j + 1)))
-            .chain((0..NX).map(|i| ((i + 1) * stride + NY, i * stride + NY)))
+            .chain((0..NY).map(|j| (nx * stride + j, nx * stride + j + 1)))
+            .chain((0..nx).map(|i| ((i + 1) * stride + NY, i * stride + NY)))
             .chain((0..NY).map(|j| (j + 1, j)));
         for (a, b) in edge {
             triangle(a, a + n, b + n);
@@ -93,7 +178,7 @@ impl Deck {
 
     pub fn load(&self) -> (f64, [f64; 3]) {
         let mesh = self.mesh();
-        let top_vertices = ((NX + 1) * (NY + 1)) as u32;
+        let top_vertices = (mesh.vertices.len() / 2) as u32;
         let mut mass = 0.;
         let mut moment = [0.; 3];
         for t in mesh
@@ -147,19 +232,37 @@ impl Hull {
                 || d.camber > d.width * 0.20
                 || !(0.003..=0.08).contains(&d.thickness)
                 || d.edge_z.iter().any(|&z| z - d.thickness < floor || z > top)
-                || (d.edge_z[1] - d.edge_z[0])
-                    .abs()
-                    .max((d.edge_z[2] - d.edge_z[1]).abs())
-                    > (d.x[1] - d.x[0]) * 0.35
             {
                 return Err(CoreError::Invalid(
                     "проверьте длину, ширину, высоты и наклон палубы",
                 ));
             }
+            let points: Vec<_> = d.controls().collect();
+            if !(3..=MAX_PROFILE_POINTS).contains(&points.len())
+                || points[0][0] != 0.
+                || points[points.len() - 1][0] != 1.
+                || [0., 0.5, 1.]
+                    .into_iter()
+                    .zip(d.edge_z)
+                    .any(|(t, z)| !points.iter().any(|p| p[0] == t && (p[1] - z).abs() < 1e-8))
+                || points.iter().any(|p| {
+                    !p[0].is_finite()
+                        || !p[1].is_finite()
+                        || p[1] - d.thickness < floor
+                        || p[1] > top
+                })
+                || points.windows(2).any(|p| {
+                    let du = p[1][0] - p[0][0];
+                    du < 0.01 || (p[1][1] - p[0][1]).abs() > 0.7 * du * (d.x[1] - d.x[0])
+                })
+            {
+                return Err(CoreError::Invalid(
+                    "проверьте порядок и уклон опорных точек палубы",
+                ));
+            }
             // Проверяем обе кромки настила против действительных сечений.
             // Верхний настил может немного выгибаться над кромкой борта.
-            for i in 0..=NX {
-                let x = d.x[0] + (d.x[1] - d.x[0]) * i as f64 / NX as f64;
+            for x in d.samples(NX) {
                 let y = d.width * 0.5;
                 let z = d.height(x, y);
                 let bound = self.deck_horizontal_span(x, z - d.thickness * 0.5);
@@ -178,8 +281,13 @@ impl Hull {
                 }
                 let y = a.width.min(b.width) * 0.5;
                 let upper = a.height(lo, 0.) > b.height(lo, 0.);
-                for i in 0..=NX {
-                    let x = lo + (hi - lo) * i as f64 / NX as f64;
+                // Включаем добавленные пользователем узлы и вершины мешей,
+                // даже если они лежат между равномерными отсчётами.
+                let samples = [lo, hi]
+                    .into_iter()
+                    .chain(a.samples(NX))
+                    .chain(b.samples(NX));
+                for x in samples.filter(|&x| x >= lo && x <= hi) {
                     for y in [0., y] {
                         let (u, l) = if upper { (a, b) } else { (b, a) };
                         if u.height(x, y) - u.thickness <= l.height(x, y) + 0.01 {
@@ -235,6 +343,8 @@ mod tests {
             x: [-5., 5.],
             width: 4.,
             edge_z: [1.2, 1., 1.5],
+            profile: Vec::new(),
+            straight: false,
             camber: 0.15,
             thickness: 0.02,
         };
@@ -253,6 +363,29 @@ mod tests {
     }
 
     #[test]
+    fn bow_slope_is_not_flattened_and_straight_segment_survives_an_insert() {
+        let mut d = Deck {
+            name: "Профиль".into(),
+            x: [0., 8.],
+            width: 2.,
+            edge_z: [1., 1., 1.4],
+            profile: Vec::new(),
+            straight: false,
+            camber: 0.,
+            thickness: 0.02,
+        };
+        assert!((d.edge_height(8.) - d.edge_height(7.99)) / 0.01 > 0.095);
+        d.straight = true;
+        let expected = d.edge_height(7.);
+        d.profile = vec![[0., 1.], [0.5, 1.], [0.75, d.edge_height(6.)], [1., 1.4]];
+        assert!((d.edge_height(7.) - expected).abs() < 1e-12);
+        assert!(((d.edge_height(8.) - d.edge_height(7.9)) / 0.1 - 0.1).abs() < 1e-12);
+        d.profile[2][1] += 0.09;
+        assert!(d.edge_height(7.) > expected);
+        assert!(is_watertight(&d.mesh()));
+    }
+
+    #[test]
     fn sloping_floor_keeps_water_on_its_own_side_between_cells() {
         let mut h = Hull::barge("Прямые борта", 10., 4., 3., 5);
         h.lofted_shell = Some(true);
@@ -261,6 +394,8 @@ mod tests {
             x: [-5., 5.],
             width: 4.,
             edge_z: [1.2, 1.0, 1.65],
+            profile: Vec::new(),
+            straight: false,
             camber: 0.12,
             thickness: 0.02,
         });

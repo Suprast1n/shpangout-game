@@ -324,12 +324,19 @@ func _deck_drag(i: int, point: int, height: float) -> void:
 	if i<0 or i>=decks.size():
 		return
 	var deck: Dictionary = decks[i].duplicate(true)
-	if point==3:
+	if point==preload("res://scripts/deck_surface.gd").CAMBER_HANDLE:
 		deck.camber=0.0
 		var base: float = preload("res://scripts/deck_surface.gd").height(deck,hull.frames[selected_frame].station)
 		deck.camber=clampf(roundf((height-base)*100.)/100.,0.,0.6)
 	else:
-		deck.edge_z[point]=roundf(height/0.01)*0.01
+		var z := roundf(height/0.01)*0.01
+		if deck.get("profile",[]).is_empty():
+			deck.edge_z[point]=z
+		else:
+			var u: float = deck.profile[point][0]
+			deck.profile[point][1]=z
+			if u==0.0 or u==0.5 or u==1.0:
+				deck.edge_z[roundi(u*2.0)]=z
 	_apply_edit({"kind":"deck_set","index":i,"deck":deck})
 
 func _plate_hull() -> void:
@@ -355,7 +362,7 @@ func _edit_plan(edit: Dictionary) -> void:
 				_set_mode(0)
 				_status.text="Перетащите точки сечения, проверьте корпус в 3D, затем установите обшивку."
 			"deck_set":
-				_status.text="Палубный настил установлен. Высоты кромки можно тянуть на виде «Бок»."
+				_status.text="Палубный настил установлен. Высоты кромки можно тянуть на виде «Бок»; дополнительные ручки — кнопкой «+ точка»."
 			"deck_remove":
 				_status.text="Палубный настил снят."
 			"shell_fair":

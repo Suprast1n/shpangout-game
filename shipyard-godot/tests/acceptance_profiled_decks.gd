@@ -56,13 +56,36 @@ func run() -> void:
 	editor._view._deck_handle=-1
 	ok = _expect(is_equal_approx(editor.hull.decks[0].edge_z[2],2.97) and editor.hull.decks[1].edge_z==lower_before,
 		"moving bow height leaves lower deck untouched") and ok
+	var rule := preload("res://scripts/deck_surface.gd")
+	var bow_x: float = editor.hull.decks[0].x[1]
+	var end_height: float = rule.edge_height(editor.hull.decks[0],bow_x)
+	ok = _expect(end_height-rule.edge_height(editor.hull.decks[0],bow_x-0.05)>0.003,
+		"the smooth bow reaches the end with a nonzero slope") and ok
+	panel.straight.button_pressed=true
+	var d: Dictionary = editor.hull.decks[0]
+	var before_insert: float=rule.edge_height(d,bow_x-0.23)
+	panel.add_point.pressed.emit()
+	d=editor.hull.decks[0]
+	if not d.has("profile"):
+		printerr("DECKS: no profile added: ",editor._status.text, " · ",panel.add_point.disabled," · ",panel.applying_new)
+		tree.quit(1)
+		return
+	ok = _expect(d.profile.size()==4 and is_equal_approx(rule.edge_height(d,bow_x-0.23),before_insert),
+		"add a fourth control point without flattening the straight bow") and ok
+	var new_z: float = d.profile[1][1]
+	editor._view.deck_height_dragged.emit(0,1,new_z+0.01)
+	d=editor.hull.decks[0]
+	ok = _expect(d.profile[1][1]>new_z and
+		is_equal_approx(rule.edge_height(d,bow_x)-rule.edge_height(d,bow_x-0.5),
+			rule.edge_height(d,bow_x-0.5)-rule.edge_height(d,bow_x-1.0)),
+		"the added control moves and the bow still has constant slope") and ok
 	editor._set_mode(0)
 	editor._view._fit(editor.hull.frames)
 	var f: Dictionary = editor.hull.frames[editor.selected_frame]
 	var center_h := preload("res://scripts/deck_surface.gd").height(editor.hull.decks[0],f.station)
 	editor._view._press(editor._view._to_screen(Vector2(0.,center_h)),editor.hull.frames)
-	ok = _expect(editor._view._deck_handle==3,"pick the transverse crown of the selected deck") and ok
-	editor._view.deck_height_dragged.emit(0,3,center_h+0.02)
+	ok = _expect(editor._view._deck_handle==preload("res://scripts/deck_surface.gd").CAMBER_HANDLE,"pick the transverse crown of the selected deck") and ok
+	editor._view.deck_height_dragged.emit(0,rule.CAMBER_HANDLE,center_h+0.02)
 	editor._view._deck_handle=-1
 	ok = _expect(is_equal_approx(editor.hull.decks[0].camber,0.13),"transverse camber has its own handle") and ok
 	var saved: String = editor.current_json()
@@ -91,7 +114,7 @@ func run() -> void:
 		Input.action_release("walk_forward")
 		await _ticks(8)
 		var at: Vector3 = walk.actor.position
-		var climbed := (at.y-from.y)>0.11 if idx==0 else absf(at.y-from.y)<0.035
+		var climbed := (at.y-from.y)>0.10 if idx==0 else absf(at.y-from.y)<0.035
 		print("deck movement ",idx," x ",from.x," → ",at.x," rise=",at.y-from.y)
 		ok = _expect(walk.active and walk.actor.is_on_floor() and at.x>from.x+1.0 and climbed,
 			"walk rises on upper deck and stays level on lower deck") and ok
