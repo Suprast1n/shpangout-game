@@ -2,19 +2,19 @@
 
 > **Построй как инженер. Испытай как капитан. Пойми, почему утонуло, — как следователь.**
 
-Корпус строится из поперечных сечений (шпангоутов), испытывается волной, и игрок видит точную
+Корпус собирается из блоков или строится по поперечным сечениям, испытывается волной, и игрок видит точную
 причину, почему судно выжило или утонуло: эпюры изгибающих моментов, кривая GZ, граф затопления,
 отчёт «чёрный ящик».
 
 Ниша: между аркадами (World of Warships) и блочными песочницами (Stormworks, From the Depths) —
 «Stormworks, но как в реальной жизни».
 
-[Верстак 3D и мастерская декора](docs/workbench.md) · [Пример «Север»](shipyard-godot/blueprints/sever.json)
+[Каскадное затопление трёх отсеков](docs/cascade.md) · [Верстак 3D и мастерская декора](docs/workbench.md) · [Пример «Север»](shipyard-godot/blueprints/sever.json)
 
 ## Статус
 
 **Фаза 0 закрыта.** Движконезависимое ядро на Rust стоит и верифицировано:
-221 юнит-тест, differential harness 93/93 против аналитических эталонов.
+230 юнит-тестов, differential harness 101/101 против аналитических эталонов.
 **Фаза 2 закрыта** (`v0.2-phase2`): gdext-мост в Godot 4 и серая баржа на воде, приёмка
 PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, детерминированный хеш). **ПАКЕТ 002**:
 волновое поле `WaveField` (спектр PM/JONSWAP-lite → Герстнер) — единый источник η для
@@ -57,7 +57,7 @@ bash tools/check.sh --quick                                                    #
 bash tools/bootstrap_rust.sh && eval "$(bash tools/bootstrap_rust.sh --env)"
 cd shipyard-core
 
-cargo test -j1                                   # 221 тест
+cargo test -j1                                   # 230 тестов
 cargo run -j1 -p shipyard-harness                # таблица «численно vs эталон»
 cargo run -j1 -p shipyard-cli -- barge           # гидростатика, GM, крен от груза, кривая GZ
 cargo run -j1 -p shipyard-cli -- beam            # эпюры V/M, σ, hogging на волне
