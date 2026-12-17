@@ -85,7 +85,7 @@ func sync(blocks: Array, cut: Vector3i, shell_ids := {}) -> void:
 		if b.kind=="stairs":
 			buckets["stairs%d" % int(b.id)] = _stairs(b,low,high)
 			continue
-		if b.kind in ["girder","beam","webframe","pillar"]:
+		if b.kind in ["keel","girder","beam","webframe","pillar"]:
 			if b.material=="wood":
 				buckets["timber%d"%int(b.id)] = [[low,high,b.colors,b.glow,low,high]]
 				continue

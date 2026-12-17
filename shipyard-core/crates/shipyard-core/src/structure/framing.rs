@@ -165,6 +165,7 @@ impl Hull {
         };
         let stress = q * span.powi(2) * h / (16. * inertia);
         let role = match axis {
+            _ if b.kind == Component::Keel => "Киль",
             0 if b.center()[2] < self.min_y() + (self.depth() - self.min_y()) * 0.25 => "Кильсон",
             0 if b.center()[2] > self.min_y() + (self.depth() - self.min_y()) * 0.75 => "Карлингс",
             0 if self.frames.iter().any(|f| {

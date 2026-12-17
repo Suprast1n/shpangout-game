@@ -22,6 +22,7 @@ pub enum Component {
     Block,
     Solid,
     Girder,
+    Keel,
     Beam,
     Webframe,
     Pillar,

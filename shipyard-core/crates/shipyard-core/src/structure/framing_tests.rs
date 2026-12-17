@@ -282,3 +282,18 @@ fn half_height_bulkheads_route_water_in_order_and_full_height_stops_it() {
         }
     }
 }
+
+#[test]
+fn keel_is_a_distinct_longitudinal_member() {
+    let mut hull = Hull::barge("Киль", 10., 4., 2., 11);
+    let keel = part(1, Keel, [-500, -10, 0], [1000, 20, 30]);
+    let girder = part(2, Girder, keel.at, keel.size);
+    assert_eq!(
+        keel.profile().unwrap().unwrap().area,
+        girder.profile().unwrap().unwrap().area
+    );
+    hull.workbench = Some(bench(vec![keel]));
+    let saved = serde_json::to_string(&hull).unwrap();
+    let loaded = Hull::from_json(&saved).unwrap();
+    assert_eq!(loaded.check_member(1, 0.).unwrap().role, "Киль");
+}

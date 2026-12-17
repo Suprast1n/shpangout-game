@@ -11,7 +11,7 @@ const RADIUS := 0.25
 const EYE := 1.62
 const SPEED := 3.1
 const REACH := 2.5
-const SURFACES := ["block","solid","decor","window","beam","girder","webframe","pillar",
+const SURFACES := ["block","solid","decor","window","beam","keel","girder","webframe","pillar",
 	"battery","pump","motor","valve","display","sensor","switch","light","shaft"]
 
 var active := false

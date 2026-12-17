@@ -28,7 +28,7 @@ impl Component {
     pub fn is_member(self) -> bool {
         matches!(
             self,
-            Self::Girder | Self::Beam | Self::Webframe | Self::Pillar
+            Self::Keel | Self::Girder | Self::Beam | Self::Webframe | Self::Pillar
         )
     }
 }
