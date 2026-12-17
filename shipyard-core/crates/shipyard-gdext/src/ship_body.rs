@@ -22,6 +22,7 @@ use shipyard_core::simulation::{Controls, Damping, TrialSave, WorldRecipe};
 // с приватным ord, поэтому берём числовые значения напрямую).
 const ARRAY_VERTEX: usize = 0;
 const ARRAY_NORMAL: usize = 1;
+const ARRAY_TEX_UV: usize = 4;
 const ARRAY_INDEX: usize = 12;
 const ARRAY_MAX: usize = 13;
 
@@ -223,6 +224,51 @@ impl ShipSim {
                 false
             }
         }
+    }
+
+    /// Считывается вместе с мешем даже при ускоренной перемотке между отчётами HUD.
+    #[func]
+    fn flood_volume_m3(&self) -> f64 {
+        self.world
+            .as_ref()
+            .and_then(|w| w.flooding.as_ref())
+            .map_or(0.0, |net| net.total_water())
+    }
+
+    /// Геометрия последнего шага в локальной СК корабля. Пустой трюм
+    /// возвращает null. Вызов не изменяет мир и журнал повторов.
+    #[func]
+    fn flood_mesh(&self) -> Option<Gd<ArrayMesh>> {
+        let w = self.world.as_ref()?;
+        let data = w.flooding.as_ref()?.water_triangles();
+        if data.is_empty() {
+            return None;
+        }
+        let convert = |p: &shipyard_core::hydrostatics::Vec3| {
+            Vector3::new(p.x as f32, p.z as f32, -p.y as f32)
+        };
+        let mut positions = Vec::with_capacity(data.len());
+        let mut normals = Vec::with_capacity(data.len());
+        let mut uv = Vec::with_capacity(data.len());
+        for tri in data.chunks(3) {
+            for i in [0, 2, 1] {
+                let v = &tri[i];
+                positions.push(convert(&v.position));
+                normals.push(convert(&v.normal));
+                uv.push(Vector2::new(v.uv[0], v.uv[1]));
+            }
+        }
+        let mut arrays = Array::<Variant>::new();
+        arrays.resize_default(ARRAY_MAX);
+        arrays.set(ARRAY_VERTEX, &PackedVector3Array::from(positions.as_slice()).to_variant());
+        arrays.set(ARRAY_NORMAL, &PackedVector3Array::from(normals.as_slice()).to_variant());
+        arrays.set(
+            ARRAY_TEX_UV,
+            &godot::builtin::PackedVector2Array::from(uv.as_slice()).to_variant(),
+        );
+        let mut mesh = ArrayMesh::new_gd();
+        mesh.add_surface_from_arrays(godot::classes::mesh::PrimitiveType::TRIANGLES, &arrays);
+        Some(mesh)
     }
 
     /// Проба одной детали с нагрузкой Н/м. Не изменяет симуляцию.

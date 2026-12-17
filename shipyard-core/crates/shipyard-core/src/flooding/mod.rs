@@ -19,9 +19,11 @@ mod layout;
 mod overflow;
 mod solver;
 mod surface;
+mod view;
 use crate::hydrostatics::Vec3;
 pub use layout::Layout;
 pub use surface::WaterSurface;
+pub use view::WaterVertex;
 
 pub use impact::{
     apply_impacts, compute_impacts, Fragment, HullStatus, ImpactEvent, ImpactField,
