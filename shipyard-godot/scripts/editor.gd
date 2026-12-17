@@ -15,6 +15,7 @@ var plate_button := Button.new()
 var shape_view_button := Button.new()
 var stringer_button := Button.new()
 var fair_frames := Button.new()
+var fair_hull := Button.new()
 var refine_points := Button.new()
 const BUILDS := {"Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors"}
 var plan := preload("res://scripts/interior_plan.gd").new()
@@ -181,6 +182,12 @@ func _build_ui() -> void:
 	fair_frames.pressed.connect(func(): _edit_plan({"kind":"shell_even"}))
 	fair_frames.hide()
 	bar.add_child(fair_frames)
+	fair_hull.name="FairHullShape"
+	fair_hull.text="Сгладить корпус"
+	fair_hull.tooltip_text="Мягкий проход по форме шпангоутов. Оконечности, киль и верхняя кромка сохраняются. Можно отменить."
+	fair_hull.pressed.connect(func(): _edit_plan({"kind":"shell_fair"}))
+	fair_hull.hide()
+	bar.add_child(fair_hull)
 
 	var frow := HBoxContainer.new()
 	frow.add_theme_constant_override("separation", 6)
@@ -311,6 +318,8 @@ func _edit_plan(edit: Dictionary) -> void:
 				_view.selected_frame=selected_frame
 				_set_mode(0)
 				_status.text="Перетащите точки сечения, проверьте корпус в 3D, затем установите обшивку."
+			"shell_fair":
+				_status.text="Сглажена геометрия корпуса. Оконечности, киль и кромка палубы сохранены."
 			"shell_refine":
 				set_snap(0.01)
 				_status.text="Добавлены точки на рёбрах всех сечений. Можно двигать их отдельно."
@@ -550,6 +559,8 @@ func _sync_frame_ui() -> void:
 	stringer_button.visible=plate_button.visible
 	fair_frames.visible=plate_button.visible
 	fair_frames.disabled=hull.frames.size()<3
+	fair_hull.visible=fair_frames.visible
+	fair_hull.disabled=fair_frames.disabled
 	stringer_button.text="Снять стрингеры" if hull.get("lofted_stringers",false) else "Добавить стрингеры"
 	plate_button.text="Снять обшивку" if hull.get("lofted_shell",false) else "Обшить сталью"
 	for i in 4:

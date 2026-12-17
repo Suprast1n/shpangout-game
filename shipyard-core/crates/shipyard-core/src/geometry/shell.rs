@@ -147,6 +147,51 @@ impl Hull {
         Ok(())
     }
 
+    /// Один мягкий проход лекалом по существующей геометрии, а не по нормалям.
+    /// Концы, киль по высоте и кромка палубы остаются заданными проектировщиком.
+    pub fn fair_lofted_shell(&mut self) -> Result<()> {
+        self.validate()?;
+        if self.lofted_shell.is_none() || self.frames.len() < 3 {
+            return Err(CoreError::Invalid(
+                "для сглаживания нужны минимум три шпангоута каркаса",
+            ));
+        }
+        let original = self.frames.clone();
+        let top_lo = 5 << self.lofted_refinements.unwrap_or(0);
+        let top_hi = 6 << self.lofted_refinements.unwrap_or(0);
+        let last = original.len() - 1;
+        // Вычисляем все новые точки по одному снимку. Если пользователь
+        // создал сложный контур, пробуем меньший сдвиг, не портя чертёж.
+        for strength in [1., 0.5, 0.25, 0.125] {
+            for i in 1..last {
+                let (aft, f, fore) = (&original[i - 1], &original[i], &original[i + 1]);
+                let t = (f.station - aft.station) / (fore.station - aft.station);
+                let out = &mut self.frames[i];
+                out.station =
+                    f.station + ((aft.station + fore.station) * 0.5 - f.station) * 0.12 * strength;
+                for (j, p) in f.section.iter().enumerate() {
+                    if j == 0 || (top_lo..=top_hi).contains(&j) {
+                        out.section[j] = *p;
+                        continue;
+                    }
+                    let n = f.section.len();
+                    let smooth_x = aft.section[j].lerp(fore.section[j], t);
+                    let smooth_ring = f.section[(j + n - 1) % n].lerp(f.section[(j + 1) % n], 0.5);
+                    out.section[j] = p
+                        .lerp(smooth_x, 0.42 * strength)
+                        .lerp(smooth_ring, 0.13 * strength);
+                }
+            }
+            if self.validate().is_ok() && loft(self, 24).is_ok() {
+                return Ok(());
+            }
+        }
+        self.frames = original;
+        Err(CoreError::Invalid(
+            "контур слишком сложный для автоматического сглаживания",
+        ))
+    }
+
     pub fn refine_lofted_sections(&mut self) -> Result<()> {
         self.validate()?;
         let level = self.lofted_refinements.unwrap_or(0);
@@ -308,6 +353,43 @@ pub(super) fn cap(points: &[Point2D]) -> Result<Vec<[usize; 3]>> {
 mod tests {
     use super::*;
     use crate::{flooding::FloodingNetwork, geometry::is_watertight, hydrostatics::design_float};
+
+    #[test]
+    fn fairing_reduces_a_kink_in_the_shape_itself_and_keeps_reference_edges() {
+        let mut h = Hull::from_json(include_str!(
+            "../../../../../shipyard-godot/blueprints/empty.json"
+        ))
+        .unwrap();
+        h.shape_shell(ShellSeed {
+            x0: -6.,
+            length: 12.,
+            z: 0.3,
+            height: 2.5,
+            stern: 3.5,
+            beam: 5.,
+            bow: 0.7,
+            count: 7,
+        })
+        .unwrap();
+        h.lofted_shell = Some(true);
+        h.frames[3].section[3].x += 0.75;
+        h.frames[3].section[8].x -= 0.75;
+        let old = h.frames.clone();
+        let kink =
+            |v: &[Frame]| (v[3].section[3].x - (v[2].section[3].x + v[4].section[3].x) * 0.5).abs();
+        let volume = h.enclosed_volume();
+        h.fair_lofted_shell().unwrap();
+        assert_eq!(h.frames[0], old[0]);
+        assert_eq!(h.frames[6], old[6]);
+        for (f, before) in h.frames.iter().zip(&old) {
+            for j in [0, 5, 6] {
+                assert_eq!(f.section[j], before.section[j]);
+            }
+        }
+        assert!(kink(&h.frames) < kink(&old));
+        assert!((h.enclosed_volume() - volume).abs() > 1e-6);
+        assert!(is_watertight(&loft(&h, 24).unwrap()));
+    }
 
     #[test]
     fn more_control_points_keep_stations_volume_and_stringers() {

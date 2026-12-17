@@ -108,6 +108,19 @@ func run() -> void:
 	editor.set_snap(0.01)
 	ok = _check(editor.move_point(1,7,Vector2(finer.x+0.07,finer.y)),
 		"new control point takes a manual edit") and ok
+	# Сглаживание работает с настоящим контуром, а не с шейдером.
+	var before_fairing: String = editor.current_json()
+	var stern_before: Dictionary = editor.hull.frames[0].duplicate(true)
+	var nose_before: Dictionary = editor.hull.frames[-1].duplicate(true)
+	var inside_before: Dictionary = editor.hull.frames[1].duplicate(true)
+	editor.fair_hull.pressed.emit()
+	var after_fairing: String = editor.current_json()
+	ok = _check(after_fairing!=before_fairing and
+		editor.hull.frames[1].section!=inside_before.section and
+		editor.hull.frames[1].section[0]==inside_before.section[0] and
+		editor.hull.frames[0]==stern_before and editor.hull.frames[-1]==nose_before and
+		editor.undo() and editor.current_json()==before_fairing and editor.redo(),
+		"fairing changes the real contours, preserves ends and supports undo") and ok
 	# Настил сделан обычным блоком рабочего чертежа, а не в подменной сцене.
 	var data: Dictionary = bench.data.duplicate(true)
 	var floor: Dictionary = data.blocks[0].duplicate(true)

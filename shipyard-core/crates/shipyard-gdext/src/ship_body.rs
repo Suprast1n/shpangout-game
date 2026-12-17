@@ -1283,7 +1283,7 @@ impl ShipSim {
             }
         };
         let kind = edit.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-        let global = matches!(kind, "workbench" | "shell_seed" | "shell_plate" | "shell_stringers" | "shell_even" | "shell_paint" | "shell_refine");
+        let global = matches!(kind, "workbench" | "shell_seed" | "shell_plate" | "shell_stringers" | "shell_even" | "shell_paint" | "shell_refine" | "shell_fair");
         let fi = if global || matches!(kind, "place" | "erase") {
             0
         } else {
@@ -1307,6 +1307,12 @@ impl ShipSim {
                     }
                 }
                 if let Err(e) = hull.shape_shell(seed) {
+                    self.last_error = e.to_string();
+                    return GString::new();
+                }
+            }
+            "shell_fair" => {
+                if let Err(e) = hull.fair_lofted_shell() {
                     self.last_error = e.to_string();
                     return GString::new();
                 }
