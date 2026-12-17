@@ -490,6 +490,10 @@ pub struct FloodingNetwork {
     #[serde(skip)]
     pub surfaces: Vec<WaterSurface>,
     #[serde(skip)]
+    surface_keys: Vec<[u64; 4]>,
+    #[serde(skip)]
+    vent_cache: Vec<bool>,
+    #[serde(skip)]
     pub history: Vec<(f64, String)>,
     /// Уровень моря в корабельной СК (Z), м.
     pub sea_level: f64,
@@ -580,6 +584,8 @@ impl FloodingNetwork {
             slosh: Default::default(),
             up: Vec3::z(),
             surfaces: Vec::new(),
+            surface_keys: Vec::new(),
+            vent_cache: Vec::new(),
             history: Vec::new(),
             sea_level,
             openings: Vec::new(),
@@ -709,25 +715,42 @@ impl FloodingNetwork {
             .fold(0.0, f64::max)
     }
 
+    fn exposes_air(&self, o: &Opening) -> bool {
+        o.open
+            && matches!(
+                o.kind,
+                OpeningKind::Vent | OpeningKind::Hatch | OpeningKind::Window | OpeningKind::Gunwale
+            )
+            && (!self.spatial || self.sea_level + o.wave < self.sill(o) + o.span * self.up.z.abs())
+    }
+
     /// Отсек вентилируется, если он сам открыт или есть открытый люк/вентиляция в море.
     pub fn is_vented(&self, comp: usize) -> bool {
-        if self.compartments[comp].vented {
-            return true;
-        }
-        self.openings.iter().any(|o| {
-            o.open
-                && matches!(
-                    o.kind,
-                    OpeningKind::Vent
-                        | OpeningKind::Hatch
-                        | OpeningKind::Window
-                        | OpeningKind::Gunwale
-                )
-                && (!self.spatial
-                    || self.sea_level + o.wave < self.sill(o) + o.span * self.up.z.abs())
-                && (o.a == Port::Compartment(comp) || o.b == Port::Compartment(comp))
-                && (o.a == Port::Sea || o.b == Port::Sea)
+        self.vent_cache.get(comp).copied().unwrap_or_else(|| {
+            self.compartments[comp].vented
+                || self.openings.iter().any(|o| {
+                    ((o.a == Port::Compartment(comp) && o.b == Port::Sea)
+                        || (o.b == Port::Compartment(comp) && o.a == Port::Sea))
+                        && self.exposes_air(o)
+                })
         })
+    }
+
+    /// Граф и внешнее море неизменны между гидравлическими подшагами.
+    /// Вызываем после расчёта остекления, сбрасываем до выхода из step.
+    fn cache_vents(&mut self) {
+        self.vent_cache.clear();
+        self.vent_cache
+            .extend(self.compartments.iter().map(|c| c.vented));
+        for o in &self.openings {
+            if let (Port::Compartment(c), Port::Sea) | (Port::Sea, Port::Compartment(c)) =
+                (o.a, o.b)
+            {
+                if !self.vent_cache[c] && self.exposes_air(o) {
+                    self.vent_cache[c] = true;
+                }
+            }
+        }
     }
 
     /// Прогноз времени до заполнения отсека при текущем притоке, с (None = не заполняется).

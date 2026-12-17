@@ -103,7 +103,8 @@ impl FloodingNetwork {
         if !self.inertial || !self.edge_inertia || !self.spatial || self.up.z <= 0.35 {
             return;
         }
-        for o in &self.openings {
+        for k in 0..self.openings.len() {
+            let o = &self.openings[k];
             if o.moved == 0.
                 || !matches!(o.kind, OpeningKind::Gunwale | OpeningKind::Passage)
                 || o.span <= 0.
@@ -111,15 +112,13 @@ impl FloodingNetwork {
                 continue;
             }
             let Some(xy) = o.xy else { continue };
+            let sill = o.z - o.span * 0.5;
             for (p, dv) in [(o.a, -o.moved * dt), (o.b, o.moved * dt)] {
                 let Port::Compartment(i) = p else { continue };
                 let c = &self.compartments[i];
                 // В проходе без порога перенос уже дан разностью объёмов
                 // соседних участков. Здесь учитываем падение с высоты.
-                if o.z - o.span * 0.5 <= c.base_z + 1e-8
-                    || c.water <= 1e-10
-                    || c.free_volume() <= 1e-10
-                {
+                if sill <= c.base_z + 1e-8 || c.water <= 1e-10 || c.free_volume() <= 1e-10 {
                     continue;
                 }
                 let modes = self.slosh.modes[i].get_or_insert_with(|| {
@@ -132,7 +131,7 @@ impl FloodingNetwork {
                     let arm = (xy[k] - c.center()[k]).clamp(-span * 0.5, span * 0.5);
                     modes[k].q -= 12. * self.up.z * dv * arm / (c.plan_area() * span * span);
                 }
-                self.surfaces[i] = c.water_surface(self.surface_normal(i));
+                self.refresh_surface(i);
             }
         }
     }

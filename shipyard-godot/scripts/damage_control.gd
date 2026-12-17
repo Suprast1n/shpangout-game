@@ -156,7 +156,7 @@ func _process(delta: float) -> void:
 		onboard.available = false
 		walk_button.disabled = true
 	if skip_ticks>0:
-		skip_ticks-=ship.advance_ticks(mini(skip_ticks,240))
+		skip_ticks-=ship.advance_ticks_budgeted(mini(skip_ticks,240),5000)
 		if skip_ticks==0:
 			_update_hud()
 	flood_plan.stop.visible=skip_ticks>0

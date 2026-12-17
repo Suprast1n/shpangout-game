@@ -215,7 +215,7 @@ impl FloodingNetwork {
         o: &Opening,
         h: f64,
         dt: f64,
-        allow_overflow: bool,
+        overflow_paths: Option<&mut Option<super::overflow::OverflowPaths>>,
     ) -> f64 {
         let q = self.hydraulic_flow(o);
         if q == 0. {
@@ -234,15 +234,15 @@ impl FloodingNetwork {
             if self.spatial { self.sill(o) } else { o.z },
             center,
         );
-        let moved = if moved == 0. && self.spatial && allow_overflow {
-            self.overflow(k, q, h, dt)
+        let moved = if moved == 0. && self.spatial {
+            overflow_paths.map_or(0., |paths| self.overflow(k, q, h, dt, paths))
         } else {
             moved
         };
         if self.spatial && moved != 0. {
             for port in [o.a, o.b] {
                 if let Port::Compartment(i) = port {
-                    self.surfaces[i] = self.compartments[i].water_surface(self.surface_normal(i));
+                    self.refresh_surface(i);
                 }
             }
         }
@@ -277,6 +277,7 @@ impl FloodingNetwork {
             return events;
         }
 
+        self.invalidate_surface_keys();
         self.advance_slosh(dt);
         for o in &mut self.openings {
             o.moved = 0.;
@@ -291,7 +292,9 @@ impl FloodingNetwork {
             self.update_glazing();
             self.update_door_strain();
         }
+        self.cache_vents();
         let mut grid = super::shallow::Grid::new(self, dt);
+        let mut overflow_paths = None;
         let mut max_q: f64 = 0.0;
         for (k, o) in self.openings.iter().enumerate() {
             if !grid.handles(k) {
@@ -319,6 +322,7 @@ impl FloodingNetwork {
 
         let start_water: Vec<f64> = self.compartments.iter().map(|c| c.water).collect();
         let power_factor = self.pump_power_factor();
+        let pumps_off = !self.pumps.iter().any(|p| p.on);
 
         let mut remaining = n_sub;
         let mut sub = 0;
@@ -336,6 +340,7 @@ impl FloodingNetwork {
             sub += 1;
             remaining -= 1;
             grid.advance(self, h, dt);
+            let mut quiet = grid.is_empty() && pumps_off;
             // 1. Потоки через отверстия (порядок фиксирован → детерминизм).
             for k in 0..self.openings.len() {
                 if grid.handles(k) {
@@ -344,12 +349,15 @@ impl FloodingNetwork {
                 let o = self.openings[k].clone();
                 let moved = if o.has_door_seal() {
                     o.door_leaks().iter().flatten().fold(0., |total, leak| {
-                        total + self.transfer_opening(k, leak, h, dt, false)
+                        let moved = self.transfer_opening(k, leak, h, dt, None);
+                        quiet &= moved == 0.;
+                        total + moved
                     })
                 } else {
-                    self.transfer_opening(k, &o, h, dt, true)
+                    self.transfer_opening(k, &o, h, dt, Some(&mut overflow_paths))
                 };
                 if moved != 0. {
+                    quiet = false;
                     self.record_flow(k, moved, dt);
                 }
             }
@@ -361,13 +369,13 @@ impl FloodingNetwork {
                 };
                 let q = self.bulkhead_flow(k);
                 if q != 0.0 {
-                    self.transfer(
+                    quiet &= self.transfer(
                         Port::Compartment(a),
                         Port::Compartment(b),
                         q * h,
                         if self.spatial { self.wall_sill(k) } else { z },
                         self.wall_point(k),
-                    );
+                    ) == 0.;
                 }
             }
             // 3. Насосы.
@@ -399,6 +407,7 @@ impl FloodingNetwork {
                 let dh = self.wall_head(k).abs();
                 let state = self.bulkheads[k].state;
                 if dh > limit && state != BulkheadState::Ruptured {
+                    quiet = false;
                     self.bulkheads[k].state = BulkheadState::Ruptured;
                     events.push(FloodEvent {
                         time: self.time,
@@ -409,6 +418,7 @@ impl FloodingNetwork {
                         ),
                     });
                 } else if dh > 0.7 * limit && state == BulkheadState::Intact {
+                    quiet = false;
                     self.bulkheads[k].state = BulkheadState::Deformed;
                     events.push(FloodEvent {
                         time: self.time,
@@ -422,8 +432,19 @@ impl FloodingNetwork {
                 }
             }
             self.time += h;
+            if quiet {
+                // На этой итерации не изменились ни объёмы, ни проходы.
+                // Без волн по ячейкам и работающих насосов остальные
+                // подшаги повторят те же нулевые расходы. Сохраняем
+                // даже порядок сложений времени для старых replay.
+                for _ in 0..remaining {
+                    self.time += h;
+                }
+                break;
+            }
         }
 
+        self.vent_cache.clear();
         self.edge_slosh(dt);
         // 5. Инварианты и события заполнения.
         for (i, c) in self.compartments.iter_mut().enumerate() {

@@ -174,6 +174,10 @@ impl Grid {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.faces.is_empty()
+    }
+
     pub fn handles(&self, k: usize) -> bool {
         self.selected.get(k).copied().unwrap_or(false)
     }

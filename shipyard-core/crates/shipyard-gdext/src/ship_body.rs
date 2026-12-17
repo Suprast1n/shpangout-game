@@ -10,12 +10,13 @@ use godot::builtin::{
     Array, PackedFloat32Array, PackedFloat64Array, PackedInt32Array, PackedStringArray,
     PackedVector3Array, Variant,
 };
-use godot::classes::{ArrayMesh, Node3D};
+use godot::classes::{ArrayMesh, Engine, Node3D};
 use godot::prelude::*;
 use shipyard_core::export;
 use shipyard_core::hydrostatics::{FloatState, SeaSurface};
 use shipyard_core::prelude::*;
 use shipyard_core::simulation::{Controls, Damping, TrialSave, WorldRecipe};
+use std::time::{Duration, Instant};
 // Spectrum/SpectrumModel/WaveField приходят из shipyard_core::prelude::*.
 
 // Индексы массивов Mesh (стабильные константы Godot; ArrayType в gdext — newtype
@@ -25,6 +26,7 @@ const ARRAY_NORMAL: usize = 1;
 const ARRAY_TEX_UV: usize = 4;
 const ARRAY_INDEX: usize = 12;
 const ARRAY_MAX: usize = 13;
+const LIVE_FRAME_BUDGET: Duration = Duration::from_millis(6);
 
 #[derive(GodotClass)]
 #[class(base = Node3D)]
@@ -36,6 +38,8 @@ pub struct ShipSim {
     /// удвоить тики, кадры нарезаются ОТДЕЛЬНЫМИ часами, а тики мира считает только
     /// `step()`. (Пример в docs/godot_integration.md содержал эту ошибку.)
     frame_clock: FixedClock,
+    live_frame: u64,
+    live_work: Duration,
     last_error: String,
     /// JSON последнего `ImpactOutcome` (ПАКЕТ 009): лента пробоев/«время смерти».
     last_impact: Option<String>,
@@ -60,6 +64,8 @@ impl INode3D for ShipSim {
             base,
             world: None,
             frame_clock: FixedClock::new(1.0 / 120.0),
+            live_frame: 0,
+            live_work: Duration::ZERO,
             last_error: String::new(),
             last_impact: None,
             blackbox: BlackBox::new(),
@@ -76,9 +82,24 @@ impl INode3D for ShipSim {
         if n == 0 || self.world.is_none() {
             return;
         }
+        // Godot может вызвать physics_process несколько раз перед отрисовкой
+        // одного кадра. Не догоняем реальное время ценой зависания интерфейса.
+        let frame = Engine::singleton().get_process_frames();
+        if self.live_frame != frame {
+            self.live_frame = frame;
+            self.live_work = Duration::ZERO;
+        }
+        if self.live_work >= LIVE_FRAME_BUDGET {
+            return;
+        }
+        let start = Instant::now();
         for _ in 0..n {
             self.step_recorded();
+            if self.live_work + start.elapsed() >= LIVE_FRAME_BUDGET {
+                break;
+            }
         }
+        self.live_work += start.elapsed();
         if let Some(w) = self.world.as_ref() {
             let tr = Self::world_transform(w);
             self.base_mut().set_transform(tr);
@@ -536,6 +557,30 @@ impl ShipSim {
             self.base_mut().set_transform(tr);
         }
         n
+    }
+
+    /// Перемотка в пользовательском интерфейсе. Ограничиваем работу на кадр,
+    /// но не пропускаем модельные тики. Хотя бы один тик выполняется всегда.
+    #[func]
+    fn advance_ticks_budgeted(&mut self, ticks: i64, budget_us: i64) -> i64 {
+        if self.world.is_none() {
+            return 0;
+        }
+        let start = Instant::now();
+        let budget = Duration::from_micros(budget_us.max(0) as u64);
+        let mut done = 0;
+        while done < ticks {
+            self.step_recorded();
+            done += 1;
+            if start.elapsed() >= budget {
+                break;
+            }
+        }
+        if let Some(w) = self.world.as_ref() {
+            let tr = Self::world_transform(w);
+            self.base_mut().set_transform(tr);
+        }
+        done
     }
 
     /// Прогнать `seconds` модельного времени (округление до тиков).

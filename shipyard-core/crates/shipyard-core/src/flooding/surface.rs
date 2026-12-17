@@ -52,17 +52,18 @@ impl Compartment {
         } else {
             // Отсечение полупространством. При заполнении > 1/2 считаем
             // меньший воздушный клин и вычитаем его первый момент.
+            let clip = Clip::new(span);
             let (mut lo, mut hi) = (0., half);
             for _ in 0..38 {
                 let h = (lo + hi) * 0.5;
-                if clipped(span, h).0 < f {
+                if clip.volume(h) < f {
                     lo = h;
                 } else {
                     hi = h;
                 }
             }
             let h = (lo + hi) * 0.5;
-            let (v, m) = clipped(span, h);
+            let (v, m) = clip.moments(h);
             elevation = mid + if fill > 0.5 { half - h } else { h - half };
             if v > 0. {
                 for j in 0..3 {
@@ -82,58 +83,100 @@ impl Compartment {
             .component_mul(&up)
             .abs();
         let h = sill - up.dot(&self.center());
-        let v = clipped(span, span.sum() * 0.5 - h.abs()).0;
+        let v = Clip::new(span).volume(span.sum() * 0.5 - h.abs());
         self.volume() * if h > 0. { 1. - v } else { v }
     }
 }
 
 // Доля единичного куба под плоскостью и первые моменты. Включение-исключение
 // по вершинам симплекса. Почти параллельные оси исключаем для устойчивости.
-fn clipped(span: Vec3, mut h: f64) -> (f64, Vec3) {
-    let mut mask = 0;
-    let mut n = 0;
-    let mut denom = 1.;
-    for i in 0..3 {
-        if span[i] > span.max() * 1e-5 {
-            mask |= 1 << i;
-            n += 1;
-            denom *= span[i] * n as f64;
-        } else {
-            h -= 0.5 * span[i];
-        }
-    }
-    let mut volume = 0.;
-    let mut first = Vec3::zeros();
-    for subset in 0_u32..8 {
-        if subset & !mask != 0 {
-            continue;
-        }
-        let corner = Vec3::new(
-            (subset & 1) as f64,
-            ((subset >> 1) & 1) as f64,
-            ((subset >> 2) & 1) as f64,
-        );
-        let r = h - span.dot(&corner);
-        if r <= 0. {
-            continue;
-        }
-        let dv = if subset.count_ones() % 2 == 0 {
-            1.
-        } else {
-            -1.
-        } * r.powi(n)
-            / denom;
-        volume += dv;
+struct Clip {
+    span: Vec3,
+    n: i32,
+    denom: f64,
+    excluded: [f64; 3],
+    terms: [(Vec3, f64, f64); 8],
+    count: usize,
+}
+
+impl Clip {
+    fn new(span: Vec3) -> Self {
+        let mut clip = Self {
+            span,
+            n: 0,
+            denom: 1.,
+            excluded: [0.; 3],
+            terms: [(Vec3::zeros(), 0., 0.); 8],
+            count: 0,
+        };
+        let mut mask = 0;
+        let tolerance = span.max() * 1e-5;
         for i in 0..3 {
-            first[i] += dv
-                * if mask & (1 << i) == 0 {
-                    0.5
-                } else {
-                    corner[i] + r / ((n + 1) as f64 * span[i])
-                };
+            if span[i] > tolerance {
+                mask |= 1 << i;
+                clip.n += 1;
+                clip.denom *= span[i] * clip.n as f64;
+            } else {
+                clip.excluded[i] = 0.5 * span[i];
+            }
         }
+        for subset in 0_u32..8 {
+            if subset & !mask != 0 {
+                continue;
+            }
+            let corner = Vec3::new(
+                (subset & 1) as f64,
+                ((subset >> 1) & 1) as f64,
+                ((subset >> 2) & 1) as f64,
+            );
+            let sign = if subset.count_ones() % 2 == 0 {
+                1.
+            } else {
+                -1.
+            };
+            clip.terms[clip.count] = (corner, span.dot(&corner), sign);
+            clip.count += 1;
+        }
+        clip
     }
-    (volume.clamp(0., 1.), first)
+
+    fn volume(&self, h: f64) -> f64 {
+        // Поиск уровня использует только объём. Сохраняем тот же порядок
+        // операций, а первый момент считаем один раз после двоичного поиска.
+        let h = ((h - self.excluded[0]) - self.excluded[1]) - self.excluded[2];
+        let mut volume = 0.;
+        for &(_, offset, sign) in &self.terms[..self.count] {
+            let r = h - offset;
+            if r > 0. {
+                volume += sign * r.powi(self.n) / self.denom;
+            }
+        }
+        volume.clamp(0., 1.)
+    }
+
+    fn moments(&self, h: f64) -> (f64, Vec3) {
+        let h = ((h - self.excluded[0]) - self.excluded[1]) - self.excluded[2];
+        let mut volume = 0.;
+        let mut first = Vec3::zeros();
+        let tolerance = self.span.max() * 1e-5;
+        for &(corner, offset, sign) in &self.terms[..self.count] {
+            let r = h - offset;
+            if r <= 0. {
+                continue;
+            }
+            let dv = sign * r.powi(self.n) / self.denom;
+            volume += dv;
+            for i in 0..3 {
+                first[i] += dv
+                    * if self.span[i] <= tolerance {
+                        0.5
+                    } else {
+                        corner[i] + r / ((self.n + 1) as f64 * self.span[i])
+                    };
+            }
+        }
+        (volume.clamp(0., 1.), first)
+    }
 }
 
 #[cfg(test)]

@@ -22,11 +22,31 @@ impl FloodingNetwork {
 
     pub(super) fn refresh_surfaces(&mut self) {
         if self.spatial {
-            self.surfaces.clear();
-            for (i, c) in self.compartments.iter().enumerate() {
-                self.surfaces.push(c.water_surface(self.surface_normal(i)));
+            self.surfaces
+                .resize(self.compartments.len(), WaterSurface::default());
+            for i in 0..self.compartments.len() {
+                self.refresh_surface(i);
             }
         }
+    }
+
+    pub(super) fn refresh_surface(&mut self, i: usize) {
+        let c = &self.compartments[i];
+        let normal = self.surface_normal(i);
+        let key = [c.water, normal.x, normal.y, normal.z].map(f64::to_bits);
+        if self.surface_keys.get(i) == Some(&key) {
+            return;
+        }
+        let surface = c.water_surface(normal);
+        if i >= self.surface_keys.len() {
+            self.surface_keys.resize(i + 1, [u64::MAX; 4]);
+        }
+        self.surface_keys[i] = key;
+        self.surfaces[i] = surface;
+    }
+
+    pub(super) fn invalidate_surface_keys(&mut self) {
+        self.surface_keys.clear();
     }
 
     pub fn opening_center(&self, o: &Opening) -> Vec3 {
@@ -156,6 +176,7 @@ impl FloodingNetwork {
     pub fn sample_sea(&mut self, up: Vec3, mut sample: impl FnMut(Vec3) -> f64) {
         self.up = up;
         self.surfaces.clear();
+        self.invalidate_surface_keys();
         for i in 0..self.openings.len() {
             let o = &self.openings[i];
             if o.a == Port::Sea || o.b == Port::Sea {

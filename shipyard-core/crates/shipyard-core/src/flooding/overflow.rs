@@ -3,15 +3,51 @@
 //! вместо остановки у искусственной границы расчётного объёма.
 use super::{FloodingNetwork, Opening, Port};
 use crate::GRAVITY;
+use std::collections::VecDeque;
 
 fn resistance(o: &Opening) -> f64 {
     (o.cd * o.effective_area()).powi(-2)
 }
 
+type Parent = Option<(usize, usize, f64)>;
+
+pub(super) struct OverflowPaths {
+    edges: Vec<Vec<usize>>,
+    parent: Vec<Parent>,
+    queue: VecDeque<(usize, f64)>,
+}
+
+impl OverflowPaths {
+    fn new(net: &FloodingNetwork) -> Self {
+        let n = net.compartments.len();
+        let mut edges = vec![Vec::new(); n];
+        for (k, o) in net.openings.iter().enumerate() {
+            if let (Port::Compartment(a), Port::Compartment(b)) = (o.a, o.b) {
+                edges[a].push(k);
+                if a != b {
+                    edges[b].push(k);
+                }
+            }
+        }
+        Self {
+            edges,
+            parent: vec![None; n],
+            queue: VecDeque::new(),
+        }
+    }
+}
+
 impl FloodingNetwork {
     /// Один ближайший доступный путь на вход за подшаг. Ветвление
     /// и распределение давления в параллельных трубах не разрешаются.
-    pub(super) fn overflow(&mut self, inlet: usize, q: f64, h: f64, dt: f64) -> f64 {
+    pub(super) fn overflow(
+        &mut self,
+        inlet: usize,
+        q: f64,
+        h: f64,
+        dt: f64,
+        paths: &mut Option<OverflowPaths>,
+    ) -> f64 {
         let entry = &self.openings[inlet];
         let (Port::Sea, Port::Compartment(first)) = (if q > 0. {
             (entry.a, entry.b)
@@ -21,14 +57,27 @@ impl FloodingNetwork {
             return 0.;
         };
         let head = self.sea_level + entry.wave;
-        if self.compartments[first].free_volume() > 1e-10 || head <= self.surface(first).elevation {
+        if self.compartments[first].free_volume() > 1e-10
+            || head <= self.surface(first).elevation
+            || !self.compartments.iter().any(|c| c.free_volume() > 1e-10)
+        {
             return 0.;
         }
-        let mut parent = vec![None; self.compartments.len()];
+        // Полный обход всех отверстий для каждого промежуточного отсека
+        // раздувал стоимость при погружении нескольких кромок сразу.
+        // Списки смежности сохраняют прежний порядок обхода.
+        let OverflowPaths {
+            edges,
+            parent,
+            queue,
+        } = paths.get_or_insert_with(|| OverflowPaths::new(self));
+        parent.fill(None);
         parent[first] = Some((first, inlet, 1.));
-        let mut queue = std::collections::VecDeque::from([(first, resistance(entry))]);
+        queue.clear();
+        queue.push_back((first, resistance(entry)));
         while let Some((id, r)) = queue.pop_front() {
-            for (k, o) in self.openings.iter().enumerate() {
+            for &k in &edges[id] {
+                let o = &self.openings[k];
                 if (!o.open && !o.cracked) || o.effective_area() <= 0. {
                     continue;
                 }
@@ -64,8 +113,7 @@ impl FloodingNetwork {
                 let volume = (rate * h).min(c.free_volume());
                 self.compartments[next].water += volume;
                 if self.inertial {
-                    self.surfaces[next] =
-                        self.compartments[next].water_surface(self.surface_normal(next));
+                    self.refresh_surface(next);
                 }
                 let mut cursor = next;
                 while cursor != first {
