@@ -462,6 +462,10 @@ impl ShipSim {
         for _ in 0..n {
             self.step_recorded();
         }
+        if let Some(w) = self.world.as_ref() {
+            let tr = Self::world_transform(w);
+            self.base_mut().set_transform(tr);
+        }
         n
     }
 

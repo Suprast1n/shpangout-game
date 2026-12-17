@@ -73,7 +73,7 @@ static func carve(data: Dictionary, hole: AABB) -> void:
 		serial = maxi(serial,int(b.id)+1)
 	for b in data.blocks:
 		var box := AABB(Vector3(Grid.xyz(b.at)),Vector3(Grid.xyz(b.size)))
-		if b.kind!="block" or not hole.intersects(box):
+		if b.kind not in ["block","solid"] or not hole.intersects(box):
 			pieces.append(b)
 			continue
 		var inside := box.intersection(hole)

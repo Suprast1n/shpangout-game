@@ -5,7 +5,7 @@ signal notice(text: String)
 const Grid := preload("res://scripts/bench/chunks.gd")
 const Select := preload("res://scripts/bench/selection.gd")
 const TYPES := {"block":"Блок", "decor":"Декор", "door":"Дверь","window":"Окно","hatch":"Люк","stairs":"Лестница","pump":"Насос","battery":"Батарея","switch":"Кнопка","light":"Свет","valve":"Клапан","motor":"Мотор","shaft":"Вал","sensor":"Датчик","display":"Дисплей",
-	"girder":"Балка · X","beam":"Бимс · Y","webframe":"Рама · Z","pillar":"Пиллерс"}
+	"girder":"Балка · X","beam":"Бимс · Y","webframe":"Рама · Z","pillar":"Пиллерс","solid":"Массив"}
 const PROFILES := {
 	"girder":[[1,2,3],[400,20,30]],
 	"beam":[[2,-1,3],[20,600,30]],

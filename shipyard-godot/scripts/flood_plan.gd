@@ -1,10 +1,16 @@
 extends VBoxContainer
 ## Карта расчётных ячеек. Геометрия и объёмы поступают из flooding_report.
 signal smoke_requested(index: int)
+signal leak_requested(index: int, area: float, z: float)
+signal skip_requested(seconds: int)
+var section := CheckBox.new()
+var leak := Button.new()
+var stop := Button.new()
 var smoke := Button.new()
 var canvas := Control.new()
 var decks := OptionButton.new()
 var label := Label.new()
+var panels: Array = []
 var cells: Array = []
 var levels: Array = []
 var selected := -1
@@ -27,6 +33,31 @@ func _ready() -> void:
 	add_child(canvas)
 	canvas.draw.connect(_render)
 	canvas.gui_input.connect(_pick)
+	var tools := HFlowContainer.new()
+	add_child(tools)
+	section.text = "Разрез"
+	section.tooltip_text = "Вид сбоку через выбранную ячейку. По умолчанию разрез проходит по середине ширины."
+	section.toggled.connect(func(on):
+		decks.disabled=on
+		canvas.queue_redraw())
+	tools.add_child(section)
+	leak.text = "Течь 200 см²"
+	leak.tooltip_text = "Открыть пробоину на 8 см выше дна ячейки или на половине высоты низкой ячейки"
+	leak.pressed.connect(func():
+		if selected>=0:
+			var b: Array = cells[selected].bounds_m
+			leak_requested.emit(selected,0.02,b[2]+minf(0.08,(b[5]-b[2])*0.5)))
+	tools.add_child(leak)
+	for t in [1,60,300]:
+		var button := Button.new()
+		button.text = "+%d с" % t
+		button.tooltip_text = "Рассчитать интервал по шагам и оставить на паузе"
+		button.pressed.connect(func():skip_requested.emit(t))
+		tools.add_child(button)
+	stop.text="Стоп"
+	stop.hide()
+	stop.pressed.connect(func():skip_requested.emit(0))
+	tools.add_child(stop)
 
 func _pick(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
@@ -51,6 +82,7 @@ func update_cells(data: Array) -> void:
 		for z in levels:
 			decks.add_item("Z %.2f м" % z)
 	cells = data
+	leak.disabled = selected < 0
 	smoke.disabled = selected < 0
 	if selected >= 0:
 		var c: Dictionary = cells[selected]
@@ -63,6 +95,9 @@ func _render() -> void:
 	boxes.clear()
 	canvas.draw_rect(Rect2(Vector2.ZERO,canvas.size),Color("102132"))
 	if levels.is_empty():
+		return
+	if section.button_pressed:
+		_longitudinal()
 		return
 	var z: float = levels[decks.selected]
 	var factor := minf((canvas.size.x-12)/bounds.size.x, (canvas.size.y-12)/bounds.size.y)
@@ -86,3 +121,71 @@ func _render() -> void:
 			canvas.draw_string(ThemeDB.fallback_font,r.position+Vector2(0,r.size.y/2+5),caption,HORIZONTAL_ALIGNMENT_CENTER,r.size.x,13)
 	if boxes.has(selected):
 		canvas.draw_rect(boxes[selected], Color("ffd580"), false, 3)
+
+func _longitudinal() -> void:
+	var y := bounds.get_center().y
+	if selected>=0:
+		var b: Array = cells[selected].bounds_m
+		y=(b[1]+b[4])*0.5
+	var top := 0.0
+	for c in cells:
+		top=maxf(top,c.bounds_m[5])
+	var scale_x := (canvas.size.x-16)/bounds.size.x
+	var scale_z := (canvas.size.y-48)/maxf(0.01,top)
+	var base := canvas.size.y-22
+	canvas.draw_string(ThemeDB.fallback_font,Vector2(8,canvas.size.y-5),"Корма     ·     Y %.2f м     ·     Нос →" % y,HORIZONTAL_ALIGNMENT_CENTER,canvas.size.x-16,13)
+	for c in cells:
+		var b: Array = c.bounds_m
+		if b[1]>y or b[4]<=y:
+			continue
+		var r := Rect2(8+(b[0]-bounds.position.x)*scale_x,base-b[5]*scale_z,(b[3]-b[0])*scale_x,(b[5]-b[2])*scale_z)
+		boxes[int(c.index)]=r
+		canvas.draw_rect(r,Color("22435b"))
+		if c.water_m3>0.0000001:
+			var z: Array = c.surface_z_m
+			var a := Vector2(r.position.x,base-z[0]*scale_z)
+			var d := Vector2(r.end.x,base-z[1]*scale_z)
+			# Отсекаем линию свободной поверхности границами ячейки.
+			var poly := PackedVector2Array([r.position,Vector2(r.end.x,r.position.y),r.end,Vector2(r.position.x,r.end.y)])
+			var bottom := maxf(base,maxf(a.y,d.y))+2
+			var water := PackedVector2Array([a,d,Vector2(r.end.x,bottom),Vector2(r.position.x,bottom)])
+			for shape in Geometry2D.intersect_polygons(poly,water):
+				if Geometry2D.triangulate_polygon(shape).size()>=3:
+					canvas.draw_colored_polygon(shape,Color("219fc8"))
+		canvas.draw_rect(r,Color("6793aa"),false,1)
+	_walls(y,base,scale_x,scale_z)
+	if boxes.has(selected):
+		canvas.draw_rect(boxes[selected],Color("ffd580"),false,2)
+
+# Полноширинные поперечные стенки задают границы суммирования на схеме.
+# Ячейки непосредственно над гребнями входят только в общий объём.
+func _walls(y: float, base: float, sx: float, sz: float) -> void:
+	var spans := []
+	for p in panels:
+		var low := Vector3(p.at[0],p.at[1],p.at[2])*0.01
+		var size_m := Vector3(p.size[0],p.size[1],p.size[2])*0.01
+		if y<low.y or y>=low.y+size_m.y:
+			continue
+		var wall := size_m.x<size_m.z
+		var rect := Rect2(8+(low.x-bounds.position.x)*sx,base-(low.z+size_m.z)*sz,size_m.x*sx,size_m.z*sz)
+		if wall and rect.size.x<3:
+			rect.position.x=rect.get_center().x-1.5
+			rect.size.x=3
+		canvas.draw_rect(rect,Color("fba456") if wall else Color("678498"))
+		if wall and low.y<=bounds.position.y+0.001 and low.y+size_m.y>=bounds.end.y-0.001 and low.x>bounds.position.x+0.001 and low.x+size_m.x<bounds.end.x-0.001 and low.z<=levels[0]+0.001:
+			spans.append(Vector2(low.x,low.x+size_m.x))
+	spans.sort()
+	spans.append(Vector2(bounds.end.x,bounds.end.x))
+	var left := bounds.position.x
+	for i in spans.size():
+		var right: float = spans[i].x
+		var width := (right-left)*sx
+		if width>80:
+			var volume := 0.0
+			for c in cells:
+				var x: float = (c.bounds_m[0]+c.bounds_m[3])*0.5
+				if left<=x and x<right:
+					volume+=c.water_m3
+			var text := "%d   %.2f м³" % [i+1,volume]
+			canvas.draw_string(ThemeDB.fallback_font,Vector2(8+(left-bounds.position.x)*sx,18),text,HORIZONTAL_ALIGNMENT_CENTER,width,14,Color("a7e6ff"))
+		left=maxf(left,spans[i].y)

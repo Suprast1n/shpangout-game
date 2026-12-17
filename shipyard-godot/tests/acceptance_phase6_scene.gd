@@ -4,7 +4,7 @@ func _ready() -> void:
 	call_deferred("_exercise")
 
 func _exercise() -> void:
-	TrialSession.save_path = "user://acceptance-trial.save"
+	TrialSession.save_path = "user://acceptance-trial-%d.save" % OS.get_process_id()
 	var tree := get_tree()
 	tree.root.size = Vector2i(1280, 720)
 	tree.root.gui_embed_subwindows = true
@@ -171,7 +171,7 @@ func _exercise() -> void:
 	plan.level.value = 0
 	_drag(plan,"pump",Vector2(-6,0),Vector2(-6,0))
 	_drag(plan,"pump",Vector2(0,0),Vector2(0,0))
-	var path_plan := "user://acceptance-interior.json"
+	var path_plan := "user://acceptance-interior-%d.json" % OS.get_process_id()
 	var snapshot: String = editor.current_json()
 	ok = ok and editor.hull.get("parts",[]).size() == 5
 	ok = ok and editor.save_to(path_plan) and editor.load_from(path_plan) and editor.current_json() == snapshot
@@ -201,7 +201,7 @@ func _exercise() -> void:
 	trial.report_window.close_requested.emit()
 	trial._export_replay()
 	var dialog = trial.get_child(-1)
-	var path := "user://phase6-test-replay.json"
+	var path := "user://phase6-test-replay-%d.json" % OS.get_process_id()
 	dialog.file_selected.emit(path)
 	await tree.process_frame
 	await tree.process_frame
@@ -358,6 +358,31 @@ func _exercise() -> void:
 		await tree.scene_changed
 		ok = ok and tree.current_scene.current_json()==pontoon
 		print("P6: pontoon launch, replay and F11: ",ok)
+		editor=tree.current_scene
+		if not editor.load_preset("Три отсека"):
+			tree.quit(1)
+			return
+		editor.handoff_to_simulation()
+		await tree.scene_changed
+		trial=tree.current_scene
+		trial._toggle_pause()
+		trial.dcc.show()
+		var view=trial.flood_plan
+		view.selected=4
+		view.section.button_pressed=true
+		view.leak.pressed.emit()
+		var start_tick: int = trial.ship.tick()
+		view.skip_requested.emit(1)
+		await tree.process_frame
+		await tree.process_frame
+		ok = ok and trial.ship.tick()==start_tick+120 and view.boxes.has(4)
+		var water=JSON.parse_string(trial.ship.flooding_report())
+		ok = ok and water.total_water_m3>0.04 and water.total_water_m3<0.06
+		for c in water.compartments:
+			if c.bounds_m[0]>=-3.02:
+				ok = ok and c.water_m3==0.0
+		ok = ok and JSON.parse_string(trial.ship.replay_verify()).ok
+		print("P6: one breach, profile, paused fast forward and dry neighbours: ",ok)
 	print("ACCEPTANCE PHASE 6: ", "PASS" if ok else "FAIL")
 	tree.quit(0 if ok else 1)
 

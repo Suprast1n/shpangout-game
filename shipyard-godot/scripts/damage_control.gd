@@ -22,6 +22,7 @@ extends Node3D
 
 var blocks := preload("res://scripts/bench/chunks.gd").new()
 var flood_plan := preload("res://scripts/flood_plan.gd").new()
+var skip_ticks := 0
 var _hud_accum := 0.0
 var _comp_rows: Array = []   # [{name: Label, info: Label}]
 var _open_rows: Array = []   # [{state: Label, button: Button, patch: Button, kind: String}]
@@ -62,8 +63,18 @@ func _ready() -> void:
 	if not design.get("block_hull",false):
 		hull.mesh = ship.build_mesh(24)
 	if design.has("workbench"):
+		flood_plan.panels=design.workbench.blocks.filter(func(b):return b.kind in ["solid","block"])
 		blocks.sync(design.workbench.blocks,Vector3i(2147483647,2147483647,2147483647))
 	summary.get_parent().add_child(flood_plan)
+	flood_plan.leak_requested.connect(func(index,area,z):
+		if ship.make_breach(index,area,z)<0:
+			flood_plan.label.text=ship.last_error()
+		else:
+			_update_hud())
+	flood_plan.skip_requested.connect(func(seconds):
+		if ship.can_process():
+			_toggle_pause()
+		skip_ticks=seconds*120)
 	flood_plan.smoke_requested.connect(func(index):
 		if not ship.smoke_test(index):
 			flood_plan.label.text="Выберите сухую ячейку нового проекта"
@@ -109,6 +120,11 @@ func _start_new() -> bool:
 	return true
 
 func _process(delta: float) -> void:
+	if skip_ticks>0:
+		skip_ticks-=ship.advance_ticks(mini(skip_ticks,240))
+		if skip_ticks==0:
+			_update_hud()
+	flood_plan.stop.visible=skip_ticks>0
 	if _spectral:
 		ocean.mesh.material.set_shader_parameter("sim_time", ship.simulation_time())
 	_hud_accum += delta
@@ -551,6 +567,7 @@ func _level_color(level: String) -> String:
 var pause_button: Button
 
 func _toggle_pause() -> void:
+	skip_ticks=0
 	trial_notice.hide()
 	var paused := ship.process_mode != Node.PROCESS_MODE_DISABLED
 	ship.process_mode = Node.PROCESS_MODE_DISABLED if paused else Node.PROCESS_MODE_INHERIT
@@ -696,6 +713,7 @@ func _load_weak_demo() -> void:
 	TrialSession.mode = "demo"
 	blocks.hide()
 	flood_plan.cells.clear()
+	flood_plan.panels.clear()
 	flood_plan.selected = -1
 	TrialSession.blueprint = ""
 	_sync_ocean()

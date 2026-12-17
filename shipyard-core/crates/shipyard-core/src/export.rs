@@ -240,6 +240,9 @@ pub struct CompartmentDto {
     /// Границы расчётной ячейки для плана живучести.
     #[serde(default)]
     pub bounds_m: [f64; 6],
+    /// Свободная поверхность у торцов ячейки на её средней линии Y.
+    #[serde(default)]
+    pub surface_z_m: [f64; 2],
     pub index: usize,
     pub name: String,
     pub level_m: f64,
@@ -479,6 +482,18 @@ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> Floodi
             .iter()
             .map(|c| CompartmentDto {
                 smoke_g: net.compartments[c.index].smoke_kg * 1000.,
+                surface_z_m: {
+                    let cell = &net.compartments[c.index];
+                    let up = net.up;
+                    if !net.spatial || up.z <= 1e-6 || cell.water <= 0. || cell.free_volume() <= 0.
+                    {
+                        [cell.level(); 2]
+                    } else {
+                        let head = net.surface(c.index).elevation;
+                        [cell.x_start, cell.x_end()]
+                            .map(|x| (head - up.x * x - up.y * cell.y_center) / up.z)
+                    }
+                },
                 bounds_m: {
                     let cell = &net.compartments[c.index];
                     [

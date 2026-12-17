@@ -191,7 +191,7 @@ func update_model(data: Dictionary, ids: Array, channel: String) -> void:
 	if not channel.is_empty():
 		var ports := {}
 		for b in blocks:
-			if b.kind in ["block","girder","beam","webframe","pillar","decor"]:
+			if b.kind in ["block","solid","girder","beam","webframe","pillar","decor"]:
 				continue
 			var center := Grid.pos(Vector3(Grid.xyz(b.at))+Vector3(Grid.xyz(b.size))*0.5)
 			ports[int(b.id)] = center
@@ -222,7 +222,7 @@ func pick(pixel: Vector2) -> Dictionary:
 			continue
 		var distance := origin.distance_squared_to(p)
 		# В рентгене выбираем элементы за полупрозрачной обшивкой.
-		if pick_inside and b.kind=="block":
+		if pick_inside and b.kind in ["solid","block"]:
 			distance += 1.0e14
 		if distance>=best:
 			continue
