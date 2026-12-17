@@ -319,7 +319,11 @@ func _exercise() -> void:
 	trial = tree.current_scene
 	ok = ok and TrialSession.mode == "sandbox" and TrialSession.blueprint.is_empty()
 	ok = ok and trial.ship.trial_save() == sandbox and not trial.ship.can_process()
+	trial.inside.button.button_pressed=true
+	ok = ok and trial.hull.material_override==trial.inside.shell_material
 	trial._load_weak_demo()
+	ok = ok and not trial.inside.visible and trial.inside.button.disabled
+	ok = ok and trial.hull.material_override==trial.inside.original
 	trial.ship.advance_ticks(12)
 	trial.save_button.pressed.emit()
 	var broken: String = trial.ship.trial_save()
@@ -350,6 +354,8 @@ func _exercise() -> void:
 		trial._toggle_pause()
 		ok = ok and trial.hull.mesh==null and trial.blocks.meshes.has("profile6")
 		ok = ok and trial.ship.compartment_count()>1
+		trial.inside.button.button_pressed=true
+		ok = ok and trial.inside.visible and trial.inside.mesh==null
 		trial.ship.set_wave(0.1,12.0,0.0)
 		trial.ship.advance_ticks(120)
 		var verify = JSON.parse_string(trial.ship.replay_verify())
@@ -383,6 +389,39 @@ func _exercise() -> void:
 				ok = ok and c.water_m3==0.0
 		ok = ok and JSON.parse_string(trial.ship.replay_verify()).ok
 		print("P6: one breach, profile, paused fast forward and dry neighbours: ",ok)
+		var inside = trial.inside
+		var camera = trial.get_node("Camera")
+		var sea = trial.ocean.mesh.material
+		var before_view: String = trial.ship.state_hash()
+		var inspect_key := InputEventKey.new()
+		inspect_key.keycode=KEY_V
+		inspect_key.pressed=true
+		trial._unhandled_input(inspect_key)
+		ok = ok and inside.visible and inside.mesh!=null and inside.gauge.visible
+		ok = ok and camera.projection==Camera3D.PROJECTION_ORTHOGONAL
+		ok = ok and sea.get_shader_parameter("inspecting") and trial.dcc.visible
+		var shells := []
+		for batch in trial.blocks.meshes:
+			if str(batch).begins_with("shell"):
+				shells.append(trial.blocks.meshes[batch])
+		ok = ok and inside.shell_ids.has(2) and not shells.is_empty()
+		ok = ok and shells.all(func(m): return m.material_override==inside.painted)
+		ok = ok and is_equal_approx(trial.ship.flood_volume_m3(),water.total_water_m3)
+		ok = ok and is_equal_approx(inside.painted.get_shader_parameter("opacity"),0.2)
+		ok = ok and not inside.shell_ids.has(6) and not inside.shell_ids.has(7)
+		var water_mesh = inside.mesh
+		inside.refresh()
+		ok = ok and inside.mesh==water_mesh and trial.ship.state_hash()==before_view
+		trial.ship.advance_ticks(120)
+		trial._update_hud()
+		ok = ok and inside.mesh!=null and inside.mesh!=water_mesh
+		before_view=trial.ship.state_hash()
+		inside.button.button_pressed=false
+		ok = ok and not inside.visible and inside.mesh==null and not sea.get_shader_parameter("inspecting")
+		ok = ok and camera.projection==Camera3D.PROJECTION_PERSPECTIVE
+		ok = ok and shells.all(func(m): return m.material_override==trial.blocks.material)
+		ok = ok and trial.ship.state_hash()==before_view and JSON.parse_string(trial.ship.replay_verify()).ok
+		print("P6: dry and flooded inspection, pause, shell, camera and replay: ",ok)
 	print("ACCEPTANCE PHASE 6: ", "PASS" if ok else "FAIL")
 	tree.quit(0 if ok else 1)
 

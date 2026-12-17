@@ -2,6 +2,7 @@
 shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_schlick_ggx;
 
+uniform bool inspecting = false;
 uniform int wave_count = 0;
 uniform vec4 waves_a[32];
 uniform vec4 waves_b[32];
@@ -43,6 +44,12 @@ void vertex() {
 	VERTEX.y += h;
 	wave_height = h;
 	NORMAL = normalize(normal);
+	// В режиме осмотра море остаётся фоном и не перекрывает трюм.
+	// В Godot 4.5 при обратной глубине дальняя плоскость соответствует 0.
+	POSITION = PROJECTION_MATRIX * MODELVIEW_MATRIX * vec4(VERTEX, 1.0);
+	if (inspecting) {
+		POSITION.z = 0.000001 * POSITION.w;
+	}
 }
 
 void fragment() {

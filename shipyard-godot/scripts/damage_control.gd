@@ -20,6 +20,7 @@ extends Node3D
 @onready var pending_label: Label = $HUD/DCC/Scroll/DCCBox/Pending
 @onready var log_view: RichTextLabel = $HUD/DCC/Scroll/DCCBox/Log
 
+var inside := preload("res://scripts/flood_view.gd").new()
 var blocks := preload("res://scripts/bench/chunks.gd").new()
 var flood_plan := preload("res://scripts/flood_plan.gd").new()
 var skip_ticks := 0
@@ -58,13 +59,19 @@ func _ready() -> void:
 		return
 	if resuming and TrialSession.mode == "editor":
 		TrialSession.blueprint = ship.trial_blueprint()
+	# Настройки моря и глубины принадлежат только этому запуску.
+	ocean.mesh = ocean.mesh.duplicate()
+	ocean.mesh.material = ocean.mesh.material.duplicate()
 	hull.add_child(blocks)
 	var design: Dictionary = {} if TrialSession.blueprint.is_empty() else JSON.parse_string(TrialSession.blueprint)
 	if not design.get("block_hull",false):
 		hull.mesh = ship.build_mesh(24)
 	if design.has("workbench"):
 		flood_plan.panels=design.workbench.blocks.filter(func(b):return b.kind in ["solid","block"])
-		blocks.sync(design.workbench.blocks,Vector3i(2147483647,2147483647,2147483647))
+	hull.add_child(inside)
+	inside.setup(self,flood_plan.panels)
+	if design.has("workbench"):
+		blocks.sync(design.workbench.blocks,Vector3i(2147483647,2147483647,2147483647),inside.shell_ids)
 	summary.get_parent().add_child(flood_plan)
 	flood_plan.leak_requested.connect(func(index,area,z):
 		if ship.make_breach(index,area,z)<0:
@@ -127,6 +134,7 @@ func _process(delta: float) -> void:
 	flood_plan.stop.visible=skip_ticks>0
 	if _spectral:
 		ocean.mesh.material.set_shader_parameter("sim_time", ship.simulation_time())
+	inside.refresh()
 	_hud_accum += delta
 	if _hud_accum >= 0.1:  # debounce 100 мс (конвенция Фазы 3)
 		_hud_accum = 0.0
@@ -154,7 +162,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.ctrl_pressed and event.keycode == KEY_S:
 			_save()
 			return
-		if not ship.can_process() and event.keycode not in [KEY_P, KEY_F11, KEY_ESCAPE, KEY_F8, KEY_F9]:
+		if event.keycode == KEY_V:
+			if not inside.button.disabled:
+				inside.button.button_pressed=not inside.button.button_pressed
+			return
+		if not ship.can_process() and event.keycode not in [KEY_P, KEY_F4, KEY_F11, KEY_ESCAPE, KEY_F8, KEY_F9]:
 			return
 		match event.keycode:
 			KEY_P:
@@ -242,6 +254,7 @@ func _build_trial_controls() -> void:
 	row.add_child(console)
 	weather_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	weather_label.add_theme_font_size_override("font_size", 14)
+	inside.controls(column)
 	column.add_child(weather_label)
 	trial_notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	trial_notice.add_theme_color_override("font_color", Color("#7AEDD1"))
@@ -442,6 +455,7 @@ func _update_dcc(s: Dictionary) -> void:
 	summary.text = txt
 
 	var comps: Array = f.get("compartments", [])
+	inside.refresh(true)
 	flood_plan.update_cells(comps)
 	if _comp_rows.size() != comps.size():
 		_build_compartment_rows()
@@ -668,6 +682,7 @@ func _update_strength() -> void:
 func _build_debris_nodes() -> void:
 	# Разлом (ПАКЕТ 005): целый меш прячем, каждый фрагмент — свой узел с мешем
 	# из лофта под-корпуса и трансформом из ядра. Физика фрагментов — в Rust.
+	inside.clear_view()
 	_debris_built = true
 	hull.visible = false
 	_debris_root = Node3D.new()
@@ -710,6 +725,7 @@ func _load_weak_demo() -> void:
 		push_warning("Грузы: " + ship.last_error())
 	ship.enable_breakup()
 	trial_notice.hide()
+	inside.clear_view()
 	TrialSession.mode = "demo"
 	blocks.hide()
 	flood_plan.cells.clear()

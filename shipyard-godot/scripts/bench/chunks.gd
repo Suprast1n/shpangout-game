@@ -38,7 +38,12 @@ func xray(on: bool) -> void:
 	for key in meshes:
 		meshes[key].material_override = translucent if on and (key is Vector3i or str(key).begins_with("large")) else material
 
-func sync(blocks: Array, cut: Vector3i) -> void:
+func inspect_shell(layer: Material) -> void:
+	for key in meshes:
+		if key is String and key.begins_with("shell"):
+			meshes[key].material_override = layer if layer else material
+
+func sync(blocks: Array, cut: Vector3i, shell_ids := {}) -> void:
 	var buckets := {}
 	var moving := {}
 	for b in blocks:
@@ -56,6 +61,13 @@ func sync(blocks: Array, cut: Vector3i) -> void:
 			var pieces := _profile(b,low,high)
 			if not pieces.is_empty():
 				buckets["profile%d" % int(b.id)] = pieces
+			continue
+		# В испытании наружные панели отделены от переборок и набора.
+		if shell_ids.has(int(b.id)):
+			var batch := "shell" + str(Vector3i((Vector3(low)/CHUNK).floor()))
+			if not buckets.has(batch):
+				buckets[batch]=[]
+			buckets[batch].append([low,high,b.colors,b.glow,low,high])
 			continue
 		var first := Vector3i((Vector3(low)/CHUNK).floor())
 		var last := Vector3i((Vector3(high-Vector3i.ONE)/CHUNK).floor())
