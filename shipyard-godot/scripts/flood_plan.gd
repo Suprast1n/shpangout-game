@@ -170,11 +170,21 @@ func _longitudinal() -> void:
 			# Отсекаем линию свободной поверхности границами ячейки.
 			var poly := PackedVector2Array([r.position,Vector2(r.end.x,r.position.y),r.end,Vector2(r.position.x,r.end.y)])
 			var bottom := maxf(base,maxf(a.y,d.y))+2
-			var water := PackedVector2Array([a,d,Vector2(r.end.x,bottom),Vector2(r.position.x,bottom)])
+			var contour := PackedVector2Array()
+			for point in c.get("channel_profile",[]):
+				contour.append(Vector2(r.position.x+point[0]*r.size.x,base-point[1]*scale_z))
+			var water := PackedVector2Array([a,d]) if contour.is_empty() else contour.duplicate()
+			water.append(Vector2(r.end.x,bottom))
+			water.append(Vector2(r.position.x,bottom))
 			for shape in Geometry2D.intersect_polygons(poly,water):
 				if Geometry2D.triangulate_polygon(shape).size()>=3:
 					canvas.draw_colored_polygon(shape,Color("219fc8"))
-		canvas.draw_rect(r,Color("6793aa"),false,1)
+			if contour.size()>=2:
+				canvas.draw_polyline(contour,Color("84edff"),1.5,true)
+		if c.get("channel_profile",[]).is_empty():
+			canvas.draw_rect(r,Color("6793aa"),false,1)
+		else:
+			canvas.draw_line(r.position,Vector2(r.end.x,r.position.y),Color("6793aa"))
 	_walls(y,base,scale_x,scale_z)
 	if boxes.has(selected):
 		canvas.draw_rect(boxes[selected],Color("ffd580"),false,2)

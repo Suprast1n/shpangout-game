@@ -254,6 +254,9 @@ pub struct CompartmentDto {
     /// Свободная поверхность у торцов ячейки на её средней линии Y.
     #[serde(default)]
     pub surface_z_m: [f64; 2],
+    /// Контур открытого канала. Доля длины ячейки и отметка Z в метрах.
+    #[serde(default)]
+    pub channel_profile: Vec<[f64; 2]>,
     /// Свободная поверхность на миделе ячейки от ЛБ к ПБ, затем
     /// равновесный уровень в тех же двух точках для сравнения.
     #[serde(default)]
@@ -480,6 +483,7 @@ pub fn debris_dtos(world: &ShipWorld) -> Vec<DebrisDto> {
 /// сумму моментов свободных поверхностей в потерю GM).
 pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> FloodingSnapshot {
     let status = net.status();
+    let sheets = net.sheets();
     let fs_loss = crate::hydrostatics::free_surface_correction(
         net.free_surface_moment_sum(),
         submerged_volume,
@@ -500,6 +504,11 @@ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> Floodi
             .iter()
             .map(|c| CompartmentDto {
                 smoke_g: net.compartments[c.index].smoke_kg * 1000.,
+                channel_profile: sheets
+                    .get(c.index)
+                    .filter(|s| s.active() && net.compartments[c.index].water > 0.)
+                    .map(|s| s.profile(&net.compartments[c.index]))
+                    .unwrap_or_default(),
                 transverse_z_m: {
                     let cell = &net.compartments[c.index];
                     if !net.spatial

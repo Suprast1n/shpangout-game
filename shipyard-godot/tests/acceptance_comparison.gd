@@ -84,5 +84,47 @@ func exercise() -> void:
 	ok = _test(b.outcome.text.contains("А ·") and b.outcome.text.contains("Б ·") and b.outcome.text.contains("щель"),
 		"result panel shows both outcomes and explains the difference") and ok
 	ok = _test(JSON.parse_string(trial.ship.replay_verify()).ok,"obstructed replay") and ok
+	ok = _test(_open_door_profile(),"continuous water at all six open door slices") and ok
 	print("ACCEPTANCE COMPARISON: ","PASS" if ok else "FAIL")
 	tree.quit(0 if ok else 1)
+
+# Контроль без приказа закрытия. Геометрия, место и площадь пробоины те же.
+func _open_door_profile() -> bool:
+	var scene := preload("res://scripts/door_comparison.gd")
+	var ship = ClassDB.instantiate("ShipSim")
+	var ready_ok: bool = ship.load_design(scene.blueprint_for(false)) and ship.attach_build() and ship.attach_structure("[]")
+	if not ready_ok:
+		ship.free()
+		return false
+	var report: Dictionary = JSON.parse_string(ship.flooding_report())
+	var source := -1
+	var p := scene.LEAK_POINT
+	for c in report.compartments:
+		var b: Array = c.bounds_m
+		if b[0]<=p.x and p.x<b[3] and b[1]<=p.y and p.y<b[4] and b[2]<=p.z and p.z<b[5]:
+			source = int(c.index)
+			break
+	if source<0 or ship.make_breach(source,scene.LEAK_AREA,p.z)<0:
+		ship.free()
+		return false
+	ship.advance_ticks(20*scene.HZ)
+	report = JSON.parse_string(ship.flooding_report())
+	var slices := 0
+	var ok := true
+	for o in report.openings:
+		if o.component_id != scene.DOOR_ID:
+			continue
+		var a: Dictionary = report.compartments[int(o.a)]
+		var b: Dictionary = report.compartments[int(o.b)]
+		if a.bounds_m[0]<b.bounds_m[0]:
+			var tmp := a
+			a = b
+			b = tmp
+		var left: Array = b.channel_profile
+		var right: Array = a.channel_profile
+		ok = ok and o.open and left.size()>=3 and right.size()>=3 and absf(left.back()[1]-right.front()[1])<1e-8
+		slices += 1
+	var hash_before: String = ship.state_hash()
+	ok = ok and slices==6 and ship.flood_mesh()!=null and ship.state_hash()==hash_before
+	ship.free()
+	return ok

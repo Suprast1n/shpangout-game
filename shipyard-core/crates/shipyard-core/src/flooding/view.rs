@@ -1,5 +1,5 @@
 //! Геометрия для режима осмотра. Считываем готовый шаг решателя.
-//! Плоскость поверхности одна и та же для визуализации и моментов воды.
+//! На открытых гранях восстанавливаем общий профиль из объёмов и наклонов.
 use super::{Compartment, FloodingNetwork, Opening, Port, Vec3};
 
 #[derive(Debug, Clone, Copy)]
@@ -13,11 +13,16 @@ pub struct WaterVertex {
 
 impl FloodingNetwork {
     /// Треугольники против часовой стрелки, в системе судна. Каждый заполненный
-    /// объём замкнут. Струи служат только для указания направления перелива.
+    /// объём замкнут с учётом соседей. Струи служат только для указания направления перелива.
     pub fn water_triangles(&self) -> Vec<WaterVertex> {
         let mut out = Vec::new();
+        let sheets = self.sheets();
         for (i, c) in self.compartments.iter().enumerate() {
             if c.water > 0. {
+                if let Some(s) = sheets.get(i).filter(|s| s.active()) {
+                    s.draw(c, &mut out);
+                    continue;
+                }
                 clip_cell(
                     &mut out,
                     c,
@@ -27,7 +32,7 @@ impl FloodingNetwork {
             }
         }
         for o in &self.openings {
-            if o.moved.abs() > 1e-8 {
+            if o.moved.abs() > 1e-8 && self.channel(o).is_none() {
                 self.spill(&mut out, o);
             }
         }

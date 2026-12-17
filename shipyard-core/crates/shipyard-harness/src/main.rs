@@ -73,6 +73,37 @@ fn main() {
     };
 
     {
+        // Два прямоугольных бассейна по 2 × 1 м с глубинами 0,8 и 0,2 м.
+        // Независимое интегрирование высот треугольников относительно пола.
+        let mut n = FloodingNetwork::new(0.);
+        n.spatial = true;
+        n.add_compartment(
+            Compartment::new("Слева", 2., 1., 0., 2.)
+                .at_x(-2.)
+                .with_water(1.6),
+        );
+        n.add_compartment(Compartment::new("Справа", 2., 1., 0., 2.).with_water(0.4));
+        let mut door = Opening::new(
+            "Свободный проход",
+            Port::Compartment(0),
+            Port::Compartment(1),
+            2.,
+            1.,
+            OpeningKind::Door,
+        );
+        door.xy = Some([0., 0.]);
+        door.span = 2.;
+        n.add_opening(door);
+        let mut v = [0.; 2];
+        for t in n.water_triangles().chunks(3).filter(|t| t[0].uv[1] == 1.) {
+            let [a, b, c] = [0, 1, 2].map(|i| t[i].position);
+            let side = usize::from(a.x + b.x + c.x > 0.);
+            v[side] += (b - a).cross(&(c - a)).z.abs() * (a.z + b.z + c.z) / 6.;
+        }
+        add("Проём", "Объём до стыка", "м³", v[0], 1.6, 1e-10);
+        add("Проём", "Объём за стыком", "м³", v[1], 0.4, 1e-10);
+    }
+    {
         use shipyard_core::hydrostatics::Vec3;
         let mut n = FloodingNetwork::new(1.);
         n.spatial = true;
