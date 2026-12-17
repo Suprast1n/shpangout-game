@@ -1607,7 +1607,7 @@ impl ShipSim {
     // (документированный allow, как neg_cmp в ПАКЕТЕ 006).
     #[allow(clippy::chunks_exact_to_as_chunks)]
     fn mesh_from_hull(hull: &Hull, samples: i64) -> Option<Gd<ArrayMesh>> {
-        let m = loft(hull, samples.max(3) as usize).ok()?;
+        let m = shipyard_core::geometry::loft_skin(hull, samples.max(3) as usize).ok()?;
 
         // Вершины в Godot-осях: (X, Z, −Y).
         let verts: Vec<Vector3> = m

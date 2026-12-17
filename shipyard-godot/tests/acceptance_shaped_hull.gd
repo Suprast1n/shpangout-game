@@ -7,6 +7,15 @@ func _check(condition: bool,label: String) -> bool:
 	print("SHAPED: ",label,": ",condition)
 	return condition
 
+func _has_deck_triangle(mesh: ArrayMesh, top: float) -> bool:
+	var arrays: Array = mesh.surface_get_arrays(0)
+	var vertices: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var indices: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+	for i in range(0,indices.size(),3):
+		if absf(vertices[indices[i]].y-top)<0.0001 and absf(vertices[indices[i+1]].y-top)<0.0001 and absf(vertices[indices[i+2]].y-top)<0.0001:
+			return true
+	return false
+
 func run() -> void:
 	var tree := get_tree()
 	tree.current_scene=null
@@ -40,6 +49,8 @@ func run() -> void:
 		printerr(editor._status.text," · ",editor.ship.last_error())
 		tree.quit(1)
 		return
+	ok = _check(not _has_deck_triangle(bench.stage.shell.mesh,editor._depth()),
+		"installed skin does not cover the open deck in the editor") and ok
 	var bow: int = editor.hull.frames.size()-1
 	editor.select_frame(bow)
 	editor._set_mode(0)
@@ -142,6 +153,9 @@ func run() -> void:
 		trial.hull.has_node("LoftMembers") and TrialSession.blueprint==launched and
 		trial.hull.material_override.get_shader_parameter("custom_paint"),
 		"launch and first person use the edited shell and the actual deck") and ok
+	var top: float = trial.hull.mesh.get_aabb().end.y
+	ok = _check(not _has_deck_triangle(trial.hull.mesh,top),
+		"launched hull also has no fictitious steel floor") and ok
 	trial._toggle_pause()
 	var water_before: float = trial.ship.flood_volume_m3()
 	var breach: int = trial.ship.make_breach(0,0.2,0.34)

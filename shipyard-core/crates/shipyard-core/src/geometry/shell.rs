@@ -1,5 +1,5 @@
 //! Каркас по станциям и устанавливаемая стальная обшивка.
-use super::{loft, Frame, Hull, Point2D};
+use super::{loft, loft_skin, Frame, Hull, Point2D};
 use crate::{CoreError, Result};
 use serde::Deserialize;
 
@@ -259,7 +259,7 @@ impl Hull {
         if self.lofted_shell != Some(true) {
             return (0., [0.; 3]);
         }
-        let Ok(mesh) = loft(self, 24) else {
+        let Ok(mesh) = loft_skin(self, 24) else {
             return (0., [0.; 3]);
         };
         let n = self.frames[0].section.len();
@@ -416,7 +416,13 @@ mod tests {
         let original_structure = h.lofted_member_load().0;
         for level in 1..=2 {
             h.refine_lofted_sections().unwrap();
-            assert!(is_watertight(&loft(&h, 24).unwrap()));
+            let closed = loft(&h, 24).unwrap();
+            let skin = loft_skin(&h, 24).unwrap();
+            assert!(is_watertight(&closed));
+            assert_eq!(
+                closed.triangle_count() - skin.triangle_count(),
+                2 * (h.frames.len() - 1) * (1 << level)
+            );
             assert_eq!(h.frames[3].section.len(), original.len() << level);
             assert_eq!(h.stations(), stations);
             for (i, p) in original.iter().enumerate() {
@@ -471,14 +477,48 @@ mod tests {
     }
 
     #[test]
-    fn rectangular_skin_matches_analytic_shell_area_and_weight() {
+    fn open_shell_takes_green_water_but_a_separate_deck_can_close_it() {
+        use crate::geometry::{Part, Stock, Tool};
+        let mut h = Hull::barge("Открытый корпус", 10., 4., 2., 3);
+        h.lofted_shell = Some(true);
+        let mut open = FloodingNetwork::from_design(&h, 2.2).unwrap();
+        open.step(1. / 120.);
+        assert!(
+            open.total_water() > 0.,
+            "вода должна идти через открытую кромку"
+        );
+        h.parts.push(Part {
+            kind: Tool::Floor,
+            a: [-5., -2., 2.],
+            b: [5., 2., 2.],
+            material: Stock::Steel,
+        });
+        let mut closed = FloodingNetwork::from_design(&h, 2.2).unwrap();
+        closed.step(1. / 120.);
+        assert_eq!(closed.total_water(), 0.);
+        assert_eq!(loft_skin(&h, 24).unwrap(), {
+            h.parts.clear();
+            loft_skin(&h, 24).unwrap()
+        });
+    }
+
+    #[test]
+    fn open_skin_matches_analytic_area_and_weight_without_deck() {
         let mut h = Hull::barge("Листовой корпус", 10., 4., 2., 3);
         h.lofted_shell = Some(true);
         assert!(is_watertight(&loft(&h, 24).unwrap()));
-        let analytic_area = 2. * (10. * 4. + 10. * 2. + 4. * 2.);
+        let analytic_area = 10. * 4. + 2. * (10. * 2. + 4. * 2.);
         let (mass, cg_times_mass) = h.lofted_shell_load();
         assert!((mass - analytic_area * 0.01 * 7850.).abs() < 1e-8);
-        assert!((cg_times_mass[2] / mass - 1.).abs() < 1e-10);
+        assert!((cg_times_mass[2] / mass - 56. / 96.).abs() < 1e-10);
+        let skin = loft_skin(&h, 24).unwrap();
+        assert!(!is_watertight(&skin));
+        assert!(skin
+            .indices
+            .chunks_exact(3)
+            .all(|t| !t
+                .iter()
+                .all(|&i| (skin.vertices[i as usize][2] - 2.).abs() < 1e-10)));
         assert!(cg_times_mass[0].abs() < 1e-8 && cg_times_mass[1].abs() < 1e-8);
     }
 

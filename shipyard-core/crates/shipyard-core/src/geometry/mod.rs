@@ -20,7 +20,7 @@ mod presets;
 
 pub use clip::{chord_eps, clip_half_plane, waterline_chords, HalfPlane};
 pub use hull::{CompartmentId, Frame, Hull};
-pub use loft::{is_watertight, loft, LoftMesh};
+pub use loft::{is_watertight, loft, loft_skin, LoftMesh};
 pub use point::Point2D;
 pub use polygon::{
     area, bounds, centroid, mirror_starboard_half, perimeter, second_moments, section_properties,
