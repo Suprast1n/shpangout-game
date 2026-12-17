@@ -2,8 +2,11 @@
 //! полуплоскостью. Собственный простой клиппер (Sutherland–Hodgman), без
 //! внешних геометрических библиотек — как согласовано в стеке.
 
+mod block_hull;
 mod clip;
 mod hull;
+mod member;
+pub use member::Profile;
 mod workbench;
 pub use workbench::{Block, Channel, Component, Link, Workbench, GRID};
 mod loft;

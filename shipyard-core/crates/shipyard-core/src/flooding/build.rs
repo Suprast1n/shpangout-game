@@ -21,6 +21,48 @@ fn cuts(lo: f64, hi: f64, values: impl Iterator<Item = f64>) -> Vec<f64> {
     list
 }
 
+// Длинная открытая полость принимает воду локально. Дополнительные
+// сечения не создают стенок. Шаг расчёта не зависит от шага кисти.
+fn refined(cuts: Vec<f64>) -> Vec<f64> {
+    let target = ((cuts[cuts.len() - 1] - cuts[0]) / 12.).max(2.);
+    let mut out = vec![cuts[0]];
+    for pair in cuts.windows(2) {
+        let span = pair[1] - pair[0];
+        let count = (span / target).ceil() as usize;
+        for i in 1..count {
+            out.push(pair[0] + span * i as f64 / count as f64);
+        }
+        out.push(pair[1]);
+    }
+    out
+}
+
+// Если внешняя стенка занимает отдельный столбец, море нужно
+// измерять на кромке этой стенки, а не в центре соседней ячейки.
+fn rim(hull: &Hull, axis: usize, edge: f64, outer: f64, mid: f64, top: f64) -> bool {
+    if edge == outer {
+        return true;
+    }
+    if !hull.block_hull {
+        return false;
+    }
+    hull.workbench.as_ref().is_some_and(|w| {
+        w.blocks.iter().any(|b| {
+            if b.kind != crate::geometry::Component::Block {
+                return false;
+            }
+            let lo = b.at.map(|v| v as f64 * crate::geometry::GRID);
+            let hi = b.end().map(|v| v as f64 * crate::geometry::GRID);
+            hi[2] == top
+                && lo[axis] == edge.min(outer)
+                && hi[axis] == edge.max(outer)
+                && lo[1 - axis] < mid
+                && mid < hi[1 - axis]
+                && b.size[2] > b.size[axis]
+        })
+    })
+}
+
 // Объём среза по шпангоутам. Между станциями линейно меняется
 // площадь отсечённой части сечения, как при интегрировании трапециями.
 fn capacity(hull: &Hull, x: &[f64], y: &[f64], z: &[f64]) -> f64 {
@@ -67,6 +109,7 @@ fn horizontal(parts: &[Part], xy: [f64; 2], z: f64) -> Option<Tool> {
 impl FloodingNetwork {
     pub fn from_design(hull: &Hull, draft: f64) -> Result<Self> {
         hull.validate()?;
+        hull.check_shell()?;
         let mut net = Self::new(draft);
         net.spatial = true;
         let mut geometry = hull.parts.clone();
@@ -95,6 +138,11 @@ impl FloodingNetwork {
             points.fold(f64::NEG_INFINITY, f64::max),
             coords(1),
         );
+        let (xs, ys) = if hull.block_hull {
+            (refined(xs), refined(ys))
+        } else {
+            (xs, ys)
+        };
         let (nx, ny) = (xs.len() - 1, ys.len() - 1);
         let limit =
             CoreError::Invalid("слишком много пересечений на плане, совместите края деталей");
@@ -149,20 +197,40 @@ impl FloodingNetwork {
                         Compartment::new(format!("№{n}"), l, v / (l * h), z[0], h).at_x(x[0]);
                     cell.y_center = xy[1];
                     let port = Port::Compartment(net.add_compartment(cell));
+                    if hull.block_hull
+                        && z[0] == hull.min_y()
+                        && horizontal(parts, xy, z[0]) != Some(Tool::Floor)
+                    {
+                        net.deck_hole(
+                            Port::Sea,
+                            port,
+                            xy,
+                            z[0],
+                            l * (y[1] - y[0]),
+                            Some(Tool::Cut),
+                        );
+                    }
                     let cover = horizontal(parts, xy, z[1]);
                     if cover != Some(Tool::Floor) {
                         let exterior = z[1] == top;
-                        if exterior
-                            && cover.is_none()
-                            && (i == 0 || i + 1 == nx || j == 0 || j + 1 == ny)
-                        {
+                        let mut has_rim = false;
+                        if exterior && cover.is_none() {
                             for (edge, pos, width) in [
-                                (j == 0, [xy[0], y[0]], l),
-                                (j + 1 == ny, [xy[0], y[1]], l),
-                                (i == 0, [x[0], xy[1]], y[1] - y[0]),
-                                (i + 1 == nx, [x[1], xy[1]], y[1] - y[0]),
+                                (rim(hull, 1, y[0], ys[0], xy[0], top), [xy[0], ys[0]], l),
+                                (rim(hull, 1, y[1], ys[ny], xy[0], top), [xy[0], ys[ny]], l),
+                                (
+                                    rim(hull, 0, x[0], xs[0], xy[1], top),
+                                    [xs[0], xy[1]],
+                                    y[1] - y[0],
+                                ),
+                                (
+                                    rim(hull, 0, x[1], xs[nx], xy[1], top),
+                                    [xs[nx], xy[1]],
+                                    y[1] - y[0],
+                                ),
                             ] {
                                 if edge {
+                                    has_rim = true;
                                     let mut o = Opening::new(
                                         format!("→ {n}"),
                                         Port::Sea,
@@ -176,7 +244,8 @@ impl FloodingNetwork {
                                     net.add_opening(o);
                                 }
                             }
-                        } else if exterior {
+                        }
+                        if exterior && !has_rim {
                             net.deck_hole(Port::Sea, port, xy, z[1], l * (y[1] - y[0]), cover);
                         }
                     }
@@ -231,15 +300,21 @@ impl FloodingNetwork {
                 for (axis, idx, count, stride, r, s) in [(0, i, nx, ny, x, y), (1, j, ny, 1, y, x)]
                 {
                     for &cell in &column {
+                        // Снаружи сборки нет неявной обшивки. Зазор до границы
+                        // соединяется с морем на своей реальной высоте.
+                        let outer = hull.block_hull.then_some(Layer {
+                            port: Port::Sea,
+                            ..cell
+                        });
                         if idx > 0 {
                             for &prev in &columns[columns.len() - stride] {
                                 net.face(parts, axis, r[0], s, cell, Some(prev));
                             }
                         } else {
-                            net.face(parts, axis, r[0], s, cell, None);
+                            net.face(parts, axis, r[0], s, cell, outer);
                         }
                         if idx + 1 == count {
-                            net.face(parts, axis, r[1], s, cell, None);
+                            net.face(parts, axis, r[1], s, cell, outer);
                         }
                     }
                 }
@@ -271,7 +346,10 @@ impl FloodingNetwork {
                 }
             }
         }
-        net.validate()?;
+        // Сплошной плот без внутренних пустот не требует гидравлической сети.
+        if !(hull.block_hull && net.compartments.is_empty()) {
+            net.validate()?;
+        }
         Ok(net)
     }
 

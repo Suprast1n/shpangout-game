@@ -324,7 +324,12 @@ pub struct Warning {
 /// Это конвенция проектирования, не новая физика: равновесие считает `solve_float`.
 pub fn design_float(hull: &Hull) -> Result<(FloatState, MassProperties)> {
     hull.validate()?;
-    let mass = crate::RHO_SEAWATER * hull.enclosed_volume() * 0.35;
+    hull.check_shell()?;
+    let mass = if hull.block_hull {
+        0.
+    } else {
+        crate::RHO_SEAWATER * hull.enclosed_volume() * 0.35
+    };
     let (extra, [mx, my, mz]) = hull.equipment_load();
     let mut mp = MassProperties::new(mass, hull.depth() * 0.5);
     if extra > 0. {

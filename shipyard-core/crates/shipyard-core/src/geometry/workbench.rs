@@ -6,11 +6,21 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const GRID: f64 = 0.01;
+fn default_gauge() -> u16 {
+    6
+}
+fn is_default_gauge(g: &u16) -> bool {
+    *g == 6
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Component {
     Block,
+    Girder,
+    Beam,
+    Webframe,
+    Pillar,
     Door,
     Window,
     Hatch,
@@ -31,6 +41,8 @@ pub enum Component {
 pub struct Block {
     pub id: u32,
     pub kind: Component,
+    #[serde(default = "default_gauge", skip_serializing_if = "is_default_gauge")]
+    pub gauge_mm: u16,
     pub at: [i32; 3],
     pub size: [i32; 3],
     pub axes: [i8; 3],
@@ -82,6 +94,9 @@ impl Block {
     /// Масса условной панели на каждый шаг толщины блока. Единая
     /// плотность для разбиения одного блока на произвольное число частей.
     pub fn mass(&self) -> f64 {
+        if let Ok(Some(profile)) = self.profile() {
+            return profile.area * profile.length * self.material.properties().density;
+        }
         self.size.iter().map(|&s| s as f64).product::<f64>() * GRID.powi(3) / 0.25
             * self.material.surface_density()
     }
@@ -114,6 +129,7 @@ impl Workbench {
         }
         let mut ids = BTreeMap::new();
         for b in &self.blocks {
+            b.profile()?;
             if ids.insert(b.id, b).is_some() {
                 return Err(CoreError::Invalid("повтор номера блока"));
             }
@@ -273,6 +289,7 @@ mod tests {
             blocks: vec![Block {
                 id: 1,
                 kind: Component::Block,
+                gauge_mm: 6,
                 at: [0, -300, 0],
                 size: [25, 600, 300],
                 axes: [1, 2, 3],

@@ -193,10 +193,14 @@ impl ShipWorld {
                 let center = Vec3::from(b.center());
                 base_mass -= m;
                 base_moment -= center * m;
-                inertia += box_inertia(m, x, y, z) + parallel(center - mass.cg(), m)
+                let local = match b.profile() {
+                    Ok(Some(p)) => Vec3::from(p.inertia(m)),
+                    _ => box_inertia(m, x, y, z),
+                };
+                inertia += local + parallel(center - mass.cg(), m)
                     - box_inertia(m, hull.length(), hull.breadth(), hull.depth());
             }
-            if base_mass > 0. {
+            if base_mass > 0. && !hull.block_hull {
                 inertia += parallel(base_moment / base_mass - mass.cg(), base_mass);
             }
         }

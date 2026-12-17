@@ -67,6 +67,8 @@ pub struct Hull {
     pub parts: Vec<super::Part>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workbench: Option<super::Workbench>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub block_hull: bool,
 }
 
 impl Hull {
@@ -77,6 +79,7 @@ impl Hull {
             frames,
             parts: Vec::new(),
             workbench: None,
+            block_hull: false,
         }
     }
 
@@ -194,7 +197,9 @@ impl Hull {
     }
 
     pub fn from_json(s: &str) -> serde_json::Result<Self> {
-        serde_json::from_str(s)
+        let mut hull: Self = serde_json::from_str(s)?;
+        hull.rebuild_blocks().map_err(serde::de::Error::custom)?;
+        Ok(hull)
     }
 }
 
