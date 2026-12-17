@@ -267,6 +267,7 @@ pub struct CompartmentDto {
     /// 0..1 — доля заполненного объёма.
     pub fill: f64,
     pub water_m3: f64,
+    pub current_m_s: [f64; 2],
     /// Приток (+) / откачка (−), м³/с.
     pub net_flow_m3s: f64,
     /// Избыточное давление воздуха, кПа.
@@ -561,6 +562,7 @@ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> Floodi
                 level_m: c.level,
                 fill: c.fill,
                 water_m3: c.water,
+                current_m_s: net.current(c.index),
                 net_flow_m3s: c.net_flow,
                 air_overpressure_kpa: (c.air_pressure - crate::P_ATM) / 1e3,
                 bulkhead_load: c.bulkhead_head_ratio,

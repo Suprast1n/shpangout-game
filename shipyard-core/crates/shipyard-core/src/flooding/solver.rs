@@ -70,12 +70,17 @@ impl FloodingNetwork {
     /// Расход через отверстие, м³/с (положительный = из `a` в `b`).
     /// MVP: точечное отверстие на отметке z; сухо, если оба уровня ниже z.
     pub fn opening_flow(&self, o: &Opening) -> f64 {
+        self.channel_flow(o)
+            .unwrap_or_else(|| self.hydraulic_flow(o))
+    }
+
+    fn hydraulic_flow(&self, o: &Opening) -> f64 {
         if o.has_door_seal() {
             return o
                 .door_leaks()
                 .iter()
                 .flatten()
-                .map(|leak| self.opening_flow(leak))
+                .map(|leak| self.hydraulic_flow(leak))
                 .sum();
         }
         if (!o.open && !o.cracked) || o.area <= 0.0 {
@@ -183,6 +188,16 @@ impl FloodingNetwork {
         } else {
             return 0.0;
         }
+        // Стоки в море, насосы и узкие отверстия уносят локальный импульс.
+        // Входная струя не задаёт горизонтальную скорость всей ячейке.
+        if let Port::Compartment(i) = if dv > 0. { a } else { b } {
+            if let Some(q) = self.momentum.get_mut(i) {
+                let v = self.compartments[i].water;
+                if v > 0. {
+                    *q = q.map(|p| p * (1. - dv.abs() / v).max(0.));
+                }
+            }
+        }
         match a {
             Port::Compartment(i) => self.compartments[i].water -= dv,
             Port::Sea => {}
@@ -202,7 +217,7 @@ impl FloodingNetwork {
         dt: f64,
         allow_overflow: bool,
     ) -> f64 {
-        let q = self.opening_flow(o);
+        let q = self.hydraulic_flow(o);
         if q == 0. {
             return 0.;
         }
@@ -234,6 +249,23 @@ impl FloodingNetwork {
         moved
     }
 
+    pub(super) fn record_flow(&mut self, k: usize, moved: f64, dt: f64) {
+        self.openings[k].moved += moved / dt;
+        let o = &self.openings[k];
+        if self.spatial && !o.first_flow && moved.abs() > 1e-12 {
+            let name = |port| match port {
+                Port::Sea => "Море",
+                Port::Compartment(i) => self.compartments[i].name.as_str(),
+            };
+            let (src, dst) = if moved > 0. { (o.a, o.b) } else { (o.b, o.a) };
+            self.history.push((
+                self.time,
+                format!("{} → {} через «{}»", name(src), name(dst), o.name),
+            ));
+            self.openings[k].first_flow = true;
+        }
+    }
+
     /// Один шаг затопления. `dt` — фиксированный шаг симуляции, с.
     /// Возвращает события (срыв переборки, заполнение отсека) в порядке времени.
     pub fn step(&mut self, dt: f64) -> Vec<FloodEvent> {
@@ -258,10 +290,12 @@ impl FloodingNetwork {
             self.update_glazing();
             self.update_door_strain();
         }
-        // Оценка числа подшагов по максимальному расходу.
+        let mut grid = super::shallow::Grid::new(self, dt);
         let mut max_q: f64 = 0.0;
-        for o in &self.openings {
-            max_q = max_q.max(self.opening_flow(o).abs());
+        for (k, o) in self.openings.iter().enumerate() {
+            if !grid.handles(k) {
+                max_q = max_q.max(self.hydraulic_flow(o).abs());
+            }
         }
         for i in 0..self.bulkheads.len() {
             max_q = max_q.max(self.bulkhead_flow(i).abs());
@@ -277,16 +311,38 @@ impl FloodingNetwork {
             .map(|c| c.volume())
             .fold(f64::INFINITY, f64::min)
             .max(1e-6);
-        let n_sub =
-            (((max_q * dt) / (MAX_FILL_STEP * min_vol)).ceil() as usize).clamp(1, MAX_SUBSTEPS);
-        let h = dt / n_sub as f64;
+        let n_sub = (((max_q * dt) / (MAX_FILL_STEP * min_vol)).ceil() as usize)
+            .max(grid.steps)
+            .clamp(1, MAX_SUBSTEPS);
+        let mut h = dt / n_sub as f64;
 
         let start_water: Vec<f64> = self.compartments.iter().map(|c| c.water).collect();
         let power_factor = self.pump_power_factor();
 
-        for _ in 0..n_sub {
+        let mut remaining = n_sub;
+        let mut sub = 0;
+        while remaining > 0 {
+            // Пересматриваем режим при пересечении верхней кромки.
+            if sub > 0 && self.shallow_water {
+                grid = super::shallow::Grid::new(self, h);
+                // После прихода фронта на сухую грань скорость может вырасти.
+                let refined = remaining.saturating_mul(grid.steps).min(MAX_SUBSTEPS - sub);
+                if refined > remaining {
+                    h *= remaining as f64 / refined as f64;
+                    remaining = refined;
+                }
+            }
+            sub += 1;
+            remaining -= 1;
+            if grid.active() {
+                grid.advance(self, h, dt);
+                self.refresh_surfaces();
+            }
             // 1. Потоки через отверстия (порядок фиксирован → детерминизм).
             for k in 0..self.openings.len() {
+                if grid.handles(k) {
+                    continue;
+                }
                 let o = self.openings[k].clone();
                 let moved = if o.has_door_seal() {
                     o.door_leaks().iter().flatten().fold(0., |total, leak| {
@@ -296,19 +352,7 @@ impl FloodingNetwork {
                     self.transfer_opening(k, &o, h, dt, true)
                 };
                 if moved != 0. {
-                    self.openings[k].moved += moved / dt;
-                    if self.spatial && !o.first_flow && moved.abs() > 1e-12 {
-                        let name = |port| match port {
-                            Port::Sea => "Море",
-                            Port::Compartment(i) => self.compartments[i].name.as_str(),
-                        };
-                        let (src, dst) = if moved > 0. { (o.a, o.b) } else { (o.b, o.a) };
-                        self.history.push((
-                            self.time,
-                            format!("{} → {} через «{}»", name(src), name(dst), o.name),
-                        ));
-                        self.openings[k].first_flow = true;
-                    }
+                    self.record_flow(k, moved, dt);
                 }
             }
             // 2. Переборки: сначала течение через существующие проломы.

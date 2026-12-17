@@ -119,6 +119,7 @@ impl FloodingNetwork {
         let mut net = Self::new(draft);
         net.spatial = true;
         net.inertial = true;
+        net.shallow_water = hull.block_hull;
         let mut geometry = hull.parts.clone();
         if let Some(w) = &hull.workbench {
             w.hydraulic_parts(&mut geometry);

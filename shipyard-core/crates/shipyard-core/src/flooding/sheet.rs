@@ -29,10 +29,13 @@ fn root(parent: &mut [usize], mut i: usize) -> usize {
     i
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Face {
-    left: usize,
-    right: usize,
-    axis: usize,
+    pub width: f64,
+    pub sign: f64,
+    pub left: usize,
+    pub right: usize,
+    pub axis: usize,
 }
 
 impl FloodingNetwork {
@@ -83,6 +86,8 @@ impl FloodingNetwork {
         }
         let (left, right) = if d[k] > 0. { (a, b) } else { (b, a) };
         Some(Face {
+            width,
+            sign: d[k].signum(),
             left,
             right,
             axis: k,

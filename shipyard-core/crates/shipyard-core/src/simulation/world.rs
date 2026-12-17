@@ -1064,6 +1064,10 @@ impl ShipWorld {
             if net.inertial && net.spatial {
                 net.slosh.hash_into(&mut mix);
             }
+            for q in &net.momentum {
+                mix(q[0].to_bits());
+                mix(q[1].to_bits());
+            }
             mix(net.time.to_bits());
             mix(net.openings.len() as u64);
             for o in &net.openings {

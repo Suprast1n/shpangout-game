@@ -73,6 +73,83 @@ fn main() {
     };
 
     {
+        // Малое возмущение распадается на две волны. В бассейне длиной
+        // 20 м правая половина проходит ct, после отражения — 20−ct.
+        let dx = 0.125;
+        let mut n = FloodingNetwork::new(0.);
+        n.spatial = true;
+        n.shallow_water = true;
+        for i in 0..160 {
+            let x = i as f64 * dx - 10.;
+            let h = 1. + 1e-4 * (-0.5 * ((x + 0.5 * dx) / 0.4).powi(2)).exp();
+            n.add_compartment(
+                Compartment::new("Канал", dx, 1., 0., 2.)
+                    .at_x(x)
+                    .with_water(h * dx),
+            );
+            if i > 0 {
+                let mut o = Opening::new(
+                    "Проход",
+                    Port::Compartment(i - 1),
+                    Port::Compartment(i),
+                    2.,
+                    1.,
+                    OpeningKind::Passage,
+                );
+                o.span = 2.;
+                o.xy = Some([x, 0.]);
+                n.add_opening(o);
+            }
+        }
+        let v = n.total_water();
+        for (dt, name, x, tol) in [
+            (1.5, "Прямая волна", 1.5 * GRAVITY.sqrt(), 0.012),
+            (3., "Отражённая волна", 20. - 4.5 * GRAVITY.sqrt(), 0.04),
+        ] {
+            n.run(dt, 1. / 120.);
+            let mut first = 0.;
+            let mut excess = 0.;
+            for c in &n.compartments[80..] {
+                first += c.center().x * (c.water - dx);
+                excess += c.water - dx;
+            }
+            add("Мелкая вода", name, "м", first / excess, x, tol);
+        }
+        add(
+            "Мелкая вода",
+            "Объём после отражения",
+            "м³",
+            n.total_water(),
+            v,
+            1e-10,
+        );
+        // В начальной ступени глубин 1 м и 0,5 м при нулевой скорости
+        // сила на единицу плотности и ширины равна g(1²−0,5²)/2.
+        for (i, c) in n.compartments.iter_mut().enumerate() {
+            c.water = if i < 80 { dx } else { 0.5 * dx };
+        }
+        let mut fresh = FloodingNetwork::new(0.);
+        fresh.spatial = true;
+        fresh.shallow_water = true;
+        fresh.compartments = n.compartments;
+        fresh.openings = n.openings;
+        fresh.step(1. / 120.);
+        let p = fresh
+            .compartments
+            .iter()
+            .enumerate()
+            .map(|(i, c)| fresh.current(i)[0] * c.water)
+            .sum::<f64>();
+        add(
+            "Мелкая вода",
+            "Импульс от перепада",
+            "м⁴/с",
+            p,
+            0.375 * GRAVITY / 120.,
+            1e-10,
+        );
+    }
+    {
         // Два прямоугольных бассейна по 2 × 1 м с глубинами 0,8 и 0,2 м.
         // Независимое интегрирование высот треугольников относительно пола.
         let mut n = FloodingNetwork::new(0.);

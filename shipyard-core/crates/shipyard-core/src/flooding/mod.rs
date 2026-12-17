@@ -19,6 +19,7 @@ mod hydraulics;
 mod impact;
 mod layout;
 mod overflow;
+mod shallow;
 mod sheet;
 mod sides;
 mod slosh;
@@ -472,6 +473,11 @@ pub struct FloodingNetwork {
     /// Старые записи содержат исходный граф без возбуждения от кромок.
     #[serde(default)]
     pub edge_inertia: bool,
+    /// Включается для новых сборок. Старые ленты сохраняют прежние проходы.
+    #[serde(default)]
+    pub shallow_water: bool,
+    #[serde(skip)]
+    pub(crate) momentum: Vec<[f64; 2]>,
     #[serde(skip)]
     pub(crate) slosh: slosh::Slosh,
     #[serde(skip, default = "Vec3::z")]
@@ -562,6 +568,8 @@ impl FloodingNetwork {
             spatial: false,
             inertial: false,
             edge_inertia: true,
+            shallow_water: false,
+            momentum: Vec::new(),
             slosh: Default::default(),
             up: Vec3::z(),
             surfaces: Vec::new(),
