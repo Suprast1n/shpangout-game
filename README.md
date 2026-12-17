@@ -11,12 +11,14 @@
 
 [Каскадное затопление трёх отсеков](docs/cascade.md) · [Верстак 3D и мастерская декора](docs/workbench.md) · [Пример «Север»](shipyard-godot/blueprints/sever.json)
 
+[Инерция воды в шторме и сравнение крена](docs/slosh.md)
+
 Во время испытания нажмите **V**, чтобы увидеть воду и переливы сквозь борт. [Запись испытания в 3D](docs/images/inside-water.gif)
 
 ## Статус
 
 **Фаза 0 закрыта.** Движконезависимое ядро на Rust стоит и верифицировано:
-232 юнит-теста, differential harness 101/101 против аналитических эталонов.
+237 юнит-тестов, differential harness 105/105 против аналитических эталонов.
 **Фаза 2 закрыта** (`v0.2-phase2`): gdext-мост в Godot 4 и серая баржа на воде, приёмка
 PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, детерминированный хеш). **ПАКЕТ 002**:
 волновое поле `WaveField` (спектр PM/JONSWAP-lite → Герстнер) — единый источник η для
@@ -59,7 +61,7 @@ bash tools/check.sh --quick                                                    #
 bash tools/bootstrap_rust.sh && eval "$(bash tools/bootstrap_rust.sh --env)"
 cd shipyard-core
 
-cargo test -j1                                   # 232 теста
+cargo test -j1                                   # 237 тестов
 cargo run -j1 -p shipyard-harness                # таблица «численно vs эталон»
 cargo run -j1 -p shipyard-cli -- barge           # гидростатика, GM, крен от груза, кривая GZ
 cargo run -j1 -p shipyard-cli -- beam            # эпюры V/M, σ, hogging на волне
