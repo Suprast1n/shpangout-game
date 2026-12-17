@@ -6,6 +6,10 @@ func _ready() -> void:
 	TrialSession.notice = ""
 	%Resume.disabled = not FileAccess.file_exists(TrialSession.save_path)
 	%Resume.pressed.connect(_resume)
+	%Compare.pressed.connect(func():
+		var result := TrialSession.launch_comparison()
+		if result != OK:
+			%Status.text = error_string(result))
 	%Build.pressed.connect(_open_scene.bind("res://scenes/editor.tscn"))
 	%Sandbox.pressed.connect(_open_scene.bind("res://scenes/damage_control.tscn"))
 	%Exit.pressed.connect(func(): get_tree().quit())

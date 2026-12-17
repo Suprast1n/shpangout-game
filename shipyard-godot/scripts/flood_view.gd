@@ -76,9 +76,19 @@ func controls(container: VBoxContainer) -> void:
 	container.add_child(section)
 	container.add_child(balance)
 
+func show_onboard(on: bool) -> void:
+	# Изнутри оставляем саму воду, но не включаем рентген обшивки и разрез.
+	visible = (on or button.button_pressed) and trial.ship.has_flooding() and not trial.ship.is_broken()
+	if not visible:
+		mesh = null
+		last_tick = -1
+	else:
+		refresh(true)
+
 func clear_view() -> void:
 	button.button_pressed=false
 	button.disabled=true
+	show_onboard(false)
 
 func _toggle(on: bool) -> void:
 	if on and (not trial.ship.has_flooding() or trial.ship.is_broken()):

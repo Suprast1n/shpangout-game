@@ -22,6 +22,7 @@ extends Node3D
 
 var onboard := preload("res://scripts/onboard_walk.gd").new()
 var walk_button := Button.new()
+var comparison: VBoxContainer
 var inside := preload("res://scripts/flood_view.gd").new()
 var blocks := preload("res://scripts/bench/chunks.gd").new()
 var flood_plan := preload("res://scripts/flood_plan.gd").new()
@@ -173,6 +174,7 @@ func _physics_process(_delta: float) -> void:
 func _walk_visibility(walking: bool) -> void:
 	if walking and inside.button.button_pressed:
 		inside.button.button_pressed = false
+	inside.show_onboard(walking)
 	$HUD.visible = not walking
 
 func _walk_toggle() -> void:
@@ -187,7 +189,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
-		if event.ctrl_pressed and event.keycode == KEY_S:
+		if not comparison and event.ctrl_pressed and event.keycode == KEY_S:
 			_save()
 			return
 		if event.is_action_pressed("walk_toggle"):
@@ -208,6 +210,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.keycode == KEY_V:
 			if not inside.button.disabled:
 				inside.button.button_pressed=not inside.button.button_pressed
+			return
+		if comparison:
+			match event.keycode:
+				KEY_P:
+					comparison.toggle()
+				KEY_ESCAPE:
+					_confirm_main_menu()
 			return
 		if not ship.can_process() and event.keycode not in [KEY_P, KEY_F4, KEY_F11, KEY_ESCAPE, KEY_F8, KEY_F9]:
 			return
@@ -316,6 +325,12 @@ func _build_trial_controls() -> void:
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	add_child(weather_dialog)
 	weather_dialog.weather_selected.connect(_set_weather)
+	if TrialSession.mode == "comparison":
+		row.hide()
+		$HUD/Panel/VBox/Help.text = "P — время · F — на борт · V — вода внутри\nEsc — меню · мышь — орбита и масштаб"
+		comparison = preload("res://scripts/door_comparison.gd").new()
+		column.add_child(comparison)
+		comparison.mount(self)
 
 func _save() -> void:
 	var result := TrialSession.save_trial(ship)
@@ -505,7 +520,7 @@ func _update_dcc(s: Dictionary) -> void:
 
 	var comps: Array = f.get("compartments", [])
 	flood_plan.update_cells(comps,f.get("openings",[]))
-	if inside.visible:
+	if inside.button.button_pressed:
 		inside.balance.update_report(f)
 		inside.section.update_section(f,s.get("heel_deg",0.0),flood_plan.selected)
 		inside.refresh(true)
@@ -641,6 +656,9 @@ func _level_color(level: String) -> String:
 var pause_button: Button
 
 func _toggle_pause() -> void:
+	if comparison:
+		comparison.toggle()
+		return
 	skip_ticks=0
 	trial_notice.hide()
 	var paused := ship.process_mode != Node.PROCESS_MODE_DISABLED

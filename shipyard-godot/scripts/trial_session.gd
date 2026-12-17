@@ -9,12 +9,15 @@ var pending := ""
 var mode := "sandbox"
 var notice := ""
 var start_onboard := false
+var comparison_jammed := false
+var comparison_results := {}
 
 func reset() -> void:
 	blueprint = ""
 	pending = ""
 	mode = "sandbox"
 	start_onboard = false
+	comparison_results.clear()
 
 func launch(json: String, walk := false) -> Error:
 	var result := get_tree().change_scene_to_file(TRIAL)
@@ -24,7 +27,17 @@ func launch(json: String, walk := false) -> Error:
 		start_onboard = walk
 	return result
 
+func launch_comparison(jammed := false) -> Error:
+	var design: String = load("res://scripts/door_comparison.gd").blueprint_for(jammed)
+	var result := launch(design)
+	if result == OK:
+		mode = "comparison"
+		comparison_jammed = jammed
+	return result
+
 func save_trial(ship: Node) -> Error:
+	if mode == "comparison":
+		return ERR_UNAVAILABLE
 	var payload: String = ship.trial_save()
 	if payload.is_empty():
 		return ERR_INVALID_DATA
