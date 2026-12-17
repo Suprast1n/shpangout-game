@@ -948,6 +948,13 @@ impl ShipWorld {
         force += flood_f;
         torque += flood_t;
 
+        // integrate_loaded сам переносит момент от сухого ЦТ к общему.
+        if let Some(net) = self.flooding.as_ref().filter(|n| n.current_feedback) {
+            let (f, m) = net.current_load_at(self.mass.cg());
+            force += self.body.orientation.transform_vector(&f);
+            torque += self.body.orientation.transform_vector(&m);
+        }
+
         // Демпфирование (поступательное в мире, угловое в связанных осях).
         let v = self.body.velocity;
         force -= Vec3::new(
@@ -1161,6 +1168,46 @@ mod tests {
         let c = Damping::heave_fraction(mass, RHO_SEAWATER, L * B, damping_zeta);
         w.damping.linear.z = c;
         w
+    }
+
+    #[test]
+    fn flow_below_cg_changes_roll_and_reverses_with_direction() {
+        use crate::flooding::Compartment;
+        let run = |enabled, dir: f64| {
+            let mut n = FloodingNetwork::new(1.);
+            n.spatial = true;
+            n.shallow_water = true;
+            n.current_feedback = enabled;
+            for sign in [-1., 1.] {
+                let mut c = Compartment::new("Проход", 2., 1., 0., 2.)
+                    .at_x(-1.)
+                    .with_water(1. - 0.5 * sign * dir);
+                c.y_center = sign * 0.5;
+                n.add_compartment(c);
+            }
+            let mut o = Opening::new(
+                "Проход",
+                Port::Compartment(0),
+                Port::Compartment(1),
+                4.,
+                1.,
+                OpeningKind::Passage,
+            );
+            o.xy = Some([0., 0.]);
+            o.span = 2.;
+            n.add_opening(o);
+            let mut w = world(0.).with_flooding(n, ImpactMaterials::default());
+            w.step();
+            w
+        };
+        let a = run(true, 1.);
+        let b = run(false, 1.);
+        let c = run(true, -1.);
+        assert!(a.body.velocity.y < b.body.velocity.y);
+        assert!(a.body.angular_velocity.x < b.body.angular_velocity.x);
+        assert!((a.body.angular_velocity.x + c.body.angular_velocity.x).abs() < 1e-11);
+        assert_eq!(a.loaded_mass().mass, b.loaded_mass().mass);
+        assert_eq!(run(true, 0.).body, run(false, 0.).body);
     }
 
     #[test]

@@ -270,6 +270,7 @@ impl FloodingNetwork {
     /// Возвращает события (срыв переборки, заполнение отсека) в порядке времени.
     pub fn step(&mut self, dt: f64) -> Vec<FloodEvent> {
         assert!(dt > 0.0, "шаг должен быть положительным");
+        self.current_load = Default::default();
         let mut events = Vec::new();
         if self.compartments.is_empty() {
             self.time += dt;
@@ -334,10 +335,7 @@ impl FloodingNetwork {
             }
             sub += 1;
             remaining -= 1;
-            if grid.active() {
-                grid.advance(self, h, dt);
-                self.refresh_surfaces();
-            }
+            grid.advance(self, h, dt);
             // 1. Потоки через отверстия (порядок фиксирован → детерминизм).
             for k in 0..self.openings.len() {
                 if grid.handles(k) {

@@ -131,9 +131,30 @@ fn main() {
         let mut fresh = FloodingNetwork::new(0.);
         fresh.spatial = true;
         fresh.shallow_water = true;
+        fresh.current_feedback = true;
         fresh.compartments = n.compartments;
         fresh.openings = n.openings;
         fresh.step(1. / 120.);
+        // Смещённая точка отчёта на метр выше оси Z=0 и на 2 м правее.
+        let point = hydrostatics::Vec3::new(0., 2., 1.);
+        let (force, torque) = fresh.current_load_at(point);
+        let expected = -0.375 * GRAVITY * fresh.rho;
+        add(
+            "Реакция воды",
+            "Отдача при разгоне",
+            "Н",
+            force.x,
+            expected,
+            1e-8,
+        );
+        add(
+            "Реакция воды",
+            "Рыскание относительно смещённой точки",
+            "Н·м",
+            torque.z,
+            2. * expected,
+            1e-8,
+        );
         let p = fresh
             .compartments
             .iter()

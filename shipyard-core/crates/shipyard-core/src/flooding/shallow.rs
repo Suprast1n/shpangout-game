@@ -1,6 +1,6 @@
 //! Двумерные уравнения мелкой воды на смежных прямоугольниках.
 //! Объём хранится в самом трюме, горизонтальный импульс / ρ — в momentum.
-use super::{sheet::Face, FloodingNetwork, Opening};
+use super::{sheet::Face, FloodingNetwork, Opening, Vec3};
 use crate::GRAVITY;
 
 #[derive(Clone, Copy, Default)]
@@ -29,6 +29,33 @@ pub(super) struct Grid {
 }
 
 impl FloodingNetwork {
+    /// Средние за последний тик сила (Н) и момент (Н·м) о заданной
+    /// точке. Все векторы в корабельных осях, без веса воды.
+    pub fn current_load_at(&self, point: Vec3) -> (Vec3, Vec3) {
+        let (force, torque) = self.current_load;
+        (force, torque - point.cross(&force))
+    }
+
+    // Относительный импульс и его момент о начале координат, без ρ.
+    fn channel_momentum(&self) -> (Vec3, Vec3) {
+        let mut p = Vec3::zeros();
+        let mut l = Vec3::zeros();
+        for (i, q) in self
+            .momentum
+            .iter()
+            .take(self.compartments.len())
+            .enumerate()
+        {
+            if *q == [0.; 2] {
+                continue;
+            }
+            let v = Vec3::new(q[0], q[1], 0.);
+            p += v;
+            l += self.surface(i).centroid.cross(&v);
+        }
+        (p, l)
+    }
+
     /// Усреднённая по глубине скорость вдоль осей корпуса, м/с.
     pub fn current(&self, i: usize) -> [f64; 2] {
         let v = self.compartments[i].water;
@@ -112,7 +139,7 @@ impl FloodingNetwork {
 }
 
 impl Grid {
-    pub fn new(net: &mut FloodingNetwork, dt: f64) -> Self {
+    pub fn new(net: &FloodingNetwork, dt: f64) -> Self {
         let mut faces = Vec::new();
         let mut selected = Vec::new();
         let mut steps = 1;
@@ -138,7 +165,7 @@ impl Grid {
         } else {
             net.compartments.len()
         };
-        net.momentum.resize(count, [0.; 2]);
+
         Self {
             selected,
             faces,
@@ -151,14 +178,25 @@ impl Grid {
         self.selected.get(k).copied().unwrap_or(false)
     }
 
-    pub fn active(&self) -> bool {
-        !self.faces.is_empty()
+    pub fn advance(&mut self, net: &mut FloodingNetwork, h: f64, dt: f64) {
+        // Обрамляем только шаг мелкой воды. Пробоины и насосы меняют
+        // запас отдельно. Закрытие последней двери тоже гасит импульс.
+        let before = (net.current_feedback && net.spatial && net.shallow_water)
+            .then(|| net.channel_momentum());
+        net.momentum.resize(self.budgets.len(), [0.; 2]);
+        if !self.faces.is_empty() {
+            self.transport(net, h, dt);
+            net.refresh_surfaces();
+        }
+        if let Some((p, l)) = before {
+            let (after_p, after_l) = net.channel_momentum();
+            let scale = net.rho / dt;
+            net.current_load.0 += (p - after_p) * scale;
+            net.current_load.1 += (l - after_l) * scale;
+        }
     }
 
-    pub fn advance(&mut self, net: &mut FloodingNetwork, h: f64, dt: f64) {
-        if !self.active() {
-            return;
-        }
+    fn transport(&mut self, net: &mut FloodingNetwork, h: f64, dt: f64) {
         self.budgets.fill(Budget::default());
         for (_, f, flux) in &self.faces {
             let dv = flux.volume * f.width * h;
@@ -332,5 +370,63 @@ mod tests {
                 .all(|c| (0.0..=c.volume()).contains(&c.water)));
         }
         assert!(n.compartments[3].water > 0. && n.compartments[17].water > 0.);
+    }
+
+    #[test]
+    fn closing_last_passage_returns_impulse_once() {
+        let mut n = lane();
+        n.current_feedback = true;
+        n.compartments.truncate(2);
+        n.openings.truncate(1);
+        n.compartments[0].water = 0.6;
+        n.step(1. / 120.);
+        let p = n.rho
+            * (0..2)
+                .map(|i| n.current(i)[1] * n.compartments[i].water)
+                .sum::<f64>();
+        assert!(p > 0.);
+        n.openings[0].open = false;
+        for hz in [120., 240.] {
+            let mut closed = n.clone();
+            closed.step(1. / hz);
+            let (f, m) = closed.current_load_at(Vec3::zeros());
+            assert!((f.y / hz - p).abs() < 1e-10);
+            assert!((m.z / hz - 0.5 * p).abs() < 1e-10);
+            closed.step(1. / hz);
+            assert_eq!(
+                closed.current_load_at(Vec3::zeros()),
+                (Vec3::zeros(), Vec3::zeros())
+            );
+        }
+    }
+
+    #[test]
+    fn reflected_wave_balances_linear_and_angular_impulse_over_substeps() {
+        let mut n = lane();
+        n.current_feedback = true;
+        n.compartments[1].water = 0.85;
+        let origin = Vec3::new(1.3, 2., 1.5);
+        let mut impulse = Vec3::zeros();
+        let mut angular = Vec3::zeros();
+        let mut signs = [false; 2];
+        for _ in 0..80 {
+            n.step(0.15);
+            let (f, m) = n.current_load_at(origin);
+            impulse += f * 0.15;
+            angular += m * 0.15;
+            if f.y.abs() > 10. {
+                signs[usize::from(f.y > 0.)] = true;
+            }
+            let mut p = impulse;
+            let mut l = angular;
+            for (i, c) in n.compartments.iter().enumerate() {
+                let v = n.current(i);
+                let q = Vec3::new(v[0], v[1], 0.) * (c.water * n.rho);
+                p += q;
+                l += (n.surface(i).centroid - origin).cross(&q);
+            }
+            assert!(p.norm() < 1e-8 && l.norm() < 1e-8);
+        }
+        assert_eq!(signs, [true, true]);
     }
 }

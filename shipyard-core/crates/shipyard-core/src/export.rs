@@ -129,6 +129,9 @@ pub struct FloodingSnapshot {
     pub gunwale_clearance_m: [Option<f64>; 2],
     #[serde(default)]
     pub slosh_roll_knm: Option<f64>,
+    /// Поперечная реакция на корпус, плюс к правому борту.
+    #[serde(default)]
+    pub current_sway_kn: Option<f64>,
     pub time_s: f64,
     pub sea_level_m: f64,
     pub total_water_m3: f64,
@@ -492,6 +495,9 @@ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> Floodi
     FloodingSnapshot {
         water_by_side_m3: net.water_by_side(),
         gunwale_clearance_m: net.gunwale_clearance(),
+        current_sway_kn: net
+            .current_feedback
+            .then(|| net.current_load_at(Default::default()).0.y * 0.001),
         slosh_roll_knm: (net.inertial && net.spatial).then(|| net.slosh_roll_nm() * 0.001),
         time_s: net.time,
         sea_level_m: net.sea_level,

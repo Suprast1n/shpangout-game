@@ -120,6 +120,7 @@ impl FloodingNetwork {
         net.spatial = true;
         net.inertial = true;
         net.shallow_water = hull.block_hull;
+        net.current_feedback = net.shallow_water;
         let mut geometry = hull.parts.clone();
         if let Some(w) = &hull.workbench {
             w.hydraulic_parts(&mut geometry);

@@ -476,6 +476,11 @@ pub struct FloodingNetwork {
     /// Включается для новых сборок. Старые ленты сохраняют прежние проходы.
     #[serde(default)]
     pub shallow_water: bool,
+    /// Реакция корпуса на изменение относительного импульса воды.
+    #[serde(default)]
+    pub current_feedback: bool,
+    #[serde(skip)]
+    current_load: (Vec3, Vec3),
     #[serde(skip)]
     pub(crate) momentum: Vec<[f64; 2]>,
     #[serde(skip)]
@@ -569,6 +574,8 @@ impl FloodingNetwork {
             inertial: false,
             edge_inertia: true,
             shallow_water: false,
+            current_feedback: false,
+            current_load: Default::default(),
             momentum: Vec::new(),
             slosh: Default::default(),
             up: Vec3::z(),
