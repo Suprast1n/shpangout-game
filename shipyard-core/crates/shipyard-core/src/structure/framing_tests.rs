@@ -20,6 +20,7 @@ fn part(id: u32, kind: Component, at: [i32; 3], size: [i32; 3]) -> crate::geomet
             _ => [1, 2, 3],
         },
         gauge_mm: 8,
+        door_gap_mm: 0,
         limit: 0.,
         active: false,
         name: String::new(),

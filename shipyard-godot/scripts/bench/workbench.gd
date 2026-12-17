@@ -13,6 +13,8 @@ const PROFILES := {
 	"pillar":[[3,2,-1],[10,10,270]]
 }
 var gauge := SpinBox.new()
+var door_gap := SpinBox.new()
+var door_gap_row: HBoxContainer
 var previous_kind := "block"
 var origin := []
 var position_button: Button
@@ -150,6 +152,11 @@ func _ready() -> void:
 	row.add_child(stock_menu)
 	type.item_selected.connect(_select_type)
 	stock_menu.item_selected.connect(func(_i):_member_display())
+	door_gap_row = _row()
+	var gap_label := _label(door_gap_row,"Помеха двери, мм")
+	gap_label.tooltip_text = "Зазор под водонепроницаемой дверью при закрытии. Деревянная дверь имеет свои щели."
+	_spin(door_gap_row,door_gap,0,200,0).step = 1
+	door_gap_row.hide()
 	_label(sidebar,"Размер по X, Y, Z  ·  см")
 	row = _row()
 	for i in 3:
@@ -255,6 +262,7 @@ func _select_type(i: int) -> void:
 	type.select(i)
 	ids.clear()
 	title.text = ""
+	door_gap.value = 0
 	if kind in PROFILES or reset:
 		var preset: Array = PROFILES.get(kind,[[1,2,3],[step.value,step.value,step.value]])
 		brush_axes = preset[0].duplicate()
@@ -287,6 +295,7 @@ func _set_gauge() -> void:
 		_commit(d)
 
 func _member_display() -> void:
+	door_gap_row.visible = TYPES.keys()[type.selected]=="door" and stock_menu.selected!=1
 	gauge_row.visible = TYPES.keys()[type.selected] in PROFILES and stock_menu.selected!=1
 	gauge_button.disabled = ids.is_empty()
 	position_button.text = ("Сдвинуть" if ids.size()>1 else "Изменить") if mode==6 else "Поставить"
@@ -547,6 +556,8 @@ func _new_block(at: Vector3i) -> Dictionary:
 		"active":enabled.button_pressed,"name":title.text if title.text!="" else type.text,"limit":angle.value}
 	if b.kind in PROFILES:
 		b.gauge_mm = int(gauge.value)
+	if b.kind=="door" and b.material!="wood" and door_gap.value>0:
+		b.door_gap_mm = int(door_gap.value)
 	return b
 
 func _place(at: Vector3i) -> void:
@@ -575,6 +586,7 @@ func _place(at: Vector3i) -> void:
 func _pick_properties(b: Dictionary) -> void:
 	previous_kind = b.kind
 	type.select(TYPES.keys().find(b.kind))
+	door_gap.value = b.get("door_gap_mm",0)
 	gauge.value = b.get("gauge_mm",6)
 	stock_menu.select(STOCK.find(b.material))
 	brush_axes = b.axes.duplicate()
@@ -653,6 +665,10 @@ func apply_properties() -> void:
 			b.limit=angle.value
 			b.active=enabled.button_pressed
 			b.material=STOCK[stock_menu.selected]
+			if b.kind=="door" and b.material!="wood" and door_gap.value>0:
+				b.door_gap_mm=int(door_gap.value)
+			else:
+				b.erase("door_gap_mm")
 			if b.kind in PROFILES:
 				b.gauge_mm=int(gauge.value)
 	_commit(d)

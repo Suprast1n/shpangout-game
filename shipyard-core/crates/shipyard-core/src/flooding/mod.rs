@@ -13,6 +13,8 @@
 
 mod air;
 mod build;
+mod doors;
+pub use doors::DoorSeal;
 mod hydraulics;
 mod impact;
 mod layout;
@@ -285,6 +287,8 @@ pub struct Opening {
     /// Пороги трещины и разрушения остекления, Па. Без них это обычный проход.
     #[serde(default)]
     pub glazing_pa: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door_seal: Option<DoorSeal>,
     #[serde(default)]
     pub cracked: bool,
     #[serde(default)]
@@ -324,6 +328,7 @@ impl Opening {
             xy: None,
             span: 0.,
             glazing_pa: None,
+            door_seal: None,
             cracked: false,
             component_id: None,
             wave: 0.,
@@ -344,6 +349,14 @@ impl Opening {
 
     /// Эффективная площадь отверстия с учётом пластыря, м² (ПАКЕТ 008).
     pub fn effective_area(&self) -> f64 {
+        if self.has_door_seal() {
+            return self
+                .door_leaks()
+                .iter()
+                .flatten()
+                .map(|o| o.effective_area())
+                .sum();
+        }
         self.area
             * self.patch_factor
             * if self.cracked && !self.open {
@@ -752,6 +765,8 @@ impl FloodingNetwork {
             if !o.z.is_finite()
                 || !(o.span >= 0. && o.span.is_finite())
                 || o.xy.is_some_and(|p| !p.iter().all(|v| v.is_finite()))
+                || o.door_seal
+                    .is_some_and(|s| o.kind != OpeningKind::Door || o.span <= 0. || !s.valid())
                 || o.glazing_pa
                     .is_some_and(|[a, b]| !(a > 0. && b > a && b.is_finite()))
             {

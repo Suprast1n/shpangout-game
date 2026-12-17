@@ -6,6 +6,14 @@ impl FloodingNetwork {
     /// Площадь выше обеих свободных поверхностей. Пустая ячейка не
     /// закрывает проём в собственном полу, полностью залитая закрывает.
     pub fn dry_area(&self, o: &Opening) -> f64 {
+        if o.has_door_seal() {
+            return o
+                .door_leaks()
+                .iter()
+                .flatten()
+                .map(|leak| self.dry_area(leak))
+                .sum();
+        }
         if !o.open && !o.cracked {
             return 0.;
         }

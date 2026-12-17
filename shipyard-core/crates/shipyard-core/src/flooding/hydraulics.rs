@@ -51,7 +51,7 @@ impl FloodingNetwork {
     }
 
     // Глубина над нижней кромкой и избыточный напор воздуха.
-    fn heads(&self, p: Port, sill: f64, wave: f64, at: Vec3) -> (f64, f64) {
+    pub(super) fn heads(&self, p: Port, sill: f64, wave: f64, at: Vec3) -> (f64, f64) {
         match p {
             Port::Sea => ((self.sea_level + wave - sill).max(0.), 0.),
             Port::Compartment(i) => {

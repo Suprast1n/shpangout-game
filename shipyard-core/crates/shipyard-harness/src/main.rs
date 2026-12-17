@@ -7,8 +7,8 @@
 //! Запуск: `cargo run -p shipyard-harness`
 
 use shipyard_core::flooding::{
-    Bulkhead, Compartment, FloodingNetwork, HullStatus, ImpactEvent, ImpactField, ImpactMaterials,
-    ImpactShape, Opening, OpeningKind, Port, Pump,
+    Bulkhead, Compartment, DoorSeal, FloodingNetwork, HullStatus, ImpactEvent, ImpactField,
+    ImpactMaterials, ImpactShape, Opening, OpeningKind, Port, Pump,
 };
 use shipyard_core::geometry::{clip_half_plane, section_properties, HalfPlane, Hull, Point2D};
 use shipyard_core::hydrostatics::{
@@ -230,6 +230,7 @@ fn main() {
             id: 1,
             kind: Component::Block,
             gauge_mm: 6,
+            door_gap_mm: 0,
             at: [100, 0, 0],
             size: [25, 100, 100],
             axes: [1, 2, 3],
@@ -411,6 +412,22 @@ fn main() {
         add(
             "заливание",
             "частично погружённая дверь",
+            "м³/с",
+            net.opening_flow(&door),
+            expected,
+            1e-10,
+        );
+        // Полотно шириной 1 м; напор 1 м в начале щели. Верх сухой,
+        // косяки дают суммарно 6 мм ширины выше порога.
+        door.open = false;
+        door.z = 1.;
+        door.xy = Some([0., 0.]);
+        door.door_seal = Some(DoorSeal::new(true, 1, [-0.5, 0.5, 0., 2.]));
+        let expected =
+            0.7 * (2. * GRAVITY).sqrt() * 2. / 3. * (1. - 0.994 * (1. - 0.012_f64).powf(1.5));
+        add(
+            "заливание",
+            "щели каютной двери",
             "м³/с",
             net.opening_flow(&door),
             expected,

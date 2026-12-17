@@ -70,6 +70,14 @@ impl FloodingNetwork {
     /// Расход через отверстие, м³/с (положительный = из `a` в `b`).
     /// MVP: точечное отверстие на отметке z; сухо, если оба уровня ниже z.
     pub fn opening_flow(&self, o: &Opening) -> f64 {
+        if o.has_door_seal() {
+            return o
+                .door_leaks()
+                .iter()
+                .flatten()
+                .map(|leak| self.opening_flow(leak))
+                .sum();
+        }
         if (!o.open && !o.cracked) || o.area <= 0.0 {
             return 0.0;
         }
@@ -186,6 +194,46 @@ impl FloodingNetwork {
         dv
     }
 
+    fn transfer_opening(
+        &mut self,
+        k: usize,
+        o: &Opening,
+        h: f64,
+        dt: f64,
+        allow_overflow: bool,
+    ) -> f64 {
+        let q = self.opening_flow(o);
+        if q == 0. {
+            return 0.;
+        }
+        let center = self.opening_center(o);
+        let dv = if self.spatial {
+            self.equalization_limit(o.a, o.b, q * h, center)
+        } else {
+            q * h
+        };
+        let moved = self.transfer(
+            o.a,
+            o.b,
+            dv,
+            if self.spatial { self.sill(o) } else { o.z },
+            center,
+        );
+        let moved = if moved == 0. && self.spatial && allow_overflow {
+            self.overflow(k, q, h, dt)
+        } else {
+            moved
+        };
+        if self.spatial && moved != 0. {
+            for port in [o.a, o.b] {
+                if let Port::Compartment(i) = port {
+                    self.surfaces[i] = self.compartments[i].water_surface(self.surface_normal(i));
+                }
+            }
+        }
+        moved
+    }
+
     /// Один шаг затопления. `dt` — фиксированный шаг симуляции, с.
     /// Возвращает события (срыв переборки, заполнение отсека) в порядке времени.
     pub fn step(&mut self, dt: f64) -> Vec<FloodEvent> {
@@ -208,6 +256,7 @@ impl FloodingNetwork {
                 }
             }
             self.update_glazing();
+            self.update_door_strain();
         }
         // Оценка числа подшагов по максимальному расходу.
         let mut max_q: f64 = 0.0;
@@ -239,33 +288,14 @@ impl FloodingNetwork {
             // 1. Потоки через отверстия (порядок фиксирован → детерминизм).
             for k in 0..self.openings.len() {
                 let o = self.openings[k].clone();
-                let q = self.opening_flow(&o);
-                if q != 0.0 {
-                    let dv = if self.spatial {
-                        self.equalization_limit(o.a, o.b, q * h, self.opening_center(&o))
-                    } else {
-                        q * h
-                    };
-                    let moved = self.transfer(
-                        o.a,
-                        o.b,
-                        dv,
-                        if self.spatial { self.sill(&o) } else { o.z },
-                        self.opening_center(&o),
-                    );
-                    let moved = if moved == 0. && self.spatial {
-                        self.overflow(k, q, h, dt)
-                    } else {
-                        moved
-                    };
-                    if self.spatial && moved != 0. {
-                        for port in [o.a, o.b] {
-                            if let Port::Compartment(i) = port {
-                                self.surfaces[i] =
-                                    self.compartments[i].water_surface(self.surface_normal(i));
-                            }
-                        }
-                    }
+                let moved = if o.has_door_seal() {
+                    o.door_leaks().iter().flatten().fold(0., |total, leak| {
+                        total + self.transfer_opening(k, leak, h, dt, false)
+                    })
+                } else {
+                    self.transfer_opening(k, &o, h, dt, true)
+                };
+                if moved != 0. {
                     self.openings[k].moved += moved / dt;
                     if self.spatial && !o.first_flow && moved.abs() > 1e-12 {
                         let name = |port| match port {

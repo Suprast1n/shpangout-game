@@ -466,6 +466,47 @@ func _exercise() -> void:
 		ok = ok and balance.gaps[0]>0 and trial.inside.section.heel<0
 		ok = ok and JSON.parse_string(trial.ship.replay_verify()).ok
 		print("P6: port leak, side volumes, delayed door and replay: ",ok)
+		var reference_flow: float = absf(after_close.openings[int(doors[0].index)].flow_m3s)
+		var tested: Array[float] = []
+		for cabin in [true, false]:
+			trial._unhandled_input(key)
+			await tree.scene_changed
+			editor = tree.current_scene
+			if not editor.load_preset("Бортовые коридоры"):
+				tree.quit(1)
+				return
+			var workbench_ui = editor.bench
+			var part: Dictionary = workbench_ui._find(12)
+			workbench_ui.ids = [12]
+			workbench_ui._pick_properties(part)
+			workbench_ui.stock_menu.select(1 if cabin else 0)
+			workbench_ui.door_gap.value = 60 if not cabin else 0
+			workbench_ui.enabled.button_pressed = false
+			workbench_ui.apply_properties()
+			var door_design: Dictionary = JSON.parse_string(editor.current_json())
+			var door = door_design.workbench.blocks.filter(func(b): return b.id==12)[0]
+			ok = ok and not door.active and door.material==("wood" if cabin else "steel")
+			ok = ok and int(door.get("door_gap_mm",0))==(0 if cabin else 60)
+			editor.handoff_to_simulation()
+			await tree.scene_changed
+			trial = tree.current_scene
+			trial._toggle_pause()
+			corridor = trial.flood_plan
+			corridor.selected = 6
+			corridor.area.value = 2000
+			corridor.leak.pressed.emit()
+			trial.ship.advance_ticks(720)
+			trial._update_hud()
+			var status: Array = JSON.parse_string(trial.ship.flooding_report()).openings.filter(
+				func(o): return o.component_id==12
+			)
+			ok = ok and not status.is_empty() and not status[0].open
+			ok = ok and status[0].door_status==("cabin" if cabin else "obstructed")
+			ok = ok and trial._open_rows[0].state.text.contains("щелями" if cabin else "60 мм")
+			tested.append(absf(status[0].flow_m3s))
+			ok = ok and JSON.parse_string(trial.ship.replay_verify()).ok
+		ok = ok and reference_flow<1e-12 and tested[0]>0. and tested[1]>tested[0]
+		print("P6: cabin seepage and obstructed steel door: ",ok)
 	print("ACCEPTANCE PHASE 6: ", "PASS" if ok else "FAIL")
 	tree.quit(0 if ok else 1)
 

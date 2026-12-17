@@ -1071,6 +1071,9 @@ impl ShipWorld {
                 if net.spatial {
                     mix(o.open as u64);
                     mix(o.cracked as u64);
+                    if let Some(seal) = o.door_seal.filter(|s| s.jam_m > 0.) {
+                        mix(seal.jam_m.to_bits());
+                    }
                 }
             }
             mix(self.pending_impacts.len() as u64);

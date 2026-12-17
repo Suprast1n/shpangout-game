@@ -9,6 +9,9 @@ pub const GRID: f64 = 0.01;
 fn default_gauge() -> u16 {
     6
 }
+fn is_zero(v: &u16) -> bool {
+    *v == 0
+}
 fn is_default_gauge(g: &u16) -> bool {
     *g == 6
 }
@@ -44,6 +47,9 @@ pub struct Block {
     pub kind: Component,
     #[serde(default = "default_gauge", skip_serializing_if = "is_default_gauge")]
     pub gauge_mm: u16,
+    /// Искусственное препятствие при закрытии водонепроницаемой двери.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub door_gap_mm: u16,
     pub at: [i32; 3],
     pub size: [i32; 3],
     pub axes: [i8; 3],
@@ -139,6 +145,9 @@ impl Workbench {
         let mut ids = BTreeMap::new();
         for b in &self.blocks {
             b.profile()?;
+            if b.door_gap_mm > 200 || (b.door_gap_mm != 0 && b.kind != Component::Door) {
+                return Err(CoreError::Invalid("зазор двери должен быть от 0 до 200 мм"));
+            }
             if ids.insert(b.id, b).is_some() {
                 return Err(CoreError::Invalid("повтор номера блока"));
             }
@@ -299,6 +308,7 @@ mod tests {
                 id: 1,
                 kind: Component::Block,
                 gauge_mm: 6,
+                door_gap_mm: 0,
                 at: [0, -300, 0],
                 size: [25, 600, 300],
                 axes: [1, 2, 3],

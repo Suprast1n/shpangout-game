@@ -494,6 +494,13 @@ func _update_dcc(s: Dictionary) -> void:
 			_rebind(row["patch"].pressed, _on_patch.bind(idx, pf))
 		elif row["kind"] in ["door", "hatch", "valve", "vent"]:
 			row["state"].text = "открыта" if is_open else "закрыта"
+			match o.get("door_status"):
+				"cabin":
+					row["state"].text = "закрыта · со щелями"
+				"obstructed":
+					row["state"].text = "помеха · %.0f мм" % o.door_gap_mm
+				"jammed":
+					row["state"].text = "перекос · %.0f мм" % o.door_gap_mm
 			row["button"].text = "Закрыть" if is_open else "Открыть"
 			_rebind(row["button"].pressed, _on_opening.bind(idx, row["kind"], is_open))
 		elif row["kind"] == "window":

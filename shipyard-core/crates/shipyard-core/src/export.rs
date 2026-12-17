@@ -177,6 +177,10 @@ pub struct OpeningDto {
     pub flow_m3s: f64,
     #[serde(default)]
     pub cracked: bool,
+    #[serde(default)]
+    pub door_status: Option<String>,
+    #[serde(default)]
+    pub door_gap_mm: f64,
     /// Отметка центра отверстия, м (корабельная Z).
     pub z_m: f64,
     /// Порт A: −1 = море, иначе индекс отсека.
@@ -609,6 +613,24 @@ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> Floodi
                 effective_area_m2: o.effective_area(),
                 flow_m3s: o.moved,
                 cracked: o.cracked,
+                door_status: o.door_seal.map(|s| {
+                    (if o.open {
+                        "open"
+                    } else if s.cabin {
+                        "cabin"
+                    } else if s.jam_m > 0. {
+                        "jammed"
+                    } else if s.obstruction_m > 0. {
+                        "obstructed"
+                    } else {
+                        "sealed"
+                    })
+                    .to_string()
+                }),
+                door_gap_mm: o
+                    .door_seal
+                    .filter(|_| !o.open)
+                    .map_or(0., |s| s.gap_m() * 1000.),
                 component_id: o.component_id,
                 z_m: o.z,
                 a: port_code(o.a),

@@ -1,8 +1,8 @@
 //! Сборка гидравлической сети из деталей чертежа. Границы расчётных
 //! ячеек сами по себе не мешают течению. Стенку создаёт только материал.
-use super::{Compartment, FloodingNetwork, Opening, OpeningKind as Kind, Port, Pump};
+use super::{Compartment, DoorSeal, FloodingNetwork, Opening, OpeningKind as Kind, Port, Pump};
 use crate::{
-    geometry::{area, clip_half_plane, HalfPlane, Hull, Part, Point2D, Tool},
+    geometry::{area, clip_half_plane, HalfPlane, Hull, Part, Point2D, Stock, Tool},
     CoreError, Result,
 };
 
@@ -356,6 +356,11 @@ impl FloodingNetwork {
                             o.open = on;
                             o.name = b.name.clone();
                             o.component_id = Some(b.id);
+                            if let Some(seal) = &mut o.door_seal {
+                                if !seal.cabin {
+                                    seal.obstruction_m = f64::from(b.door_gap_mm) / 1000.;
+                                }
+                            }
                         }
                     }
                 }
@@ -441,12 +446,8 @@ impl FloodingNetwork {
         for z in levels.windows(2) {
             let height = z[1] - z[0];
             let center = (z[0] + z[1]) / 2.;
-            let surface = panels
-                .iter()
-                .rev()
-                .find(|p| p.covers(2, center))
-                .map(|p| p.kind);
-            let kind = match surface {
+            let surface = panels.iter().rev().find(|p| p.covers(2, center));
+            let kind = match surface.map(|p| p.kind) {
                 Some(Tool::Door) => Kind::Door,
                 Some(Tool::Window) => Kind::Window,
                 None if other.is_some() => Kind::Passage,
@@ -462,6 +463,14 @@ impl FloodingNetwork {
             );
             o.span = height;
             o.xy = Some(xy);
+            if let Some(p) = surface.filter(|p| p.kind == Tool::Door) {
+                let along = 1 - axis;
+                o.door_seal = Some(DoorSeal::new(
+                    p.material == Stock::Wood,
+                    along,
+                    [p.a[along], p.b[along], p.a[2], p.b[2]],
+                ));
+            }
             if kind == Kind::Window {
                 o = o.closed();
                 o.glazing_pa = Some([6500., 18000.]);
