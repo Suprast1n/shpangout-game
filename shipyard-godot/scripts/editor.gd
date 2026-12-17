@@ -11,7 +11,7 @@ extends Control
 const ViewScript := preload("res://scripts/blueprint_view.gd")
 var bench := preload("res://scripts/bench/workbench.gd").new()
 var mode_buttons := []
-const BUILDS := {"Север · 3D":"sever", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade"}
+const BUILDS := {"Север · 3D":"sever", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Бортовые коридоры":"corridors"}
 var plan := preload("res://scripts/interior_plan.gd").new()
 var hull_controls: Array[Control] = []
 const UNDO_CAP := 100

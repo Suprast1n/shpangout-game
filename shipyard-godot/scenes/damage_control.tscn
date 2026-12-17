@@ -136,20 +136,20 @@ custom_minimum_size = Vector2(540, 84)
 bbcode_enabled = true
 fit_content = true
 
-[node name="SepComp" type="Label" parent="HUD/DCC/Scroll/DCCBox"]
-layout_mode = 2
-theme_override_colors/font_color = Color(0.55, 0.65, 0.75, 1)
-text = "— Отсеки —"
-
-[node name="Compartments" type="VBoxContainer" parent="HUD/DCC/Scroll/DCCBox"]
-layout_mode = 2
-
 [node name="SepOpen" type="Label" parent="HUD/DCC/Scroll/DCCBox"]
 layout_mode = 2
 theme_override_colors/font_color = Color(0.55, 0.65, 0.75, 1)
 text = "— Отверстия и пластыри —"
 
 [node name="Openings" type="VBoxContainer" parent="HUD/DCC/Scroll/DCCBox"]
+layout_mode = 2
+
+[node name="SepComp" type="Label" parent="HUD/DCC/Scroll/DCCBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.55, 0.65, 0.75, 1)
+text = "— Расчётные ячейки —"
+
+[node name="Compartments" type="VBoxContainer" parent="HUD/DCC/Scroll/DCCBox"]
 layout_mode = 2
 
 [node name="SepPump" type="Label" parent="HUD/DCC/Scroll/DCCBox"]

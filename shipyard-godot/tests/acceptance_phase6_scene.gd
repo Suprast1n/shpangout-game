@@ -387,14 +387,14 @@ func _exercise() -> void:
 		trial._toggle_pause()
 		trial.dcc.show()
 		var view=trial.flood_plan
-		view.selected=4
+		view.selected=0
 		view.section.button_pressed=true
 		view.leak.pressed.emit()
 		var start_tick: int = trial.ship.tick()
 		view.skip_requested.emit(1)
 		await tree.process_frame
 		await tree.process_frame
-		ok = ok and trial.ship.tick()==start_tick+120 and view.boxes.has(4)
+		ok = ok and trial.ship.tick()==start_tick+120 and view.boxes.has(0) and view.cells.size()==5
 		var water=JSON.parse_string(trial.ship.flooding_report())
 		ok = ok and water.total_water_m3>0.04 and water.total_water_m3<0.06
 		for c in water.compartments:
@@ -435,6 +435,37 @@ func _exercise() -> void:
 		ok = ok and shells.all(func(m): return m.material_override==trial.blocks.material)
 		ok = ok and trial.ship.state_hash()==before_view and JSON.parse_string(trial.ship.replay_verify()).ok
 		print("P6: dry and flooded inspection, pause, shell, camera and replay: ",ok)
+		trial._unhandled_input(key)
+		await tree.scene_changed
+		editor=tree.current_scene
+		if not editor.load_preset("Бортовые коридоры"):
+			tree.quit(1)
+			return
+		editor.handoff_to_simulation()
+		await tree.scene_changed
+		trial=tree.current_scene
+		trial._toggle_pause()
+		var corridor=trial.flood_plan
+		corridor.selected=6
+		corridor.area.value=2000
+		corridor.leak.pressed.emit()
+		trial.inside.button.button_pressed=true
+		var openings_now=JSON.parse_string(trial.ship.flooding_report()).openings
+		var doors=openings_now.filter(func(o):return o.kind=="door")
+		ok = ok and doors.size()==3 and doors[0].component_id==12 and doors[0].open
+		ok = ok and is_equal_approx(openings_now.back().area_m2,0.2)
+		trial._open_rows[0].button.pressed.emit()
+		trial.ship.advance_ticks(599)
+		ok = ok and JSON.parse_string(trial.ship.flooding_report()).openings[int(doors[0].index)].open
+		trial.ship.advance_ticks(121)
+		trial._update_hud()
+		var after_close=JSON.parse_string(trial.ship.flooding_report())
+		ok = ok and not after_close.openings[int(doors[0].index)].open
+		var balance=trial.inside.balance
+		ok = ok and balance.visible and balance.volumes[0]>3 and balance.volumes[1]==0
+		ok = ok and balance.gaps[0]>0 and trial.inside.section.heel<0
+		ok = ok and JSON.parse_string(trial.ship.replay_verify()).ok
+		print("P6: port leak, side volumes, delayed door and replay: ",ok)
 	print("ACCEPTANCE PHASE 6: ", "PASS" if ok else "FAIL")
 	tree.quit(0 if ok else 1)
 

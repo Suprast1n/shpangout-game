@@ -5,6 +5,8 @@ signal leak_requested(index: int, area: float, z: float)
 signal skip_requested(seconds: int)
 var section := CheckBox.new()
 var leak := Button.new()
+var area := SpinBox.new()
+var openings: Array = []
 var stop := Button.new()
 var smoke := Button.new()
 var canvas := Control.new()
@@ -41,12 +43,19 @@ func _ready() -> void:
 		decks.disabled=on
 		canvas.queue_redraw())
 	tools.add_child(section)
-	leak.text = "Течь 200 см²"
+	area.custom_minimum_size.x=144
+	area.min_value=1
+	area.max_value=100000
+	area.value=200
+	area.suffix="см²"
+	area.tooltip_text="Площадь новой пробоины. 200 см² соответствует круглому отверстию диаметром около 16 см."
+	tools.add_child(area)
+	leak.text = "Пробить"
 	leak.tooltip_text = "Открыть пробоину на 8 см выше дна ячейки или на половине высоты низкой ячейки"
 	leak.pressed.connect(func():
 		if selected>=0:
 			var b: Array = cells[selected].bounds_m
-			leak_requested.emit(selected,0.02,b[2]+minf(0.08,(b[5]-b[2])*0.5)))
+			leak_requested.emit(selected,area.value/10000.0,b[2]+minf(0.08,(b[5]-b[2])*0.5)))
 	tools.add_child(leak)
 	for t in [1,60,300]:
 		var button := Button.new()
@@ -67,7 +76,8 @@ func _pick(event: InputEvent) -> void:
 				canvas.queue_redraw()
 				return
 
-func update_cells(data: Array) -> void:
+func update_cells(data: Array, links: Array) -> void:
+	openings=links
 	if cells.size() != data.size() or (not data.is_empty() and cells[0].bounds_m != data[0].bounds_m):
 		selected = -1
 		levels.clear()
@@ -116,9 +126,21 @@ func _render() -> void:
 			color=color.lerp(Color("ebac62"),0.55)
 		canvas.draw_rect(r, color)
 		canvas.draw_rect(r, Color("7ea3b8"), false, 1)
-		if r.size.x > 45 and r.size.y > 18:
+		if r.size.x > 31 and r.size.y > 18:
 			var caption: String = "%.2f м³" % c.water_m3 if wet and r.size.x > 68 else c.name
 			canvas.draw_string(ThemeDB.fallback_font,r.position+Vector2(0,r.size.y/2+5),caption,HORIZONTAL_ALIGNMENT_CENTER,r.size.x,13)
+	for o in openings:
+		if o.kind=="breach" and o.effective_area_m2>0:
+			var id := maxi(int(o.a),int(o.b))
+			if boxes.has(id):
+				var r: Rect2 = boxes[id]
+				canvas.draw_circle(r.position+Vector2(7,7),4,Color("ff6557"))
+		elif o.kind=="door" and boxes.has(int(o.a)) and boxes.has(int(o.b)):
+			var a: Rect2 = boxes[int(o.a)]
+			var b: Rect2 = boxes[int(o.b)]
+			var edge := a.grow(0.5).intersection(b.grow(0.5))
+			if edge.has_area():
+				canvas.draw_rect(edge.grow(1.0),Color("72ffbb") if o.open else Color("ff846a"))
 	if boxes.has(selected):
 		canvas.draw_rect(boxes[selected], Color("ffd580"), false, 3)
 
@@ -186,6 +208,6 @@ func _walls(y: float, base: float, sx: float, sz: float) -> void:
 				var x: float = (c.bounds_m[0]+c.bounds_m[3])*0.5
 				if left<=x and x<right:
 					volume+=c.water_m3
-			var text := "%d   %.2f м³" % [i+1,volume]
+			var text := "Всего   %.2f м³" % volume if spans.size()==1 else "%d   %.2f м³" % [i+1,volume]
 			canvas.draw_string(ThemeDB.fallback_font,Vector2(8+(left-bounds.position.x)*sx,18),text,HORIZONTAL_ALIGNMENT_CENTER,width,14,Color("a7e6ff"))
 		left=maxf(left,spans[i].y)

@@ -6,6 +6,7 @@ var bounds := AABB()
 var shell_ids := {}
 var button := Button.new()
 var gauge := Label.new()
+var balance := preload("res://scripts/side_balance.gd").new()
 var section := preload("res://scripts/slosh_section.gd").new()
 var panel: PanelContainer
 var pause := Button.new()
@@ -73,6 +74,7 @@ func controls(container: VBoxContainer) -> void:
 	gauge.add_theme_font_size_override("font_size",14)
 	gauge.hide()
 	container.add_child(section)
+	container.add_child(balance)
 
 func clear_view() -> void:
 	button.button_pressed=false
@@ -86,6 +88,7 @@ func _toggle(on: bool) -> void:
 	pause.visible=on
 	gauge.visible=on
 	section.hide()
+	balance.hide()
 	trial.hull.material_override=shell_material if on else original
 	trial.blocks.inspect_shell(painted if on else null)
 	trial.ocean.mesh.material.set_shader_parameter("inspecting",on)
