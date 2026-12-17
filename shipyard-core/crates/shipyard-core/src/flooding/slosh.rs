@@ -1,7 +1,7 @@
 //! Первая мода свободной поверхности по каждой оси прямоугольной ячейки.
 //! Координаты — горизонтальные компоненты нормали при фиксированной n.z = up.z.
 //! Это позволяет сравнивать напоры на одном проёме в метрах мировой вертикали.
-use super::{FloodingNetwork, Vec3};
+use super::{FloodingNetwork, OpeningKind, Port, Vec3};
 use crate::GRAVITY;
 
 const DAMPING: f64 = 0.12;
@@ -96,6 +96,47 @@ impl FloodingNetwork {
         }
     }
 
+    // Проекция притока через кромку на первую моду. При полном
+    // смачивании дна dM = -A L² dq/(12 up.z). На мелководье это
+    // линейное приближение, объём и ЦТ затем пересчитывает клиппинг.
+    pub(super) fn edge_slosh(&mut self, dt: f64) {
+        if !self.inertial || !self.edge_inertia || !self.spatial || self.up.z <= 0.35 {
+            return;
+        }
+        for o in &self.openings {
+            if o.moved == 0.
+                || !matches!(o.kind, OpeningKind::Gunwale | OpeningKind::Passage)
+                || o.span <= 0.
+            {
+                continue;
+            }
+            let Some(xy) = o.xy else { continue };
+            for (p, dv) in [(o.a, -o.moved * dt), (o.b, o.moved * dt)] {
+                let Port::Compartment(i) = p else { continue };
+                let c = &self.compartments[i];
+                // В проходе без порога перенос уже дан разностью объёмов
+                // соседних участков. Здесь учитываем падение с высоты.
+                if o.z - o.span * 0.5 <= c.base_z + 1e-8
+                    || c.water <= 1e-10
+                    || c.free_volume() <= 1e-10
+                {
+                    continue;
+                }
+                let modes = self.slosh.modes[i].get_or_insert_with(|| {
+                    [0, 1].map(|k| Mode {
+                        q: self.up[k],
+                        rate: 0.,
+                    })
+                });
+                for (k, span) in [c.length, c.breadth].into_iter().enumerate() {
+                    let arm = (xy[k] - c.center()[k]).clamp(-span * 0.5, span * 0.5);
+                    modes[k].q -= 12. * self.up.z * dv * arm / (c.plan_area() * span * span);
+                }
+                self.surfaces[i] = c.water_surface(self.surface_normal(i));
+            }
+        }
+    }
+
     /// Нормаль к плоскости уровня в СК корпуса. Длина не обязана равняться 1.
     pub fn surface_normal(&self, i: usize) -> Vec3 {
         if !self.spatial {
@@ -155,6 +196,31 @@ mod tests {
         );
         n.step(1. / 120.);
         n
+    }
+
+    #[test]
+    fn legacy_recording_keeps_the_old_rim_response() {
+        let mut net = tank();
+        let mut edge = Opening::new(
+            "Кромка",
+            Port::Sea,
+            Port::Compartment(0),
+            4.,
+            3.5,
+            OpeningKind::Gunwale,
+        );
+        edge.span = 1.;
+        edge.xy = Some([0., 2.]);
+        net.add_opening(edge);
+        net.sea_level = 3.1;
+        let mut old = serde_json::to_value(&net).unwrap();
+        old.as_object_mut().unwrap().remove("edge_inertia");
+        let mut legacy: FloodingNetwork = serde_json::from_value(old).unwrap();
+        net.step(1. / 120.);
+        legacy.step(1. / 120.);
+        assert_eq!(net.total_water(), legacy.total_water());
+        assert_eq!(legacy.surface(0).centroid.y, 0.);
+        assert!(net.surface(0).centroid.y > 0.);
     }
 
     #[test]

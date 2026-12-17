@@ -352,6 +352,7 @@ impl FloodingNetwork {
             self.time += h;
         }
 
+        self.edge_slosh(dt);
         // 5. Инварианты и события заполнения.
         for (i, c) in self.compartments.iter_mut().enumerate() {
             c.water = c.water.clamp(0.0, c.volume());

@@ -17,6 +17,7 @@ mod hydraulics;
 mod impact;
 mod layout;
 mod overflow;
+mod sides;
 mod slosh;
 mod solver;
 mod surface;
@@ -454,6 +455,9 @@ pub struct FloodingNetwork {
     /// Флаг входит в рецепт испытания. Старые ленты остаются квазистатическими.
     #[serde(default)]
     pub inertial: bool,
+    /// Старые записи содержат исходный граф без возбуждения от кромок.
+    #[serde(default)]
+    pub edge_inertia: bool,
     #[serde(skip)]
     pub(crate) slosh: slosh::Slosh,
     #[serde(skip, default = "Vec3::z")]
@@ -543,6 +547,7 @@ impl FloodingNetwork {
             compartments: Vec::new(),
             spatial: false,
             inertial: false,
+            edge_inertia: true,
             slosh: Default::default(),
             up: Vec3::z(),
             surfaces: Vec::new(),

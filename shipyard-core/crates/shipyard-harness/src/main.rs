@@ -73,6 +73,51 @@ fn main() {
     };
 
     {
+        use shipyard_core::hydrostatics::Vec3;
+        let mut n = FloodingNetwork::new(1.);
+        n.spatial = true;
+        n.add_compartment(Compartment::new("Сечение", 4., 4., 0., 3.).with_water(16.));
+        // Глубина от 0,5 до 1,5 м. Две трапеции длиной 4 м каждая.
+        n.sample_sea(Vec3::new(0., -0.25, 1.).normalize(), |_| 0.);
+        let [left, right] = n.water_by_side();
+        add("По бортам", "ЛБ при крене вправо", "м³", left, 6., 1e-10);
+        add("По бортам", "ПБ при крене вправо", "м³", right, 10., 1e-10);
+        let mut rim = Opening::new(
+            "Правая кромка",
+            Port::Sea,
+            Port::Compartment(0),
+            4.,
+            3.5,
+            OpeningKind::Gunwale,
+        );
+        rim.span = 1.;
+        rim.xy = Some([2., 2.]);
+        n.add_opening(rim);
+        add(
+            "По бортам",
+            "кромка ПБ над морем",
+            "м",
+            n.gunwale_clearance()[1].unwrap_or(f64::NAN),
+            10. / 17_f64.sqrt() - 1.,
+            1e-10,
+        );
+        // Кромка справа. При смоченном дне момент добавленного объёма
+        // относительно ДП равен объёму, умноженному на плечо 2 м.
+        n.inertial = true;
+        n.sea_level = 3.1;
+        n.sample_sea(Vec3::z(), |_| 0.);
+        n.step(1. / 120.);
+        let moment = n.total_water() * n.surface(0).centroid.y;
+        add(
+            "По бортам",
+            "первый момент притока",
+            "м⁴",
+            moment,
+            2. * (n.total_water() - 16.),
+            1e-9,
+        );
+    }
+    {
         // Ступень крена. Через половину затухающего периода достигается
         // первый экстремум. Эталон по логарифмическому декременту.
         use shipyard_core::hydrostatics::Vec3;

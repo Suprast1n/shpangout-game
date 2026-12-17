@@ -5,7 +5,7 @@ use shipyard_core::{
     geometry::{Component, Hull, Stock},
     hydrostatics::{design_float, IntegrationRule, Vec3},
     simulation::{Damping, ShipWorld},
-    RHO_SEAWATER,
+    Spectrum, SpectrumModel, RHO_SEAWATER,
 };
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args()
@@ -20,7 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .iter_mut()
         .find(|b| b.at[2] == 0 && b.size == [1824, 620, 12])
         .ok_or("ожидалось днище примера «Три отсека»")?;
-    let hz = if mode == "fine" { 240 } else { 120 };
+    let hz = if mode.ends_with("fine") { 240 } else { 120 };
     match mode.as_str() {
         "light" => base.kind = Component::Block,
         "trim" => {
@@ -33,8 +33,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             base.material = Stock::Aluminum;
             w.blocks.push(rest);
         }
-        "" | "fine" => (),
-        _ => return Err("режим light, trim, fine или без параметра".into()),
+        "" | "fine" | "storm" | "storm-fine" => (),
+        _ => return Err("режим light, trim, fine, storm, storm-fine или без параметра".into()),
     }
     hull.rebuild_blocks()?;
     let (_, mass) = design_float(&hull)?;
@@ -64,11 +64,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut balance = 0.;
     let mut max_err: f64 = 0.;
     println!("seconds,stern_m3,middle_m3,bow_m3,over_walls_m3,draft_m,trim_deg,heel_deg,breach_m3s,other_sea_m3s,into_middle_m3s,into_bow_m3s,direct_bow_m3s");
-    let seconds = if mode == "light" { 120 } else { 5400 };
+    let storm = mode.starts_with("storm");
+    let seconds = if storm {
+        1210
+    } else if mode == "light" {
+        120
+    } else {
+        5400
+    };
     for tick in 1..=seconds * hz {
+        if storm && tick == 1200 * hz + 1 {
+            let mut field = Spectrum::new(SpectrumModel::JonswapLite, 18., 125000., 42);
+            field.mean_direction = std::f64::consts::FRAC_PI_2;
+            w.set_wave_field(field.generate());
+        }
         w.step();
         let n = w.flooding.as_ref().unwrap();
-        let up = w.body.up_in_body();
+        let (heel, trim) = w.attitude();
         let mut v = [0.; 4];
         let mut q = [0.; 5];
         let bay = |idx: usize| {
@@ -113,8 +125,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         balance += (q[0] + q[1]) / hz as f64;
         max_err = max_err.max((balance - n.total_water()).abs());
         let t = tick as f64 / hz as f64;
-        let trim = (-up.x).atan2(up.z).to_degrees();
-        let heel = (-up.y).asin().to_degrees();
+        let trim = trim.to_degrees();
+        let heel = heel.to_degrees();
         let mut print = tick == 1 || tick % (5 * hz) == 0 || (q[1] > 0.1 && tick % (hz / 10) == 0);
         for (i, test) in [
             q[2] > 1e-8,
@@ -143,6 +155,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
         }
+        if storm && tick >= 1200 * hz {
+            print |= tick % (hz / 8) == 0;
+            if tick == 1200 * hz + 39 * (hz / 8) {
+                for (i, c) in n.compartments.iter().enumerate() {
+                    if bay(i) == 1 {
+                        eprintln!(
+                            "II №{} x={:.3} y={:.3} V={:.6} h={:.6}",
+                            i + 1,
+                            c.center().x,
+                            c.y_center,
+                            c.water,
+                            c.water / c.plan_area()
+                        );
+                    }
+                }
+            }
+        }
         if print {
             println!(
                 "{t:.5},{:.8},{:.8},{:.8},{:.8},{:.6},{trim:.6},{heel:.6},{:.8},{:.8},{:.8},{:.8},{:.8}",
@@ -157,7 +186,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 q[3], q[4]
             );
         }
-        if w.draft() > 5.0 || heel.abs() > 45. || trim.abs() > 45. {
+        if !storm && (w.draft() > 5.0 || heel.abs() > 45. || trim.abs() > 45.) {
             break;
         }
     }

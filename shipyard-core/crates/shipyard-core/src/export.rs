@@ -122,6 +122,11 @@ pub struct BlackBoxReportDto {
 /// Схема отсеков для Damage Control Console.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FloodingSnapshot {
+    /// ЛБ, ПБ. Объёмы разделены плоскостью Y = 0.
+    #[serde(default)]
+    pub water_by_side_m3: [f64; 2],
+    #[serde(default)]
+    pub gunwale_clearance_m: [Option<f64>; 2],
     #[serde(default)]
     pub slosh_roll_knm: Option<f64>,
     pub time_s: f64,
@@ -476,6 +481,8 @@ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> Floodi
         submerged_volume,
     );
     FloodingSnapshot {
+        water_by_side_m3: net.water_by_side(),
+        gunwale_clearance_m: net.gunwale_clearance(),
         slosh_roll_knm: (net.inertial && net.spatial).then(|| net.slosh_roll_nm() * 0.001),
         time_s: net.time,
         sea_level_m: net.sea_level,

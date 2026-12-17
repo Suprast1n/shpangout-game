@@ -23,12 +23,18 @@ fn cuts(lo: f64, hi: f64, values: impl Iterator<Item = f64>) -> Vec<f64> {
 
 // Длинная открытая полость принимает воду локально. Дополнительные
 // сечения не создают стенок. Шаг расчёта не зависит от шага кисти.
-fn refined(cuts: Vec<f64>) -> Vec<f64> {
+// Для компактного пролёта сохраняем единую моду плескания. Три
+// высоты корпуса — эвристика перехода к длинному мелкому каналу.
+fn refined(cuts: Vec<f64>, depth: f64) -> Vec<f64> {
     let target = ((cuts[cuts.len() - 1] - cuts[0]) / 12.).max(2.);
     let mut out = vec![cuts[0]];
     for pair in cuts.windows(2) {
         let span = pair[1] - pair[0];
-        let count = (span / target).ceil() as usize;
+        let count = if span <= 3. * depth {
+            1
+        } else {
+            (span / target).ceil() as usize
+        };
         for i in 1..count {
             out.push(pair[0] + span * i as f64 / count as f64);
         }
@@ -140,7 +146,8 @@ impl FloodingNetwork {
             coords(1),
         );
         let (xs, ys) = if hull.block_hull {
-            (refined(xs), refined(ys))
+            let top_span = hull.depth() - hull.min_y();
+            (refined(xs, top_span), refined(ys, top_span))
         } else {
             (xs, ys)
         };
@@ -216,18 +223,25 @@ impl FloodingNetwork {
                         let exterior = z[1] == top;
                         let mut has_rim = false;
                         if exterior && cover.is_none() {
-                            for (edge, pos, width) in [
-                                (rim(hull, 1, y[0], ys[0], xy[0], top), [xy[0], ys[0]], l),
-                                (rim(hull, 1, y[1], ys[ny], xy[0], top), [xy[0], ys[ny]], l),
+                            for (edge, pos, width, along) in [
+                                (rim(hull, 1, y[0], ys[0], xy[0], top), [xy[0], ys[0]], l, 0),
+                                (
+                                    rim(hull, 1, y[1], ys[ny], xy[0], top),
+                                    [xy[0], ys[ny]],
+                                    l,
+                                    0,
+                                ),
                                 (
                                     rim(hull, 0, x[0], xs[0], xy[1], top),
                                     [xs[0], xy[1]],
                                     y[1] - y[0],
+                                    1,
                                 ),
                                 (
                                     rim(hull, 0, x[1], xs[nx], xy[1], top),
                                     [xs[nx], xy[1]],
                                     y[1] - y[0],
+                                    1,
                                 ),
                             ] {
                                 if edge {
@@ -242,7 +256,7 @@ impl FloodingNetwork {
                                     );
                                     o.span = h;
                                     o.xy = Some(pos);
-                                    net.add_opening(o);
+                                    net.sample_edge(o, pos, along, hull.block_hull);
                                 }
                             }
                         }
@@ -354,6 +368,28 @@ impl FloodingNetwork {
         Ok(net)
     }
 
+    // Отдельные точки замера по ширине кромки, но один объём за ней.
+    // Суммарная площадь сохраняется, даже когда волна дошла лишь до угла.
+    fn sample_edge(&mut self, mut o: Opening, xy: [f64; 2], along: usize, distributed: bool) {
+        let width = o.area / o.span;
+        let n = if distributed {
+            (width / 2. - 1e-10).ceil().clamp(1., 12.) as usize
+        } else {
+            1
+        };
+        if n == 1 {
+            self.add_opening(o);
+            return;
+        }
+        o.area /= n as f64;
+        for i in 0..n {
+            let mut point = xy;
+            point[along] += width * ((i as f64 + 0.5) / n as f64 - 0.5);
+            o.xy = Some(point);
+            self.add_opening(o.clone());
+        }
+    }
+
     fn deck_hole(
         &mut self,
         a: Port,
@@ -430,7 +466,9 @@ impl FloodingNetwork {
                 o = o.closed();
                 o.glazing_pa = Some([6500., 18000.]);
             }
-            self.add_opening(o);
+            let raised =
+                kind == Kind::Passage && other.is_some_and(|p| z[0] > cell.bottom.min(p.bottom));
+            self.sample_edge(o, xy, 1 - axis, raised);
         }
     }
 }
@@ -450,6 +488,89 @@ mod tests {
     fn hull() -> Hull {
         Hull::barge("проект", 10., 4., 3., 5)
     }
+    #[test]
+    fn compact_bays_have_one_free_surface_each_and_local_rim_samples() {
+        let hull = Hull::from_json(include_str!(
+            "../../../../../shipyard-godot/blueprints/cascade.json"
+        ))
+        .unwrap();
+        let mut net = FloodingNetwork::from_design(&hull, 0.).unwrap();
+        // Три трюма и только две узкие полосы над верхом переборок.
+        assert_eq!(net.compartments.len(), 5);
+        for id in [0, 2, 4] {
+            let c = &net.compartments[id];
+            assert!((c.plan_area() - 36.).abs() < 1e-10);
+            assert!((c.volume() - 92.88).abs() < 1e-10);
+        }
+        let edge: Vec<_> = net
+            .openings
+            .iter()
+            .filter(|o| {
+                o.kind == Kind::Gunwale
+                    && o.b == Port::Compartment(2)
+                    && net.opening_center(o).y < 0.
+            })
+            .collect();
+        assert_eq!(edge.len(), 3);
+        assert!((edge.iter().map(|o| o.area / o.span).sum::<f64>() - 6.).abs() < 1e-12);
+        // Плескание перемещает центр воды в едином объёме. Ни одного
+        // вертикального стыка внутри трюма, ни одной струи ниже порога.
+        net.compartments[2].water = 18.;
+        net.step(1. / 120.);
+        net.sample_sea(
+            crate::hydrostatics::Vec3::new(0.04, 0.07, 1.).normalize(),
+            |_| 0.,
+        );
+        net.run(1., 1. / 120.);
+        assert_eq!(net.compartments[2].water, 18.);
+        assert!(net.surface(2).centroid.y < 0.);
+        let mesh = net.water_triangles();
+        assert_eq!(mesh.iter().filter(|v| v.uv[1] == 1.).count(), 6);
+        for v in mesh {
+            assert!(v.uv[1] < 2.);
+            assert!(
+                (v.position.x.abs() - 3.).abs() < 1e-8 && (v.position.y.abs() - 3.).abs() < 1e-8
+            );
+        }
+    }
+
+    #[test]
+    fn long_corridors_transmit_water_but_respect_walls_and_doors() {
+        let hull = Hull::from_json(include_str!(
+            "../../../../../shipyard-godot/blueprints/corridors.json"
+        ))
+        .unwrap();
+        for (inlet, open) in [(6, true), (6, false), (8, true)] {
+            let mut net = FloodingNetwork::from_design(&hull, 1.26).unwrap();
+            let y = net.compartments[inlet].y_center;
+            assert!((y.abs() - 2.02).abs() < 1e-8);
+            let gate = net
+                .openings
+                .iter()
+                .position(|o| o.kind == Kind::Door && (net.opening_center(o).y - y).abs() < 0.01)
+                .unwrap();
+            assert!(net.openings[gate].open);
+            net.openings[gate].open = open;
+            net.breach(inlet, 0.2, 0.17);
+            net.run(10., 1. / 120.);
+            let mut ahead = 0.;
+            for c in &net.compartments {
+                if c.y_center != y {
+                    assert_eq!(c.water, 0.);
+                }
+                if c.center().x > 0. {
+                    ahead += c.water;
+                }
+            }
+            assert!(net.total_water() > 1.);
+            if open {
+                assert!(ahead > 0.001);
+            } else {
+                assert_eq!(ahead, 0.);
+            }
+        }
+    }
+
     #[test]
     fn wall_blocks_but_door_and_gap_pass_water() {
         let mut h = hull();
