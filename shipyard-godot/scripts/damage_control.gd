@@ -23,6 +23,7 @@ extends Node3D
 var onboard := preload("res://scripts/onboard_walk.gd").new()
 var walk_button := Button.new()
 var comparison: VBoxContainer
+var sea_mask := preload("res://scripts/sea_mask.gd").new()
 var inside := preload("res://scripts/flood_view.gd").new()
 var blocks := preload("res://scripts/bench/chunks.gd").new()
 var flood_plan := preload("res://scripts/flood_plan.gd").new()
@@ -73,6 +74,9 @@ func _ready() -> void:
 		flood_plan.panels=design.workbench.blocks.filter(func(b):return b.kind in ["solid","block"])
 	hull.add_child(inside)
 	inside.setup(self,flood_plan.panels)
+	if not design.is_empty():
+		sea_mask.build(ship.flood_render_boxes())
+		_sync_sea_mask(true)
 	if design.has("workbench"):
 		blocks.sync(design.workbench.blocks,Vector3i(2147483647,2147483647,2147483647),inside.shell_ids)
 	ship.add_child(onboard)
@@ -136,7 +140,17 @@ func _start_new() -> bool:
 	ship.set_blackbox_stride(12)  # самописец 10 Гц для длинной интерактивной сессии
 	return true
 
+func _sync_sea_mask(bind: bool = false) -> void:
+	var mat := ocean.mesh.material as ShaderMaterial
+	if bind and sea_mask.count > 0:
+		mat.set_shader_parameter("ship_water_boxes",sea_mask.texture)
+	mat.set_shader_parameter("ship_water_nodes",0 if ship.is_broken() else sea_mask.count)
+	if sea_mask.count > 0:
+		mat.set_shader_parameter("ship_world_to_local",hull.global_transform.affine_inverse())
+
 func _process(delta: float) -> void:
+	if sea_mask.count > 0:
+		_sync_sea_mask()
 	if onboard.available and ship.is_broken():
 		onboard.stop()
 		onboard.available = false
@@ -813,6 +827,8 @@ func _load_weak_demo() -> void:
 	flood_plan.panels.clear()
 	flood_plan.selected = -1
 	TrialSession.blueprint = ""
+	sea_mask.build(PackedVector3Array())
+	_sync_sea_mask()
 	_sync_ocean()
 	hull.mesh = ship.build_mesh(24)
 	hull.visible = true

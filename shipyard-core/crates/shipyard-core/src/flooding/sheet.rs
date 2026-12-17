@@ -194,7 +194,14 @@ impl Sheet {
                 out.push(WaterVertex {
                     position,
                     normal,
-                    uv: [h as f32, if top { 1. } else { 0. }],
+                    uv: [
+                        if top {
+                            (position.z - c.base_z).max(0.) as f32
+                        } else {
+                            h as f32
+                        },
+                        if top { 1. } else { 0. },
+                    ],
                 });
             }
         };

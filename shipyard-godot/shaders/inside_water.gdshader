@@ -3,16 +3,13 @@ shader_type spatial;
 render_mode unshaded, cull_disabled, fog_disabled;
 
 uniform float sim_time = 0.0;
+uniform bool onboard = false;
 varying vec3 local;
 varying float roof;
 
 void vertex() {
 	local = VERTEX;
 	roof = step(0.999,NORMAL.y);
-	// Сдвиг глубины на 1 мм, чтобы совпадающие с водой стойки не мерцали.
-	vec4 eye = MODELVIEW_MATRIX * vec4(VERTEX, 1.0);
-	eye.z -= 0.001;
-	POSITION = PROJECTION_MATRIX * eye;
 }
 
 float hash2(vec2 point) {
@@ -39,6 +36,8 @@ void fragment() {
 		ALBEDO = mix(vec3(0.026,0.40,0.64),vec3(0.8,0.99,1.0),
 			clamp(0.68*crest+smoothstep(0.20,0.86,foam),0.0,1.0));
 	} else if (UV.y > 0.5) {
+		// Сухая часть сетки не должна перекрывать палубу.
+		if (UV.x < 0.00025) { discard; }
 		vec2 p = local.xz;
 		float t = sim_time*0.6;
 		float waves = 0.64*noise2(p*vec2(3.0,6.0)+vec2(t,-t))
@@ -47,6 +46,8 @@ void fragment() {
 		ALBEDO = mix(vec3(0.006,0.23,0.42),vec3(0.028,0.49,0.65),waves)
 			+ vec3(0.16,0.25,0.26)*shine;
 	} else {
+		// В осмотре нужны боковые грани объёма, при прогулке это не поверхность воды.
+		if (onboard) { discard; }
 		// У заполненной до потолка ячейки нет свободной кромки на потолке.
 		float depth = mix(max(0.0,UV.x),0.18,roof);
 		float rim = 1.0 - smoothstep(0.0,max(0.035,fwidth(depth)*1.5),depth);

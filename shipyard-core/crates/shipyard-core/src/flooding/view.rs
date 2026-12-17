@@ -6,7 +6,8 @@ use super::{Compartment, FloodingNetwork, Opening, Port, Vec3};
 pub struct WaterVertex {
     pub position: Vec3,
     pub normal: Vec3,
-    /// Для объёма — глубина и тип (0 стенка, 1 зеркало).
+    /// Для объёма — глубина под зеркалом (стенка) либо высота над полом
+    /// (зеркало); второй компонент — тип (0 стенка, 1 зеркало).
     /// Для струи — путь вдоль потока и 2..3 поперёк него.
     pub uv: [f32; 2],
 }
@@ -149,7 +150,7 @@ fn clip_cell(out: &mut Vec<WaterVertex>, c: &Compartment, up: Vec3, head: f64) {
             }
             a = b;
         }
-        fan(out, &face, up, head, 0.);
+        fan(out, &face, up, head, lo.z, 0.);
     }
     if lid.len() >= 3 {
         let center = lid.iter().sum::<Vec3>() / lid.len() as f64;
@@ -159,11 +160,11 @@ fn clip_cell(out: &mut Vec<WaterVertex>, c: &Compartment, up: Vec3, head: f64) {
             let angle = |r: &Vec3| (r - center).dot(&v).atan2((r - center).dot(&u));
             angle(p).total_cmp(&angle(q))
         });
-        fan(out, &lid, up, head, 1.);
+        fan(out, &lid, up, head, lo.z, 1.);
     }
 }
 
-fn fan(out: &mut Vec<WaterVertex>, face: &[Vec3], up: Vec3, head: f64, kind: f32) {
+fn fan(out: &mut Vec<WaterVertex>, face: &[Vec3], up: Vec3, head: f64, floor: f64, kind: f32) {
     for pair in face.windows(2).skip(1) {
         let Some(normal) = (pair[0] - face[0])
             .cross(&(pair[1] - face[0]))
@@ -175,7 +176,15 @@ fn fan(out: &mut Vec<WaterVertex>, face: &[Vec3], up: Vec3, head: f64, kind: f32
             out.push(WaterVertex {
                 position,
                 normal,
-                uv: [(head - up.dot(&position)).max(0.) as f32, kind],
+                uv: [
+                    (if kind == 1. {
+                        position.z - floor
+                    } else {
+                        head - up.dot(&position)
+                    })
+                    .max(0.) as f32,
+                    kind,
+                ],
             });
         }
     }
@@ -212,6 +221,7 @@ mod tests {
                         assert!(tri[0].normal.dot(&n.up) > 0.999999);
                         for v in tri {
                             assert!((n.up.dot(&v.position) - n.surface(0).elevation).abs() < 1e-8);
+                            assert!((f64::from(v.uv[0]) - (v.position.z - 0.3)).abs() < 1e-6);
                         }
                     }
                 }

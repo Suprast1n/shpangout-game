@@ -77,6 +77,7 @@ func controls(container: VBoxContainer) -> void:
 	container.add_child(balance)
 
 func show_onboard(on: bool) -> void:
+	water.set_shader_parameter("onboard",on)
 	# Изнутри оставляем саму воду, но не включаем рентген обшивки и разрез.
 	visible = (on or button.button_pressed) and trial.ship.has_flooding() and not trial.ship.is_broken()
 	if not visible:

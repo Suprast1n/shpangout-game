@@ -14,7 +14,34 @@ uniform float phase = 0.0;
 uniform vec4 deep_color : source_color = vec4(0.02, 0.10, 0.18, 1.0);
 uniform vec4 shallow_color : source_color = vec4(0.10, 0.30, 0.42, 1.0);
 
+// Маска привязана к судну, а проверяются смещённые волнами пиксели моря.
+uniform sampler2D ship_water_boxes : filter_nearest, repeat_disable;
+uniform int ship_water_nodes = 0;
+uniform mat4 ship_world_to_local;
+varying vec3 world_point;
 varying float wave_height;
+
+vec4 box_texel(int i) {
+	return texelFetch(ship_water_boxes, ivec2(i % 256, i / 256), 0);
+}
+
+bool in_ship(vec3 p) {
+	int i = 0;
+	while (i < ship_water_nodes) {
+		vec4 lo = box_texel(i * 2);
+		vec3 hi = box_texel(i * 2 + 1).xyz;
+		int next = int(lo.w);
+		if (any(lessThan(p, lo.xyz)) || any(greaterThan(p, hi))) {
+			i = next;
+		} else {
+			if (next == i + 1) {
+				return true;
+			}
+			i += 1;
+		}
+	}
+	return false;
+}
 
 void vertex() {
 	float h = 0.0;
@@ -43,6 +70,7 @@ void vertex() {
 	}
 	VERTEX.y += h;
 	wave_height = h;
+	world_point = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	NORMAL = normalize(normal);
 	// В режиме осмотра море остаётся фоном и не перекрывает трюм.
 	// В Godot 4.5 при обратной глубине дальняя плоскость соответствует 0.
@@ -53,6 +81,10 @@ void vertex() {
 }
 
 void fragment() {
+	if (!inspecting && ship_water_nodes > 0 &&
+		in_ship((ship_world_to_local * vec4(world_point, 1.0)).xyz)) {
+		discard;
+	}
 	float a = max(wave_count > 0 ? height_scale : amplitude, 0.0001);
 	float crest = clamp(wave_height / a * 0.5 + 0.5, 0.0, 1.0);
 	ALBEDO = mix(deep_color.rgb, shallow_color.rgb, crest * 0.6);

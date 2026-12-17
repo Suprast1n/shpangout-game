@@ -235,6 +235,29 @@ impl ShipSim {
             .map_or(0.0, |net| net.total_water())
     }
 
+    /// Неизменные локальные границы воздушных и водяных ячеек для маски моря.
+    /// Пары углов в осях Godot; включаются и сухие ячейки.
+    #[func]
+    fn flood_render_boxes(&self) -> PackedVector3Array {
+        let Some(net) = self.world.as_ref().and_then(|w| w.flooding.as_ref()) else {
+            return PackedVector3Array::new();
+        };
+        let mut points = Vec::with_capacity(net.compartments.len() * 2);
+        for c in &net.compartments {
+            points.push(Vector3::new(
+                c.x_start as f32,
+                c.base_z as f32,
+                (-c.y_center - c.breadth * 0.5) as f32,
+            ));
+            points.push(Vector3::new(
+                c.x_end() as f32,
+                (c.base_z + c.height) as f32,
+                (-c.y_center + c.breadth * 0.5) as f32,
+            ));
+        }
+        PackedVector3Array::from(points.as_slice())
+    }
+
     /// Геометрия последнего шага в локальной СК корабля. Пустой трюм
     /// возвращает null. Вызов не изменяет мир и журнал повторов.
     #[func]

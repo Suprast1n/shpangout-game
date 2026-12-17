@@ -131,3 +131,18 @@ jobs:
              grep -Ei 'SHADER ERROR|shader.*(fail|invalid)|SCRIPT ERROR' "$RUNNER_TEMP/plating-render.log"; then
             exit 1
           fi
+
+      - name: Check that the ocean does not render inside a dry pontoon
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/water-render.log"
+          LIBGL_ALWAYS_SOFTWARE=1 timeout -k 5s 90s xvfb-run -a godot \
+            --rendering-method gl_compatibility --audio-driver Dummy \
+            --path shipyard-godot res://tests/acceptance_water_render.tscn \
+            > "$log" 2>&1 || { cat "$log"; exit 1; }
+          cat "$log"
+          grep -q '^ACCEPTANCE WATER RENDER: PASS$' "$log"
+          if grep -Ei 'SHADER ERROR|shader.*(fail|invalid)|SCRIPT ERROR' "$log"; then
+            exit 1
+          fi
