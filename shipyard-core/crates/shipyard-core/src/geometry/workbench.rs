@@ -17,6 +17,7 @@ fn is_default_gauge(g: &u16) -> bool {
 #[serde(rename_all = "lowercase")]
 pub enum Component {
     Block,
+    Solid,
     Girder,
     Beam,
     Webframe,
@@ -81,6 +82,11 @@ pub struct Workbench {
     pub blocks: Vec<Block>,
     pub links: Vec<Link>,
 }
+impl Component {
+    pub fn is_solid(self) -> bool {
+        matches!(self, Self::Block | Self::Solid)
+    }
+}
 impl Block {
     pub fn end(&self) -> [i32; 3] {
         std::array::from_fn(|i| self.at[i] + self.size[i])
@@ -94,6 +100,9 @@ impl Block {
     /// Масса условной панели на каждый шаг толщины блока. Единая
     /// плотность для разбиения одного блока на произвольное число частей.
     pub fn mass(&self) -> f64 {
+        if self.kind == Component::Solid {
+            return self.dimensions().iter().product::<f64>() * self.material.properties().density;
+        }
         if let Ok(Some(profile)) = self.profile() {
             return profile.area * profile.length * self.material.properties().density;
         }
@@ -207,7 +216,7 @@ impl Workbench {
             let mut b = block.end().map(|v| v as f64 * GRID);
             let material = block.material;
             let kind = match block.kind {
-                Block => {
+                Block | Solid => {
                     // Два горизонтальных сечения ограничивают твёрдый объём.
                     // Между ними ячейки нет, поэтому нет и боковых проходов.
                     for z in [a[2], b[2]] {

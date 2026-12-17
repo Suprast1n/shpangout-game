@@ -137,6 +137,28 @@ impl FloodingNetwork {
         }
     }
 
+    /// На открытом проходе поток за один шаг не должен менять знак
+    /// перепада высот. Особенно важно над узким верхом переборки.
+    fn equalization_limit(&self, a: Port, b: Port, dv: f64) -> f64 {
+        let (Port::Compartment(i), Port::Compartment(j)) = (a, b) else {
+            return dv;
+        };
+        let (p, r) = (&self.compartments[i], &self.compartments[j]);
+        if !self.is_vented(i) || !self.is_vented(j) {
+            return dv;
+        }
+        let (ha, hb) = (self.surface(i).elevation, self.surface(j).elevation);
+        let target = (ha * p.plan_area() + hb * r.plan_area()) / (p.plan_area() + r.plan_area());
+        // Клиппинг учитывает клин воды при крене и дифференте.
+        // Если уровень ниже дна приёмника, свободное падение не ограничиваем.
+        let left = (p.water - p.below(self.up, target)) * dv.signum();
+        let right = (r.below(self.up, target) - r.water) * dv.signum();
+        if left <= 0. || right <= 0. {
+            return dv;
+        }
+        dv.signum() * dv.abs().min(left.min(right))
+    }
+
     /// Перенос объёма с ограничением по донору и приёмнику. Возвращает перенесённый объём.
     fn transfer(&mut self, a: Port, b: Port, mut dv: f64, z: f64) -> f64 {
         if dv > 0.0 {
@@ -215,17 +237,25 @@ impl FloodingNetwork {
                 let o = self.openings[k].clone();
                 let q = self.opening_flow(&o);
                 if q != 0.0 {
-                    let moved = self.transfer(
-                        o.a,
-                        o.b,
-                        q * h,
-                        if self.spatial { self.sill(&o) } else { o.z },
-                    );
+                    let dv = if self.spatial {
+                        self.equalization_limit(o.a, o.b, q * h)
+                    } else {
+                        q * h
+                    };
+                    let moved =
+                        self.transfer(o.a, o.b, dv, if self.spatial { self.sill(&o) } else { o.z });
                     let moved = if moved == 0. && self.spatial {
                         self.overflow(k, q, h, dt)
                     } else {
                         moved
                     };
+                    if self.spatial && moved != 0. {
+                        for port in [o.a, o.b] {
+                            if let Port::Compartment(i) = port {
+                                self.surfaces[i] = self.compartments[i].water_surface(self.up);
+                            }
+                        }
+                    }
                     self.openings[k].moved += moved / dt;
                     if self.spatial && !o.first_flow && moved.abs() > 1e-12 {
                         let name = |port| match port {
@@ -687,5 +717,27 @@ mod tests {
         assert!(net.breach_inflow() > 0.0);
         let ttf = net.time_to_full(c).expect("должен заполняться");
         assert!(ttf > 0.0 && ttf.is_finite());
+    }
+}
+
+#[test]
+fn thin_crest_cannot_reverse_the_head_in_one_step() {
+    use super::{Compartment, Opening};
+    let mut n = FloodingNetwork::new(0.);
+    n.spatial = true;
+    let a = n.add_compartment(Compartment::new("трюм", 2., 2., 0., 3.).with_water(6.004));
+    let b = n.add_compartment(Compartment::new("гребень", 0.02, 2., 1., 2.).with_water(0.02));
+    n.add_opening(Opening::new(
+        "верх",
+        Port::Compartment(a),
+        Port::Compartment(b),
+        1.,
+        1.,
+        OpeningKind::Passage,
+    ));
+    let mean = 6.064 / 4.04;
+    n.step(1. / 120.);
+    for c in &n.compartments {
+        assert!((c.level() - mean).abs() < 1e-10);
     }
 }

@@ -158,6 +158,28 @@ fn main() {
             gauge_mm: 5,
             ..b.clone()
         };
+        let mut crest = FloodingNetwork::new(0.);
+        crest.spatial = true;
+        let a = crest.add_compartment(Compartment::new("трюм", 2., 2., 0., 3.).with_water(6.004));
+        let b_id =
+            crest.add_compartment(Compartment::new("гребень", 0.02, 2., 1., 2.).with_water(0.02));
+        crest.add_opening(Opening::new(
+            "проход",
+            Port::Compartment(a),
+            Port::Compartment(b_id),
+            1.,
+            1.,
+            OpeningKind::Passage,
+        ));
+        crest.step(1. / 120.);
+        add(
+            "перелив",
+            "уровень над переборкой",
+            "м",
+            crest.compartments[b_id].level(),
+            6.064 / 4.04,
+            1e-10,
+        );
         let mut test = Hull::barge("проба набора", 20., 6., 3., 11);
         test.workbench = Some(Workbench {
             bounds: [4000, 2000, 1000],

@@ -33,7 +33,7 @@ fn seated(hull: &Hull, p: &Block) -> bool {
         || hull.workbench.as_ref().is_some_and(|w| {
             w.blocks
                 .iter()
-                .any(|b| b.kind == Component::Block && face_contact(b, p, 2))
+                .any(|b| b.kind.is_solid() && face_contact(b, p, 2))
         })
         || hull.parts.iter().any(|f| {
             f.kind == crate::geometry::Tool::Floor
@@ -81,9 +81,9 @@ fn connected_members(hull: &Hull, blocks: &[Block]) -> std::collections::BTreeSe
     let mut loose = Vec::new();
     for b in blocks
         .iter()
-        .filter(|b| b.kind.is_member() || b.kind == Component::Block)
+        .filter(|b| b.kind.is_member() || b.kind.is_solid())
     {
-        if (hull.block_hull && b.kind == Component::Block) || touches_shell(hull, b) {
+        if (hull.block_hull && b.kind.is_solid()) || touches_shell(hull, b) {
             attached.insert(b.id);
             pending.push(b);
         } else {
@@ -295,7 +295,7 @@ pub(super) fn reinforce(
                     ratio * iy,
                     height / 2.,
                 );
-            } else if hull.block_hull && b.kind == Component::Block {
+            } else if hull.block_hull && b.kind.is_solid() {
                 let a = ratio * b.mass() / material.density / (hi - lo);
                 s.structural.include(
                     b.center(),

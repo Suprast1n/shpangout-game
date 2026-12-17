@@ -1,6 +1,6 @@
 //! Первое приближение для сборки с пустого стапеля — прямостенный корпус.
 //! Расчётные шпангоуты создаются заново, визуально выводятся только детали.
-use super::{Component, Frame, Hull, Point2D, Workbench, GRID};
+use super::{Frame, Hull, Point2D, Workbench, GRID};
 use crate::{CoreError, Result};
 
 impl Hull {
@@ -21,7 +21,7 @@ impl Hull {
             return Err(CoreError::Invalid("нет данных верфи"));
         };
         w.validate()?;
-        let mut solids = w.blocks.iter().filter(|b| b.kind == Component::Block);
+        let mut solids = w.blocks.iter().filter(|b| b.kind.is_solid());
         let Some(first) = solids.next() else {
             return Ok(());
         };
@@ -71,11 +71,7 @@ impl Hull {
         let Some(w) = &self.workbench else {
             return Err(CoreError::Invalid("нет данных верфи"));
         };
-        let solids: Vec<_> = w
-            .blocks
-            .iter()
-            .filter(|b| b.kind == Component::Block)
-            .collect();
+        let solids: Vec<_> = w.blocks.iter().filter(|b| b.kind.is_solid()).collect();
         if solids.is_empty() {
             return Err(CoreError::Invalid("поставьте первый блок днища"));
         }

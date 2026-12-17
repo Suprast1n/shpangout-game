@@ -48,7 +48,7 @@ fn rim(hull: &Hull, axis: usize, edge: f64, outer: f64, mid: f64, top: f64) -> b
     }
     hull.workbench.as_ref().is_some_and(|w| {
         w.blocks.iter().any(|b| {
-            if b.kind != crate::geometry::Component::Block {
+            if !b.kind.is_solid() {
                 return false;
             }
             let lo = b.at.map(|v| v as f64 * crate::geometry::GRID);
@@ -180,7 +180,7 @@ impl FloodingNetwork {
                     if hull.workbench.as_ref().is_some_and(|w| {
                         w.blocks.iter().any(|b| {
                             let center = [xy[0], xy[1], (z[0] + z[1]) / 2.];
-                            b.kind == crate::geometry::Component::Block
+                            b.kind.is_solid()
                                 && (0..3).all(|k| {
                                     (center[k] - b.center()[k]).abs() < b.dimensions()[k] * 0.5
                                 })

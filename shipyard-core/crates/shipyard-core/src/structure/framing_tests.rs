@@ -221,3 +221,63 @@ fn gauge_rotation_and_material_change_the_actual_profile() {
     b.material = Stock::Wood;
     assert!((b.profile().unwrap().unwrap().area - 0.06).abs() < 1e-10);
 }
+
+#[test]
+fn half_height_bulkheads_route_water_in_order_and_full_height_stops_it() {
+    // Те же размеры, что у понтона. На неподвижном корпусе изолируем
+    // сам механизм перелива от дифферента и заливания через борт.
+    for height in [123, 258] {
+        let w = bench(vec![
+            part(1, Solid, [-912, -310, 0], [1824, 620, 12]),
+            part(2, Block, [-912, -310, 12], [1824, 10, 258]),
+            part(3, Block, [-912, 300, 12], [1824, 10, 258]),
+            part(4, Block, [-912, -300, 12], [10, 600, 258]),
+            part(5, Block, [902, -300, 12], [10, 600, 258]),
+            part(6, Solid, [-302, -300, 12], [2, 600, height]),
+            part(7, Solid, [300, -300, 12], [2, 600, height]),
+        ]);
+        let hull = Hull::from_blocks(w).unwrap();
+        let mut n = FloodingNetwork::from_design(&hull, 1.9).unwrap();
+        let inlet = n
+            .compartments
+            .iter()
+            .position(|c| (c.center().x + 6.02).abs() < 0.01 && c.y_center.abs() < 0.01)
+            .unwrap();
+        let k = n.breach(inlet, 0.02, 0.2);
+        // Два отсека уже почти у кромки, но перетока через сухую стенку нет.
+        for c in &mut n.compartments {
+            if c.center().x < 3. && c.base_z < 1.35 {
+                c.water = (1.349 - c.base_z) * c.plan_area();
+            }
+        }
+        let start = n.total_water();
+        let mut incoming = 0.;
+        let mut first = None;
+        let mut second = None;
+        for i in 0..7200 {
+            n.step(1. / 120.);
+            incoming += n.openings[k].moved / 120.;
+            let wet = |x: f64| {
+                n.compartments
+                    .iter()
+                    .any(|c| c.center().x > x && c.water > 1e-10)
+            };
+            if n.compartments
+                .iter()
+                .any(|c| c.center().x < -3. && c.center().x > -3.02 && c.water > 1e-10)
+            {
+                first.get_or_insert(i);
+            }
+            if wet(3.02) {
+                second.get_or_insert(i);
+            }
+        }
+        assert!((n.total_water() - start - incoming).abs() < 1e-8);
+        if height == 123 {
+            println!("первый перелив {first:?}, второй {second:?}");
+            assert!(matches!((first, second), (Some(a), Some(b)) if a > 0 && a < b));
+        } else {
+            assert!(first.is_none() && second.is_none());
+        }
+    }
+}
