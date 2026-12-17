@@ -14,6 +14,7 @@ var seed := {}
 var seed_workbench := {}
 var preview := MeshInstance3D.new()
 var parts := []
+var formed_hint := Label.new()
 
 func setup(owner_bench, group: FoldableContainer) -> void:
 	bench = owner_bench
@@ -63,6 +64,10 @@ func setup(owner_bench, group: FoldableContainer) -> void:
 	shape.tooltip_text="Откроет редактируемые сечения цельного корпуса. Существующие киль и профили останутся."
 	add_child(shape)
 	shape.pressed.connect(_apply_shape)
+	formed_hint.text="Этот корпус уже строится по сечениям. Меняйте форму в «Сечения ↔ 3D» или нажмите «Выровнять шпации»."
+	formed_hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	add_child(formed_hint)
+	formed_hint.hide()
 	fold.folding_changed.connect(refresh,CONNECT_DEFERRED)
 	visibility_changed.connect(refresh,CONNECT_DEFERRED)
 
@@ -85,6 +90,13 @@ func refresh() -> void:
 	parts.clear()
 	shape.disabled=true
 	seed.clear()
+	if bench != null:
+		var formed: bool = bench.preview_hull.has("lofted_shell")
+		for c in get_children():
+			c.visible=not formed
+		formed_hint.visible=formed
+		if formed:
+			return
 	if not is_inside_tree() or fold.folded or bench.data.is_empty():
 		return
 	build.disabled=true

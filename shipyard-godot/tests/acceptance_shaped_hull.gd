@@ -51,6 +51,46 @@ func run() -> void:
 		and first.displacement_t!=modified.displacement_t,"shape changes actual draft and mass") and ok
 	ok = _check(editor.undo() and editor.redo() and editor.current_json()!=before,
 		"undo and redo preserve the shaped project") and ok
+	# Быстрое добавление больше не дробит один пролёт на всё более тесные рамки.
+	for i in 12:
+		ok = editor.add_frame() and ok
+	var smallest := INF
+	var biggest := 0.0
+	for i in range(1,editor.hull.frames.size()):
+		var pitch: float = editor.hull.frames[i].station-editor.hull.frames[i-1].station
+		smallest=minf(smallest,pitch)
+		biggest=maxf(biggest,pitch)
+	ok = _check(biggest/smallest<2.1 and bench.frames.preview.mesh==null,
+		"repeated insertion distributes stations and hides the second frame preview") and ok
+	editor.select_frame(2)
+	var guard_before: String = editor.current_json()
+	editor._on_station(editor.hull.frames[3].station + 0.1)
+	ok = _check(editor.current_json()==guard_before,"manual station cannot jump across neighbouring frames") and ok
+	var before_fair: String = editor.current_json()
+	var first_station: float = editor.hull.frames[0].station
+	var last_station: float = editor.hull.frames[-1].station
+	var contours: Array = editor.hull.frames.map(func(f): return f.section)
+	editor.fair_frames.pressed.emit()
+	var pitch: float = (last_station-first_station)/(editor.hull.frames.size()-1)
+	for i in editor.hull.frames.size():
+		ok = ok and absf(editor.hull.frames[i].station-(first_station+pitch*i))<1e-8
+	ok = _check(editor.hull.frames.map(func(f): return f.section)==contours and
+		editor.undo() and editor.current_json()==before_fair and editor.redo(),
+		"even spacing preserves contours and can be undone") and ok
+	var unpainted: Dictionary = editor.refresh_panel().duplicate()
+	bench.palette.color = Color("3c5791")
+	bench._paint_hull(0)
+	bench.palette.color = Color("924622")
+	bench._paint_hull(1)
+	var paint: Dictionary = JSON.parse_string(editor.current_json())
+	var painted: Dictionary = editor.refresh_panel()
+	ok = _check(paint.shell_paint==["3c5791","924622"] and painted==unpainted
+		and bench.stage.opaque.get_shader_parameter("custom_paint"),
+		"paint is saved and visible but does not affect hydrostatics") and ok
+	bench.elevation.value=50
+	bench.build_on_deck.pressed.emit()
+	ok = _check(bench.stage.plane==bench.stage.deck_cm and bench.stage.plane_only and bench.mode==0,
+		"deck snap sets the construction plane") and ok
 	# Настил сделан обычным блоком рабочего чертежа, а не в подменной сцене.
 	var data: Dictionary = bench.data.duplicate(true)
 	var floor: Dictionary = data.blocks[0].duplicate(true)
@@ -69,7 +109,8 @@ func run() -> void:
 	for i in 12:
 		await tree.physics_frame
 	ok = _check(trial.onboard.active and trial.hull.mesh!=null and
-		trial.hull.has_node("LoftMembers") and TrialSession.blueprint==launched,
+		trial.hull.has_node("LoftMembers") and TrialSession.blueprint==launched and
+		trial.hull.material_override.get_shader_parameter("custom_paint"),
 		"launch and first person use the edited shell and the actual deck") and ok
 	trial._toggle_pause()
 	var water_before: float = trial.ship.flood_volume_m3()

@@ -36,6 +36,9 @@ var mode := 0
 var modes := []
 var step := SpinBox.new()
 var elevation := SpinBox.new()
+var build_on_deck: Button
+var force_plane: CheckBox
+var hull_paint_row: HBoxContainer
 var dimensions := []
 var dock := []
 var cuts := []
@@ -151,6 +154,11 @@ func _ready() -> void:
 	elevation.size_flags_horizontal=Control.SIZE_SHRINK_BEGIN
 	step.custom_minimum_size.x=96
 	elevation.custom_minimum_size.x=104
+	if not special:
+		build_on_deck=_button(tools,"На палубу",_set_deck_plane)
+		build_on_deck.name="DeckBuildPlane"
+		build_on_deck.tooltip_text="Поставить строительную плоскость на верх обшивки посередине корпуса. Сетка не будет цепляться за детали."
+		build_on_deck.hide()
 	var mid := HBoxContainer.new()
 	mid.size_flags_vertical = SIZE_EXPAND_FILL
 	add_child(mid)
@@ -164,7 +172,8 @@ func _ready() -> void:
 	left.add_child(view)
 	_check(view,"Сетка",func(on):stage.visible_grid=on;stage.update_grid()).button_pressed = true
 	_check(view,"Рентген",func(on):stage.xray=on;_update())
-	_check(view,"Только Z",func(on):stage.plane_only=on).tooltip_text="Ставить на выбранной высоте, игнорируя грани блоков"
+	force_plane = _check(view,"Только Z",func(on):stage.plane_only=on)
+	force_plane.tooltip_text="Ставить на выбранной высоте, игнорируя грани блоков"
 	_check(view,"ЦТ / ЦВ",func(on):stage.marks.visible=on).tooltip_text="Оранжевый — центр тяжести, голубой — центр величины"
 	stage.marks.hide()
 	if not special:
@@ -255,6 +264,11 @@ func _ready() -> void:
 	glow.text = "Свечение"
 	row.add_child(whole)
 	row.add_child(glow)
+	if not special:
+		hull_paint_row=_row()
+		_button(hull_paint_row,"Верх корпуса",_paint_hull.bind(0))
+		_button(hull_paint_row,"Низ корпуса",_paint_hull.bind(1))
+		hull_paint_row.hide()
 	_section("Срез и симметрия")
 	_label(sidebar,"Ось     Срез            Зеркало    Центр, см")
 	for i in 3:
@@ -460,6 +474,9 @@ func _ints(raw: Dictionary) -> Dictionary:
 func load_data(hull: Dictionary, canonical: String, bridge) -> void:
 	ship = bridge
 	preview_hull = hull
+	if build_on_deck != null:
+		build_on_deck.visible=hull.get("lofted_shell",false)
+		hull_paint_row.visible=build_on_deck.visible
 	blueprint = canonical
 	var free_build: bool = hull.get("block_hull",false)
 	var length_m: float = 12.0 if hull.frames.is_empty() else hull.frames[-1].station-hull.frames[0].station
@@ -509,6 +526,21 @@ func load_data(hull: Dictionary, canonical: String, bridge) -> void:
 	if cladding != null:
 		cladding.visible = stage.has_steel_shell
 	_update()
+
+func _set_deck_plane() -> void:
+	var frames_now: Array = preview_hull.frames
+	var middle: Dictionary = frames_now[frames_now.size()>>1]
+	var top := 0.0
+	for p in middle.section:
+		top=maxf(top,p.y)
+	elevation.value=roundi(top*100)
+	choose(0)
+	force_plane.button_pressed=true
+
+func _paint_hull(zone: int) -> void:
+	var paint: Array = preview_hull.get("shell_paint",["6899b9","a35146"]).duplicate()
+	paint[zone]=palette.color.to_html(false)
+	edit_requested.emit({"kind":"shell_paint","paint":paint})
 
 func _fit_boxes(blocks: Array) -> void:
 	stage.fit_blocks(Select.bounds(blocks))

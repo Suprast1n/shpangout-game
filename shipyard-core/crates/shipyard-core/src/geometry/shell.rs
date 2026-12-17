@@ -91,6 +91,62 @@ impl Hull {
         self.validate()
     }
 
+    pub fn even_frame_spacing(&mut self) -> Result<()> {
+        if self.lofted_shell.is_none() || self.frames.len() < 3 {
+            return Err(CoreError::Invalid(
+                "для выравнивания нужно не меньше трёх шпангоутов",
+            ));
+        }
+        let count = self.frames.len() - 1;
+        let start = self.frames[0].station;
+        let pitch = (self.frames[count].station - start) / count as f64;
+        if pitch < 0.05 {
+            return Err(CoreError::Invalid(
+                "для этих шпангоутов не хватает длины корпуса",
+            ));
+        }
+        for (i, f) in self.frames.iter_mut().enumerate().take(count).skip(1) {
+            f.station = start + pitch * i as f64;
+        }
+        Ok(())
+    }
+
+    /// Автоматическая вставка в самый длинный пролёт, с интерполяцией
+    /// обоих контуров. Повторное нажатие не дробит один и тот же пролёт.
+    pub fn add_frame_in_largest_gap(&mut self) -> Result<()> {
+        if self.frames.len() < 2 || self.frames.len() >= 128 {
+            return Err(CoreError::Invalid(
+                "нужно от 2 до 127 шпангоутов для вставки",
+            ));
+        }
+        let i = (1..self.frames.len()).fold(1, |a, b| {
+            let span = |j: usize| self.frames[j].station - self.frames[j - 1].station;
+            if span(b) > span(a) + 1e-8 {
+                b
+            } else {
+                a
+            }
+        });
+        let (a, b) = (&self.frames[i - 1], &self.frames[i]);
+        if b.station - a.station < 0.10 - 1e-9 {
+            return Err(CoreError::Invalid(
+                "нет свободного пролёта: минимальная шпация 5 см",
+            ));
+        }
+        let mut f = a.clone();
+        f.station = (a.station + b.station) * 0.5;
+        f.section = a
+            .section
+            .iter()
+            .zip(&b.section)
+            .map(|(p, q)| p.lerp(*q, 0.5))
+            .collect();
+        f.plate_thickness = (a.plate_thickness + b.plate_thickness) * 0.5;
+        f.weld_quality = (a.weld_quality + b.weld_quality) * 0.5;
+        self.frames.insert(i, f);
+        Ok(())
+    }
+
     pub fn lofted_member_load(&self) -> (f64, [f64; 3]) {
         if self.lofted_shell.is_none() {
             return (0., [0.; 3]);
@@ -228,6 +284,48 @@ pub(super) fn cap(points: &[Point2D]) -> Result<Vec<[usize; 3]>> {
 mod tests {
     use super::*;
     use crate::{flooding::FloodingNetwork, geometry::is_watertight, hydrostatics::design_float};
+
+    #[test]
+    fn stations_can_be_redistributed_and_new_frames_fill_gaps() {
+        let mut h = Hull::from_json(include_str!(
+            "../../../../../shipyard-godot/blueprints/empty.json"
+        ))
+        .unwrap();
+        h.shape_shell(ShellSeed {
+            x0: -15.,
+            length: 30.,
+            z: 0.3,
+            height: 2.5,
+            stern: 0.8,
+            beam: 5.,
+            bow: 1.2,
+            count: 21,
+        })
+        .unwrap();
+        // Такой чертёж оставляла старая кнопка, делящая выбранный пролёт.
+        h.frames[11].station = h.frames[10].station + 0.0001;
+        let old = h.to_json().unwrap();
+        let contours: Vec<_> = h.frames.iter().map(|f| f.section.clone()).collect();
+        let mut loaded = Hull::from_json(&old).unwrap();
+        loaded.even_frame_spacing().unwrap();
+        assert_eq!(loaded.length(), 30.);
+        for (i, f) in loaded.frames.iter().enumerate() {
+            assert_eq!(f.station, -15. + 1.5 * i as f64);
+            assert_eq!(f.section, contours[i]);
+        }
+        let left = loaded.frames[0].section[2];
+        let right = loaded.frames[1].section[2];
+        loaded.add_frame_in_largest_gap().unwrap();
+        assert_eq!(loaded.frames[1].section[2], left.lerp(right, 0.5));
+        assert_eq!(loaded.frames[1].station, -14.25);
+        for _ in 0..19 {
+            loaded.add_frame_in_largest_gap().unwrap();
+        }
+        assert!(loaded
+            .stations()
+            .windows(2)
+            .all(|pair| (pair[1] - pair[0] - 0.75).abs() < 1e-10));
+    }
 
     #[test]
     fn rectangular_skin_matches_analytic_shell_area_and_weight() {

@@ -74,6 +74,10 @@ render_mode cull_disabled;
 #include "res://shaders/riveted_plating.gdshaderinc"
 uniform vec3 cut;
 uniform float opacity;
+uniform bool custom_paint = false;
+uniform float hull_paint_line = 1.0;
+uniform vec4 hull_upper : source_color;
+uniform vec4 hull_lower : source_color;
 varying vec3 ship;
 varying vec3 shell_normal;
 void vertex(){
@@ -83,7 +87,8 @@ void vertex(){
 void fragment(){
 	if(any(greaterThan(ship,cut+vec3(0.0001)))) discard;
 	ALBEDO = ship.z < 1.0 ? vec3(0.38,0.10,0.075) : vec3(0.14,0.32,0.48);
-	if(abs(ship.z-1.0)<0.035) ALBEDO=vec3(0.92,0.65,0.26);
+	if (custom_paint) ALBEDO = ship.z < hull_paint_line ? hull_lower.rgb : hull_upper.rgb;
+	else if(abs(ship.z-1.0)<0.035) ALBEDO=vec3(0.92,0.65,0.26);
 	if(riveted_steel) ALBEDO = steel_cladding(ALBEDO,ship,shell_normal);
 	ROUGHNESS = 0.6;
 	ALPHA = opacity;
@@ -218,6 +223,8 @@ func geometry(hull: Dictionary, mesh: ArrayMesh) -> void:
 	has_steel_shell = not is_shell_preview and mesh != null and not hull.frames.is_empty() and hull.frames.all(
 		func(f): return f.get("material",{}).get("name","") == "Сталь")
 	set_cladding_visible(show_cladding)
+	set_hull_colors(skin,hull)
+	set_hull_colors(opaque,hull)
 	var pts := PackedVector3Array()
 	for f in hull.frames:
 		for i in f.section.size():
@@ -231,6 +238,21 @@ func geometry(hull: Dictionary, mesh: ArrayMesh) -> void:
 		_box(pts,AABB(a,(b-a).max(Vector3.ONE*4)))
 	_lines(guides,pts,Color("90c5d889"))
 	update_grid()
+
+static func set_hull_colors(mat: ShaderMaterial, hull: Dictionary) -> void:
+	var paint: Array = hull.get("shell_paint",[])
+	var active := paint.size()==2
+	mat.set_shader_parameter("custom_paint",active)
+	if active:
+		mat.set_shader_parameter("hull_upper",Color(paint[0]))
+		mat.set_shader_parameter("hull_lower",Color(paint[1]))
+		var bottom := INF
+		var top := -INF
+		for f in hull.frames:
+			for p in f.section:
+				bottom=minf(bottom,p.y)
+				top=maxf(top,p.y)
+		mat.set_shader_parameter("hull_paint_line",lerpf(bottom,top,0.4))
 
 func _dot(parent: Node3D, p: Vector3, color: Color, radius: float) -> void:
 	var ball := MeshInstance3D.new()

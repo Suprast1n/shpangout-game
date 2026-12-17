@@ -75,6 +75,7 @@ func _ready() -> void:
 	if design.get("lofted_shell",false):
 		var steel := ShaderMaterial.new()
 		steel.shader=preload("res://shaders/lofted_steel.gdshader")
+		preload("res://scripts/bench/stage.gd").set_hull_colors(steel,design)
 		hull.material_override=steel
 		var profiles := preload("res://scripts/bench/loft_members.gd").new()
 		hull.add_child(profiles)

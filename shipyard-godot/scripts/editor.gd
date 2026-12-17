@@ -14,6 +14,7 @@ var view_choice := OptionButton.new()
 var plate_button := Button.new()
 var shape_view_button := Button.new()
 var stringer_button := Button.new()
+var fair_frames := Button.new()
 const BUILDS := {"Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors"}
 var plan := preload("res://scripts/interior_plan.gd").new()
 var hull_controls: Array[Control] = []
@@ -172,6 +173,12 @@ func _build_ui() -> void:
 	stringer_button.pressed.connect(func(): _edit_plan({"kind":"shell_stringers"}))
 	stringer_button.hide()
 	bar.add_child(stringer_button)
+	fair_frames.name="EvenFrameSpacing"
+	fair_frames.text="Выровнять шпации"
+	fair_frames.tooltip_text="Распределить шпангоуты равномерно от кормы до носа, сохранив их контуры и крайние станции."
+	fair_frames.pressed.connect(func(): _edit_plan({"kind":"shell_even"}))
+	fair_frames.hide()
+	bar.add_child(fair_frames)
 
 	var frow := HBoxContainer.new()
 	frow.add_theme_constant_override("separation", 6)
@@ -205,6 +212,7 @@ func _build_ui() -> void:
 	frow.add_child(_weld_spin)
 	var add_b := Button.new()
 	add_b.text = "+ шпангоут"
+	add_b.tooltip_text = "У цельного каркаса новая рама встаёт посередине самого длинного пролёта."
 	add_b.pressed.connect(add_frame)
 	frow.add_child(add_b)
 	var del_b := Button.new()
@@ -297,6 +305,10 @@ func _edit_plan(edit: Dictionary) -> void:
 				_view.selected_frame=selected_frame
 				_set_mode(0)
 				_status.text="Перетащите точки сечения, проверьте корпус в 3D, затем установите обшивку."
+			"shell_even":
+				_status.text="Шпангоуты распределены равномерно. Контуры сечений сохранены."
+			"shell_paint":
+				_status.text="Покраска листов корпуса сохранена."
 			"shell_stringers":
 				_set_mode(4)
 				_status.text="Продольные стрингеры установлены." if hull.get("lofted_stringers",false) else "Продольные стрингеры сняты."
@@ -432,16 +444,22 @@ func move_point(fi: int, pi: int, pos: Vector2, push_snapshot: bool = true) -> b
 func _on_station(v: float) -> void:
 	if hull.get("frames", []).is_empty():
 		return
-	_push_undo()
-	if _apply_edit({"kind": "frame_params", "frame": selected_frame, "station": v}):
-		# Сохраняем выбранный шпангоут после сортировки по станции.
-		for i in range(hull.frames.size()):
-			if absf(hull.frames[i].station - v) < 1e-9:
-				selected_frame = i
-				break
-		_sync_frame_ui()
-		_view.selected_frame = selected_frame
-		_view.queue_redraw()
+	var previous := canonical
+	if not _apply_edit({"kind": "frame_params", "frame": selected_frame, "station": v}):
+		_station_spin.set_value_no_signal(hull.frames[selected_frame].station)
+		return
+	undo_stack.append(previous)
+	if undo_stack.size() > UNDO_CAP:
+		undo_stack.pop_front()
+	redo_stack.clear()
+	# Сохраняем выбранный шпангоут после сортировки по станции.
+	for i in range(hull.frames.size()):
+		if absf(hull.frames[i].station - v) < 1e-9:
+			selected_frame = i
+			break
+	_sync_frame_ui()
+	_view.selected_frame = selected_frame
+	_view.queue_redraw()
 
 
 func _on_plate(v: float) -> void:
@@ -462,12 +480,22 @@ func add_frame() -> bool:
 	var frames: Array = hull.get("frames", [])
 	if frames.is_empty():
 		return false
-	var next_x: float = frames[selected_frame].station + 1.0
-	if selected_frame + 1 < frames.size():
-		next_x = (frames[selected_frame].station + frames[selected_frame + 1].station) * 0.5
-	_push_undo()
-	if not _apply_edit({"kind": "add_frame", "frame": selected_frame}):
+	var insert_after := selected_frame
+	if hull.has("lofted_shell"):
+		insert_after=0
+		for i in range(1,frames.size()-1):
+			if frames[i+1].station-frames[i].station > frames[insert_after+1].station-frames[insert_after].station+1e-8:
+				insert_after=i
+	var next_x: float = frames[insert_after].station + 1.0
+	if insert_after + 1 < frames.size():
+		next_x = (frames[insert_after].station + frames[insert_after + 1].station) * 0.5
+	var previous := canonical
+	if not _apply_edit({"kind": "add_frame", "frame": insert_after}):
 		return false
+	undo_stack.append(previous)
+	if undo_stack.size() > UNDO_CAP:
+		undo_stack.pop_front()
+	redo_stack.clear()
 	for i in range(hull.frames.size()):
 		if absf(hull.frames[i].station - next_x) < 1e-9:
 			selected_frame = i
@@ -508,6 +536,8 @@ func _sync_frame_ui() -> void:
 	plate_button.visible=hull.has("lofted_shell")
 	shape_view_button.visible=plate_button.visible
 	stringer_button.visible=plate_button.visible
+	fair_frames.visible=plate_button.visible
+	fair_frames.disabled=hull.frames.size()<3
 	stringer_button.text="Снять стрингеры" if hull.get("lofted_stringers",false) else "Добавить стрингеры"
 	plate_button.text="Снять обшивку" if hull.get("lofted_shell",false) else "Обшить сталью"
 	for i in 4:
@@ -523,6 +553,7 @@ func _sync_frame_ui() -> void:
 	if frames.is_empty():
 		return
 	var f: Dictionary = frames[selected_frame]
+	_station_spin.step=0.05 if plate_button.visible else 0.25
 	_station_spin.set_value_no_signal(f.station)
 	_plate_spin.set_value_no_signal(f.plate_thickness)
 	_weld_spin.set_value_no_signal(f.weld_quality)

@@ -1283,7 +1283,7 @@ impl ShipSim {
             }
         };
         let kind = edit.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-        let global = matches!(kind, "workbench" | "shell_seed" | "shell_plate" | "shell_stringers");
+        let global = matches!(kind, "workbench" | "shell_seed" | "shell_plate" | "shell_stringers" | "shell_even" | "shell_paint");
         let fi = if global || matches!(kind, "place" | "erase") {
             0
         } else {
@@ -1310,6 +1310,23 @@ impl ShipSim {
                     self.last_error = e.to_string();
                     return GString::new();
                 }
+            }
+            "shell_even" => {
+                if let Err(e) = hull.even_frame_spacing() {
+                    self.last_error = e.to_string();
+                    return GString::new();
+                }
+            }
+            "shell_paint" => {
+                if hull.lofted_shell != Some(true) {
+                    self.last_error = "сначала обшейте каркас сталью".into();
+                    return GString::new();
+                }
+                let paint: [String; 2] = match serde_json::from_value(edit["paint"].clone()) {
+                    Ok(paint) => paint,
+                    Err(e) => { self.last_error = format!("Покраска: {e}"); return GString::new(); }
+                };
+                hull.shell_paint = Some(paint);
             }
             "shell_stringers" => {
                 if hull.lofted_shell.is_none() {
@@ -1383,6 +1400,13 @@ impl ShipSim {
                         self.last_error = "станция должна быть конечна".to_string();
                         return GString::new();
                     }
+                    if hull.lofted_shell.is_some()
+                        && ((fi > 0 && st < hull.frames[fi - 1].station + 0.05 - 1e-9)
+                            || (fi + 1 < hull.frames.len() && st > hull.frames[fi + 1].station - 0.05 + 1e-9))
+                    {
+                        self.last_error = "не пересекайте соседние шпангоуты; оставьте не меньше 5 см".into();
+                        return GString::new();
+                    }
                     hull.frames[fi].station = st;
                 }
                 if let Some(t) = edit.get("plate").and_then(|v| v.as_f64()) {
@@ -1392,6 +1416,12 @@ impl ShipSim {
                     hull.frames[fi].weld_quality = w;
                 }
                 hull.frames.sort_by(|a, b| a.station.total_cmp(&b.station));
+            }
+            "add_frame" if hull.lofted_shell.is_some() => {
+                if let Err(e) = hull.add_frame_in_largest_gap() {
+                    self.last_error = e.to_string();
+                    return GString::new();
+                }
             }
             "add_frame" => {
                 let mut f = hull.frames[fi].clone();

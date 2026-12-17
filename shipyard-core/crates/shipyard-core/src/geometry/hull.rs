@@ -74,6 +74,9 @@ pub struct Hull {
     pub lofted_shell: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lofted_stringers: bool,
+    /// Два цвета: верх корпуса и подводная часть. Не участвуют в физике.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_paint: Option<[String; 2]>,
 }
 
 impl Hull {
@@ -87,11 +90,21 @@ impl Hull {
             block_hull: false,
             lofted_shell: None,
             lofted_stringers: false,
+            shell_paint: None,
         }
     }
 
     /// Проверка чертежа. Ошибки формулируются так, чтобы UI показал их человеку.
     pub fn validate(&self) -> Result<()> {
+        if self.shell_paint.as_ref().is_some_and(|paint| {
+            paint
+                .iter()
+                .any(|c| c.len() != 6 || !c.bytes().all(|b| b.is_ascii_hexdigit()))
+        }) {
+            return Err(CoreError::Invalid(
+                "цвет корпуса должен содержать шесть цифр RGB",
+            ));
+        }
         if let Some(w) = &self.workbench {
             w.validate()?;
         }
