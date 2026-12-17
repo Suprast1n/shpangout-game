@@ -396,8 +396,13 @@ func _exercise() -> void:
 		view.leak.pressed.emit()
 		var start_tick: int = trial.ship.tick()
 		view.skip_requested.emit(1)
-		await tree.process_frame
-		await tree.process_frame
+		# Перемотка теперь разбита по времени кадра. Проверяем точное число
+		# тиков после завершения, а не производительность конкретного раннера.
+		for frame in 240:
+			await tree.process_frame
+			if trial.skip_ticks == 0:
+				break
+		ok = ok and trial.skip_ticks==0 and not trial.ship.can_process()
 		ok = ok and trial.ship.tick()==start_tick+120 and view.boxes.has(0) and view.cells.size()==5
 		var water=JSON.parse_string(trial.ship.flooding_report())
 		ok = ok and water.total_water_m3>0.04 and water.total_water_m3<0.06
