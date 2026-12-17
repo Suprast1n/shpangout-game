@@ -308,7 +308,17 @@ func _exercise() -> void:
 	trial = tree.current_scene
 	trial._toggle_pause()
 	trial._set_weather(8, 90, 12)
-	trial.ship.advance_ticks(12)
+	var breach_id: int = trial.ship.make_breach(1,0.06,0.15)
+	trial.ship.advance_ticks(1200)
+	trial.inside.button.button_pressed=true
+	trial._update_hud()
+	var wet_motion = JSON.parse_string(trial.ship.flooding_report())
+	var section_data = trial.inside.section.cell
+	ok = ok and breach_id>=0 and trial.inside.section.visible and wet_motion.total_water_m3>0
+	ok = ok and absf(wet_motion.slosh_roll_knm)>1e-7 and section_data.transverse_z_m.size()==4
+	ok = ok and not is_equal_approx(section_data.transverse_z_m[0],section_data.transverse_z_m[2])
+	var resume_hash: String = trial.ship.state_hash()
+	var resume_report: String = trial.ship.flooding_report()
 	trial.save_button.pressed.emit()
 	var sandbox: String = trial.ship.trial_save()
 	trial._confirm_main_menu()
@@ -319,6 +329,9 @@ func _exercise() -> void:
 	trial = tree.current_scene
 	ok = ok and TrialSession.mode == "sandbox" and TrialSession.blueprint.is_empty()
 	ok = ok and trial.ship.trial_save() == sandbox and not trial.ship.can_process()
+	ok = ok and trial.ship.state_hash()==resume_hash and trial.ship.flooding_report()==resume_report
+	ok = ok and JSON.parse_string(trial.ship.replay_verify()).ok
+	print("P6: sloshing, transverse section and storm resume: ",ok)
 	trial.inside.button.button_pressed=true
 	ok = ok and trial.hull.material_override==trial.inside.shell_material
 	trial._load_weak_demo()

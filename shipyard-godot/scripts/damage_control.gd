@@ -455,8 +455,10 @@ func _update_dcc(s: Dictionary) -> void:
 	summary.text = txt
 
 	var comps: Array = f.get("compartments", [])
-	inside.refresh(true)
 	flood_plan.update_cells(comps)
+	if inside.visible:
+		inside.section.update_section(f,s.get("heel_deg",0.0),flood_plan.selected)
+		inside.refresh(true)
 	if _comp_rows.size() != comps.size():
 		_build_compartment_rows()
 	for i in range(mini(comps.size(), _comp_rows.size())):

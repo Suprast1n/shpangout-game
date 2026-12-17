@@ -6,6 +6,7 @@ var bounds := AABB()
 var shell_ids := {}
 var button := Button.new()
 var gauge := Label.new()
+var section := preload("res://scripts/slosh_section.gd").new()
 var panel: PanelContainer
 var pause := Button.new()
 var water := ShaderMaterial.new()
@@ -71,6 +72,7 @@ func controls(container: VBoxContainer) -> void:
 	gauge.add_theme_color_override("font_color",Color("89e9ff"))
 	gauge.add_theme_font_size_override("font_size",14)
 	gauge.hide()
+	container.add_child(section)
 
 func clear_view() -> void:
 	button.button_pressed=false
@@ -83,6 +85,7 @@ func _toggle(on: bool) -> void:
 	visible=on
 	pause.visible=on
 	gauge.visible=on
+	section.hide()
 	trial.hull.material_override=shell_material if on else original
 	trial.blocks.inspect_shell(painted if on else null)
 	trial.ocean.mesh.material.set_shader_parameter("inspecting",on)
@@ -93,7 +96,7 @@ func _toggle(on: bool) -> void:
 	trial.get_node("HUD/Panel").visible=not on
 	panel.position.x=16 if on else 394
 	if on:
-		refresh(true)
+		trial._update_hud()
 	else:
 		mesh=null
 		last_tick=-1
