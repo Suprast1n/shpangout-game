@@ -27,3 +27,36 @@ anti_aliasing/quality/msaa_3d=2
 [autoload]
 
 TrialSession="*res://scripts/trial_session.gd"
+
+
+[input]
+
+walk_left={
+"deadzone": 0.3,
+"events": [Object(InputEventKey,"physical_keycode":65)]
+}
+
+walk_right={
+"deadzone": 0.3,
+"events": [Object(InputEventKey,"physical_keycode":68)]
+}
+
+walk_forward={
+"deadzone": 0.3,
+"events": [Object(InputEventKey,"physical_keycode":87)]
+}
+
+walk_back={
+"deadzone": 0.3,
+"events": [Object(InputEventKey,"physical_keycode":83)]
+}
+
+walk_toggle={
+"deadzone": 0.3,
+"events": [Object(InputEventKey,"physical_keycode":70)]
+}
+
+walk_interact={
+"deadzone": 0.3,
+"events": [Object(InputEventKey,"physical_keycode":69)]
+}

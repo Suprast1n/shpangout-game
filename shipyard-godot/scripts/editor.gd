@@ -146,6 +146,11 @@ func _build_ui() -> void:
 	sim_b.text = "Спуск →"
 	sim_b.pressed.connect(handoff_to_simulation)
 	bar.add_child(sim_b)
+	var walk_b := Button.new()
+	walk_b.name = "LaunchAndWalk"
+	walk_b.text = "Спуск и прогулка"
+	walk_b.pressed.connect(handoff_to_simulation.bind(true))
+	bar.add_child(walk_b)
 
 	var frow := HBoxContainer.new()
 	frow.add_theme_constant_override("separation", 6)
@@ -655,7 +660,7 @@ func run_probe(seconds: float) -> Dictionary:
 
 
 ## Передача чертежа в greybox-сцену: проектная масса/KG + канонический JSON.
-func handoff_to_simulation() -> void:
+func handoff_to_simulation(walk := false) -> void:
 	_refresh_timer.stop()
 	refresh_panel()
 	if canonical == "" or design.is_empty():
@@ -664,7 +669,7 @@ func handoff_to_simulation() -> void:
 	if not ship.load_design(canonical) or not ship.attach_build():
 		_status.text = "Проверьте проект — " + ship.last_error()
 		return
-	var result := TrialSession.launch(canonical)
+	var result := TrialSession.launch(canonical, walk)
 	if result != OK:
 		_status.text = error_string(result)
 

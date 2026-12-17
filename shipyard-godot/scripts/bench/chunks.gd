@@ -18,6 +18,34 @@ static func pos(v: Vector3) -> Vector3:
 static func array(v: Vector3i) -> Array:
 	return [v.x,v.y,v.z]
 
+# Первая горизонтальная ось детали указывает, в какую сторону вести подъём.
+static func stair_direction(b: Dictionary) -> int:
+	var code := int(b.axes[0])
+	if absi(code) != 3:
+		return code
+	var size := xyz(b.size)
+	return 1 if size.x >= size.y else 2
+
+func _stairs(b: Dictionary, low: Vector3i, high: Vector3i) -> Array:
+	var result := []
+	var direction := stair_direction(b)
+	var axis := absi(direction)-1
+	var upper := xyz(b.at)+xyz(b.size)
+	var run := upper[axis]-low[axis]
+	var rise := upper.z-low.z
+	var count := clampi(ceili(rise / 18.),1,mini(48,run))
+	for i in count:
+		var a := low
+		var end := high
+		var first := roundi(float(run*i)/count)
+		var last := roundi(float(run*(i+1))/count)
+		a[axis] += first if direction > 0 else run-last
+		end[axis] = mini(high[axis],low[axis]+(last if direction > 0 else run-first))
+		end.z = mini(high.z,low.z+roundi(float(rise*(i+1))/count))
+		if (end-a).x>0 and (end-a).y>0 and end.z>a.z:
+			result.append([a,end,b.colors,b.glow,a,end])
+	return result
+
 func _init() -> void:
 	var shader := Shader.new()
 	shader.code = """
@@ -53,6 +81,9 @@ func sync(blocks: Array, cut: Vector3i, shell_ids := {}) -> void:
 			continue
 		if b.kind in ["door","hatch"]:
 			moving[int(b.id)] = [b,low,high]
+			continue
+		if b.kind=="stairs":
+			buckets["stairs%d" % int(b.id)] = _stairs(b,low,high)
 			continue
 		if b.kind in ["girder","beam","webframe","pillar"]:
 			if b.material=="wood":

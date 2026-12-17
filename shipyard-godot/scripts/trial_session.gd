@@ -8,17 +8,20 @@ var blueprint := ""
 var pending := ""
 var mode := "sandbox"
 var notice := ""
+var start_onboard := false
 
 func reset() -> void:
 	blueprint = ""
 	pending = ""
 	mode = "sandbox"
+	start_onboard = false
 
-func launch(json: String) -> Error:
+func launch(json: String, walk := false) -> Error:
 	var result := get_tree().change_scene_to_file(TRIAL)
 	if result == OK:
 		blueprint = json
 		mode = "editor"
+		start_onboard = walk
 	return result
 
 func save_trial(ship: Node) -> Error:
@@ -58,5 +61,6 @@ func resume_trial() -> Error:
 	var result := get_tree().change_scene_to_file(TRIAL)
 	if result == OK:
 		mode = data[1]
+		start_onboard = false
 		pending = data[2]
 	return result

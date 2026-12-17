@@ -1,0 +1,278 @@
+extends Node3D
+## Игрок и препятствия живут на том же ShipSim, что и видимый чертёж.
+## Движение персонажа не меняет массу судна, сохранение и морской replay.
+signal active_changed(active: bool)
+signal notice(text: String)
+
+const Grid := preload("res://scripts/bench/chunks.gd")
+const WALK_LAYER := 1 << 8
+const HEIGHT := 1.76
+const RADIUS := 0.25
+const EYE := 1.62
+const SPEED := 3.1
+const REACH := 2.5
+const SURFACES := ["block","solid","decor","window","beam","girder","webframe","pillar",
+	"battery","pump","motor","valve","display","sensor","switch","light","shaft"]
+
+var active := false
+var available := false
+var deck_candidates: Array[AABB] = []
+var deck_low := 0.0
+var door_state := {}
+var actor := CharacterBody3D.new()
+var view := Camera3D.new()
+var capsule := CapsuleShape3D.new()
+var overlay := CanvasLayer.new()
+var hint := Label.new()
+var orbit: Camera3D
+var ship: Node3D
+var drawing: Node3D
+var start_ticks := 0
+var previous_mouse := Input.MOUSE_MODE_VISIBLE
+var fall_speed := 0.0
+var last_message := ""
+var message_time := 0.0
+
+func setup(vessel: Node3D, orbit_camera: Camera3D, model: Node3D, parts: Array, skin: Mesh) -> void:
+	ship = vessel
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	orbit = orbit_camera
+	drawing = model
+	overlay.layer = 2
+	add_child(overlay)
+	var cross := Label.new()
+	overlay.add_child(cross)
+	cross.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cross.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	cross.text = "+"
+	var ribbon := Label.new()
+	overlay.add_child(ribbon)
+	ribbon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ribbon.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	ribbon.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	ribbon.offset_top = -50
+	ribbon.text = "WASD — ходьба · мышь — обзор · E — дверь или люк · F / Esc — обратно"
+	overlay.add_child(hint)
+	hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hint.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	hint.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	hint.offset_top = -76
+	hint.modulate = Color("a9e9df")
+	overlay.hide()
+
+	capsule.height = HEIGHT
+	capsule.radius = RADIUS
+	actor.collision_layer = 0
+	actor.collision_mask = WALK_LAYER
+	actor.platform_floor_layers = 0 # ShipSim уже несёт игрока своим трансформом.
+	actor.platform_wall_layers = 0
+	actor.floor_max_angle = deg_to_rad(58.)
+	actor.floor_snap_length = 0.19
+	actor.floor_constant_speed = true
+	add_child(actor)
+	var body_shape := CollisionShape3D.new()
+	body_shape.shape = capsule
+	body_shape.position.y = HEIGHT / 2.
+	actor.add_child(body_shape)
+	view.position.y = EYE
+	view.near = 0.035
+	view.fov = 77.0
+	actor.add_child(view)
+	# Сами коллизии строятся только по запросу, отдельно от морской физики.
+	_parts = parts
+	_skin = skin
+	available = parts.any(func(p): return p.kind in ["solid","block"])
+
+var _parts: Array = []
+var _skin: Mesh
+var _built := false
+
+func _body(parent: Node3D) -> StaticBody3D:
+	var body := StaticBody3D.new()
+	body.process_mode = Node.PROCESS_MODE_ALWAYS
+	body.collision_layer = WALK_LAYER
+	body.collision_mask = 0
+	parent.add_child(body)
+	return body
+
+func _shape(parent: StaticBody3D, shape: Shape3D, center := Vector3.ZERO) -> void:
+	var collider := CollisionShape3D.new()
+	collider.shape = shape
+	collider.position = center
+	parent.add_child(collider)
+
+func _box(body: StaticBody3D, lo: Vector3, hi: Vector3) -> void:
+	var shape := BoxShape3D.new()
+	shape.size = (hi - lo).abs()
+	_shape(body, shape, (lo + hi) / 2.)
+
+func _build() -> void:
+	_built = true
+	var fixed := _body(self)
+	var batches := {}
+	if _skin:
+		var concave := _skin.create_trimesh_shape()
+		if concave:
+			concave.backface_collision = true
+			_shape(fixed, concave)
+	for p in _parts:
+		var low: Vector3i = Grid.xyz(p.at)
+		var size: Vector3i = Grid.xyz(p.size)
+		var high := low + size
+		var lo: Vector3 = Grid.pos(Vector3(low))
+		var hi: Vector3 = Grid.pos(Vector3(high))
+		if p.kind in ["door","hatch"]:
+			var id := int(p.id)
+			if not drawing.joints.has(id):
+				continue
+			var pivot: Node3D = drawing.joints[id].node
+			var body := _body(pivot)
+			body.set_meta("opening", id)
+			_box(body, Vector3.ZERO, hi - lo)
+			if not door_state.has(id):
+				door_state[id] = {"open": p.active, "index": -1, "name": p.name}
+		elif p.kind == "stairs":
+			var axis: int = Grid.stair_direction(p)
+			var points := PackedVector3Array()
+			for ends in [0, 1]:
+				for side in [0, 1]:
+					var point := Vector3(low)
+					point[absi(axis) - 1] = high[absi(axis) - 1] if ends else low[absi(axis) - 1]
+					var across := 2 - absi(axis)
+					point[across] = high[across] if side else low[across]
+					point.z -= 3
+					points.append(Grid.pos(point))
+					point.z = high.z if bool(ends) == (axis > 0) else low.z
+					points.append(Grid.pos(point))
+			var ramp := ConvexPolygonShape3D.new()
+			ramp.points = points
+			_shape(fixed, ramp)
+		elif p.kind in SURFACES:
+			var key := Vector3i((lo / 12.).floor())
+			if not batches.has(key):
+				batches[key] = _body(self)
+			_box(batches[key], lo, hi)
+			if p.kind in ["block","solid"] and mini(size.x,size.y) >= 60:
+				deck_candidates.append(AABB(lo.min(hi), (hi-lo).abs()))
+				deck_low = minf(deck_low, lo.y)
+	deck_candidates.sort_custom(func(a: AABB, b: AABB):
+		if not is_equal_approx(a.end.y,b.end.y):
+			return a.end.y > b.end.y
+		return a.size.x * a.size.z > b.size.x * b.size.z)
+
+func set_openings(openings: Array) -> void:
+	for o in openings:
+		if o.get("component_id") != null and o.kind in ["door","hatch"]:
+			door_state[int(o.component_id)] = {"open": o.open, "index": int(o.index), "name": o.name}
+
+func request_start() -> void:
+	if active or start_ticks > 0:
+		return
+	if not available:
+		notice.emit("Для прогулки нужна палуба из деталей верстака.")
+		return
+	if not _built:
+		_build()
+	start_ticks = 2
+
+func stop() -> void:
+	start_ticks = 0
+	if not active:
+		return
+	active = false
+	overlay.hide()
+	orbit.make_current()
+	Input.mouse_mode = previous_mouse
+	active_changed.emit(false)
+
+func _exit_tree() -> void:
+	if active:
+		Input.mouse_mode = previous_mouse
+
+func _spawn() -> bool:
+	var space := get_world_3d().direct_space_state
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.collision_mask = WALK_LAYER
+	query.shape = capsule
+	# Точки берём из реальных верхних граней. Не телепортируем в другой корпус
+	# или в координату по умолчанию, если палубу некуда поставить.
+	for i in mini(128,deck_candidates.size()):
+		var deck := deck_candidates[i]
+		var inset := Vector3(RADIUS+0.025,0.,RADIUS+0.025)
+		for uv in [Vector2(0.5,0.5),Vector2(0.25,0.5),Vector2(0.75,0.5),
+				Vector2(0.5,0.25),Vector2(0.5,0.75),Vector2(0.25,0.25),Vector2(0.75,0.75)]:
+			var foot := Vector3(
+				lerpf(deck.position.x+inset.x,deck.end.x-inset.x,uv.x), deck.end.y+0.025,
+				lerpf(deck.position.z+inset.z,deck.end.z-inset.z,uv.y))
+			query.transform = Transform3D(global_basis.orthonormalized(),to_global(foot + Vector3.UP*HEIGHT/2.))
+			if not space.intersect_shape(query,1).is_empty():
+				continue
+			actor.position = foot
+			actor.rotation.y = -PI/2.
+			actor.velocity = Vector3.ZERO
+			view.rotation.x = 0.0
+			fall_speed = 0.0
+			message_time = 0.0
+			previous_mouse = Input.mouse_mode
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+			view.make_current()
+			overlay.show()
+			active = true
+			active_changed.emit(true)
+			return true
+	return false
+
+func look(relative: Vector2) -> void:
+	actor.rotate_y(-relative.x * 0.0025)
+	view.rotation.x = clampf(view.rotation.x - relative.y * 0.0025,-1.48,1.48)
+
+func _physics_process(delta: float) -> void:
+	if start_ticks > 0:
+		start_ticks -= 1
+		if start_ticks == 0 and not _spawn():
+			notice.emit("Не нашлось места для выхода на палубу: нужно свободное место над настилом.")
+		return
+	if not active:
+		return
+	var movement := Input.get_vector("walk_left","walk_right","walk_forward","walk_back")
+	var basis := actor.global_basis.orthonormalized()
+	actor.up_direction = basis.y
+	fall_speed = -0.5 if actor.is_on_floor() else maxf(-22., fall_speed-9.81*delta)
+	var plane := basis.x * movement.x + basis.z * movement.y
+	actor.velocity = plane*SPEED + basis.y*fall_speed
+	actor.move_and_slide()
+	if actor.position.y < deck_low-2.0:
+		stop()
+		notice.emit("Вы за бортом. F — снова выйти на палубу.")
+		return
+	var id := aimed_opening()
+	message_time -= delta
+	if message_time > 0.:
+		hint.text = last_message
+	elif door_state.has(id):
+		var door: Dictionary = door_state[id]
+		hint.text = "E · %s: %s" % ["закрыть" if door.open else "открыть",door.name]
+	else:
+		hint.text = ""
+
+func aimed_opening() -> int:
+	var origin := view.global_position
+	var ray := PhysicsRayQueryParameters3D.create(origin, origin-view.global_basis.z*REACH,WALK_LAYER)
+	var hit := get_world_3d().direct_space_state.intersect_ray(ray)
+	return int(hit.collider.get_meta("opening",-1)) if not hit.is_empty() else -1
+
+func interact() -> void:
+	var id := aimed_opening()
+	if not door_state.has(id):
+		return
+	var door: Dictionary = door_state[id]
+	if door.index < 0:
+		# На глухой декоративной границе гидравлического прохода может не быть.
+		door.open = not door.open
+		drawing._set_open(id,door.open)
+	elif not ship.can_process():
+		last_message = "Нажмите P, чтобы продолжить моделирование."
+		message_time = 2.0
+	elif ship.order_opening(door.index,not door.open,0.0):
+		last_message = "Открываю: " + door.name if not door.open else "Закрываю: " + door.name
+		message_time = 0.5

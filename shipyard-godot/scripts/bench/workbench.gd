@@ -358,6 +358,8 @@ func _ints(raw: Dictionary) -> Dictionary:
 		b.id = int(b.id)
 		if b.has("gauge_mm"):
 			b.gauge_mm = int(b.gauge_mm)
+		if b.has("door_gap_mm"):
+			b.door_gap_mm = int(b.door_gap_mm)
 		for k in ["at","size","axes"]:
 			b[k] = Grid.array(Grid.xyz(b[k]))
 	for l in d.links:

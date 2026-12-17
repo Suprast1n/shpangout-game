@@ -20,6 +20,8 @@ extends Node3D
 @onready var pending_label: Label = $HUD/DCC/Scroll/DCCBox/Pending
 @onready var log_view: RichTextLabel = $HUD/DCC/Scroll/DCCBox/Log
 
+var onboard := preload("res://scripts/onboard_walk.gd").new()
+var walk_button := Button.new()
 var inside := preload("res://scripts/flood_view.gd").new()
 var blocks := preload("res://scripts/bench/chunks.gd").new()
 var flood_plan := preload("res://scripts/flood_plan.gd").new()
@@ -72,6 +74,10 @@ func _ready() -> void:
 	inside.setup(self,flood_plan.panels)
 	if design.has("workbench"):
 		blocks.sync(design.workbench.blocks,Vector3i(2147483647,2147483647,2147483647),inside.shell_ids)
+	ship.add_child(onboard)
+	onboard.setup(ship,$Camera,blocks,design.get("workbench",{}).get("blocks",[]),hull.mesh)
+	onboard.active_changed.connect(_walk_visibility)
+	onboard.notice.connect(func(message): trial_notice.text = message; trial_notice.show())
 	summary.get_parent().add_child(flood_plan)
 	flood_plan.leak_requested.connect(func(index,area,z):
 		if ship.make_breach(index,area,z)<0:
@@ -100,6 +106,9 @@ func _ready() -> void:
 		trial_notice.show()
 	elif TrialSession.mode == "demo":
 		_load_weak_demo()
+	elif TrialSession.start_onboard:
+		onboard.request_start()
+	TrialSession.start_onboard = false
 
 func _start_new() -> bool:
 	var json := TrialSession.blueprint
@@ -127,6 +136,10 @@ func _start_new() -> bool:
 	return true
 
 func _process(delta: float) -> void:
+	if onboard.available and ship.is_broken():
+		onboard.stop()
+		onboard.available = false
+		walk_button.disabled = true
 	if skip_ticks>0:
 		skip_ticks-=ship.advance_ticks(mini(skip_ticks,240))
 		if skip_ticks==0:
@@ -144,23 +157,53 @@ func _physics_process(_delta: float) -> void:
 	if not ship.can_process():
 		return
 	var thrust := 0.0
-	if Input.is_key_pressed(KEY_W):
+	if not onboard.active and Input.is_physical_key_pressed(KEY_W):
 		thrust = 20000.0
-	elif Input.is_key_pressed(KEY_S) and not Input.is_key_pressed(KEY_CTRL):
+	elif not onboard.active and Input.is_physical_key_pressed(KEY_S) and not Input.is_key_pressed(KEY_CTRL):
 		thrust = -10000.0
 	var rudder := 0.0
-	if Input.is_key_pressed(KEY_A):
+	if not onboard.active and Input.is_physical_key_pressed(KEY_A):
 		rudder = -0.35
-	elif Input.is_key_pressed(KEY_D):
+	elif not onboard.active and Input.is_physical_key_pressed(KEY_D):
 		rudder = 0.35
 	ship.set_controls(thrust, rudder)
 	if _debris_built:
 		_sync_debris()
 
+func _walk_visibility(walking: bool) -> void:
+	if walking and inside.button.button_pressed:
+		inside.button.button_pressed = false
+	$HUD.visible = not walking
+
+func _walk_toggle() -> void:
+	if onboard.active:
+		onboard.stop()
+	else:
+		onboard.request_start()
+
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion and onboard.active:
+		onboard.look(event.relative)
+		get_viewport().set_input_as_handled()
+		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.ctrl_pressed and event.keycode == KEY_S:
 			_save()
+			return
+		if event.is_action_pressed("walk_toggle"):
+			_walk_toggle()
+			get_viewport().set_input_as_handled()
+			return
+		if onboard.active:
+			if event.is_action_pressed("walk_interact"):
+				onboard.interact()
+			elif event.keycode == KEY_ESCAPE:
+				onboard.stop()
+			elif event.keycode == KEY_P:
+				_toggle_pause()
+			else:
+				return
+			get_viewport().set_input_as_handled()
 			return
 		if event.keycode == KEY_V:
 			if not inside.button.disabled:
@@ -255,6 +298,12 @@ func _build_trial_controls() -> void:
 	weather_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	weather_label.add_theme_font_size_override("font_size", 14)
 	inside.controls(column)
+	walk_button.text = "На борт · F"
+	walk_button.focus_mode = Control.FOCUS_NONE
+	walk_button.disabled = not onboard.available
+	walk_button.tooltip_text = "Вид от первого лица на палубах собственной постройки"
+	walk_button.pressed.connect(_walk_toggle)
+	column.add_child(walk_button)
 	column.add_child(weather_label)
 	trial_notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	trial_notice.add_theme_color_override("font_color", Color("#7AEDD1"))
@@ -479,6 +528,7 @@ func _update_dcc(s: Dictionary) -> void:
 			row["info"].text += " · ПБ %.0f%%" % (c.bulkhead_load * 100.0)
 
 	blocks.update_joints(f.get("openings",[]))
+	onboard.set_openings(f.get("openings",[]))
 	var openings: Array = f.get("openings", []).filter(func(o): return o.kind not in ["passage", "gunwale"])
 	if openings.size() != _open_count:
 		_rebuild_opening_rows(openings)
@@ -737,6 +787,9 @@ func _load_weak_demo() -> void:
 	trial_notice.hide()
 	inside.clear_view()
 	TrialSession.mode = "demo"
+	onboard.stop()
+	onboard.available = false
+	walk_button.disabled = true
 	blocks.hide()
 	flood_plan.cells.clear()
 	flood_plan.panels.clear()

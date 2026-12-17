@@ -29,6 +29,9 @@ func inspect(box: AABB, panel: Control) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if not current:
+		_dragging = false
+		return
 	if event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_LEFT or event.button_index == MOUSE_BUTTON_RIGHT:
 			_dragging = event.pressed
