@@ -18,8 +18,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let base = w
         .blocks
         .iter_mut()
-        .find(|b| b.at[2] == 0 && b.size == [1824, 620, 12])
+        .find(|b| b.at[2] == 0 && matches!(b.size, [1824, 620, 12] | [3624, 620, 12]))
         .ok_or("ожидалось днище примера «Три отсека»")?;
+    let bay_cm = (base.size[0] - 24) / 3;
+    let half = bay_cm as f64 / 200.;
     let hz = if mode.ends_with("fine") { 240 } else { 120 };
     match mode.as_str() {
         "light" => base.kind = Component::Block,
@@ -27,9 +29,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Облегчаем корму до первой переборки, не меняя габаритов.
             let mut rest = base.clone();
             rest.id = serial;
-            rest.at[0] = -302;
-            rest.size[0] -= 610;
-            base.size[0] = 610;
+            rest.at[0] = -bay_cm / 2 - 2;
+            rest.size[0] -= bay_cm + 10;
+            base.size[0] = bay_cm + 10;
             base.material = Stock::Aluminum;
             w.blocks.push(rest);
         }
@@ -50,7 +52,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let inlet = net
         .compartments
         .iter()
-        .position(|c| (c.center().x + 6.02).abs() < 0.01 && c.y_center.abs() < 0.01)
+        .position(|c| {
+            c.contains_x(-2. * half - 0.02) && c.y_center.abs() <= c.breadth * 0.5 && c.base_z < 0.2
+        })
         .ok_or("нет ячейки для пробоины")?;
     let hole = net.breach(inlet, 0.02, 0.2);
     eprintln!(
@@ -60,6 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     w = w
         .with_flooding(net, ImpactMaterials::default())
         .with_structure(vec![])?;
+    let mut logged = hole + 1;
     let mut started = [false; 6];
     let mut balance = 0.;
     let mut max_err: f64 = 0.;
@@ -80,16 +85,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         w.step();
         let n = w.flooding.as_ref().unwrap();
+        // В шторм приток через разрыв нельзя приписывать переливу через переборку.
+        for o in n.openings.iter().skip(logged) {
+            if o.kind == OpeningKind::Breach {
+                eprintln!(
+                    "t={:.4} {}  площадь {:.3} м²  {:?} → {:?}",
+                    tick as f64 / hz as f64,
+                    o.name,
+                    o.area,
+                    o.a,
+                    o.b
+                );
+            }
+        }
+        logged = n.openings.len();
         let (heel, trim) = w.attitude();
         let mut v = [0.; 4];
         let mut q = [0.; 5];
         let bay = |idx: usize| {
             let x = n.compartments[idx].center().x;
-            if x < -3.02 {
+            if x < -half - 0.02 {
                 0
-            } else if x.abs() < 3. {
+            } else if x.abs() < half {
                 1
-            } else if x > 3.02 {
+            } else if x > half + 0.02 {
                 2
             } else {
                 3
@@ -102,7 +121,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Независимая сверка притока с моря прямо в нос или на вторую стенку.
             for (p, r, rate) in [(o.a, o.b, o.moved), (o.b, o.a, -o.moved)] {
                 if let (Port::Sea, Port::Compartment(j)) = (p, r) {
-                    if n.compartments[j].center().x > 3. {
+                    if n.compartments[j].center().x > half {
                         q[4] += rate.max(0.);
                     }
                 }
