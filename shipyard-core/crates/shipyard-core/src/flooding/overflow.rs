@@ -47,7 +47,7 @@ impl FloodingNetwork {
                 }
                 let c = &self.compartments[next];
                 let sill = self.sill(o);
-                let downstream = self.surface(next).elevation.max(sill)
+                let downstream = self.level_at(next, self.opening_center(o)).max(sill)
                     + c.air_head(self.is_vented(next), self.rho);
                 if downstream >= head {
                     continue;
@@ -63,6 +63,10 @@ impl FloodingNetwork {
                     .min(q.abs());
                 let volume = (rate * h).min(c.free_volume());
                 self.compartments[next].water += volume;
+                if self.inertial {
+                    self.surfaces[next] =
+                        self.compartments[next].water_surface(self.surface_normal(next));
+                }
                 let mut cursor = next;
                 while cursor != first {
                     let Some((prev, edge, direction)) = parent[cursor] else {

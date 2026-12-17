@@ -73,6 +73,61 @@ fn main() {
     };
 
     {
+        // Ступень крена. Через половину затухающего периода достигается
+        // первый экстремум. Эталон по логарифмическому декременту.
+        use shipyard_core::hydrostatics::Vec3;
+        let mut n = FloodingNetwork::new(0.);
+        n.spatial = true;
+        n.inertial = true;
+        n.add_compartment(Compartment::new("Трюм", 4., 6., 0., 3.).with_water(24.));
+        n.step(1. / 120.);
+        n.sample_sea(Vec3::new(0., -0.06, 1.).normalize(), |_| 0.);
+        let zeta = 0.12_f64;
+        let pi = std::f64::consts::PI;
+        let period = (4. * pi * 6. / (GRAVITY * (pi / 6.).tanh() * (1. - zeta * zeta))).sqrt();
+        let ratio = (-pi * zeta / (1. - zeta * zeta).sqrt()).exp();
+        let y = 6. * 6. * 0.06 / 12.;
+        n.run(period * 0.5, period / 480.);
+        add(
+            "Инерция воды",
+            "центр Y · первый максимум",
+            "м",
+            n.surface(0).centroid.y,
+            y * (1. + ratio),
+            1e-10,
+        );
+        // Высота центра клина меняется на B²(s²−s₀²)/(24h).
+        let slope = 0.06 * (1. + ratio);
+        let dz = 36. * (slope.powi(2) - 0.06_f64.powi(2)) / 24.;
+        add(
+            "Инерция воды",
+            "добавочный момент при первом набеге",
+            "Н·м",
+            n.slosh_roll_nm(),
+            24. * RHO_SEAWATER * GRAVITY * (y * ratio + 0.06 * dz) / 1.0036_f64.sqrt(),
+            1e-6,
+        );
+        n.run(period * 0.5, period / 480.);
+        add(
+            "Инерция воды",
+            "центр Y · первый минимум",
+            "м",
+            n.surface(0).centroid.y,
+            y * (1. - ratio.powi(2)),
+            1e-10,
+        );
+        n.run(120., 1. / 120.);
+        add(
+            "Инерция воды",
+            "момент от поперечного смещения в покое",
+            "Н·м",
+            n.surface(0).centroid.y * n.total_water() * n.rho * GRAVITY * n.up.z,
+            y * 24. * RHO_SEAWATER * GRAVITY * n.up.z,
+            1e-4,
+        );
+    }
+
+    {
         use shipyard_core::geometry::{panel_load, Part, Stock, Tool};
         let floor = Part {
             kind: Tool::Floor,

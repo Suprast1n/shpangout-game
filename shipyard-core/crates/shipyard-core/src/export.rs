@@ -122,6 +122,8 @@ pub struct BlackBoxReportDto {
 /// Схема отсеков для Damage Control Console.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FloodingSnapshot {
+    #[serde(default)]
+    pub slosh_roll_knm: Option<f64>,
     pub time_s: f64,
     pub sea_level_m: f64,
     pub total_water_m3: f64,
@@ -243,6 +245,10 @@ pub struct CompartmentDto {
     /// Свободная поверхность у торцов ячейки на её средней линии Y.
     #[serde(default)]
     pub surface_z_m: [f64; 2],
+    /// Свободная поверхность на миделе ячейки от ЛБ к ПБ, затем
+    /// равновесный уровень в тех же двух точках для сравнения.
+    #[serde(default)]
+    pub transverse_z_m: [f64; 4],
     pub index: usize,
     pub name: String,
     pub level_m: f64,
@@ -470,6 +476,7 @@ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> Floodi
         submerged_volume,
     );
     FloodingSnapshot {
+        slosh_roll_knm: (net.inertial && net.spatial).then(|| net.slosh_roll_nm() * 0.001),
         time_s: net.time,
         sea_level_m: net.sea_level,
         total_water_m3: net.total_water(),
@@ -482,9 +489,33 @@ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> Floodi
             .iter()
             .map(|c| CompartmentDto {
                 smoke_g: net.compartments[c.index].smoke_kg * 1000.,
+                transverse_z_m: {
+                    let cell = &net.compartments[c.index];
+                    if !net.spatial
+                        || net.up.z <= 1e-6
+                        || cell.water <= 0.
+                        || cell.free_volume() <= 0.
+                    {
+                        [cell.level(); 4]
+                    } else {
+                        let still = cell.water_surface(net.up);
+                        let z = |n: crate::hydrostatics::Vec3, head: f64, sign: f64| {
+                            let y = cell.y_center + sign * cell.breadth * 0.5;
+                            (head - n.x * cell.center().x - n.y * y) / n.z
+                        };
+                        let normal = net.surface_normal(c.index);
+                        let head = net.surface(c.index).elevation;
+                        [
+                            z(normal, head, -1.),
+                            z(normal, head, 1.),
+                            z(net.up, still.elevation, -1.),
+                            z(net.up, still.elevation, 1.),
+                        ]
+                    }
+                },
                 surface_z_m: {
                     let cell = &net.compartments[c.index];
-                    let up = net.up;
+                    let up = net.surface_normal(c.index);
                     if !net.spatial || up.z <= 1e-6 || cell.water <= 0. || cell.free_volume() <= 0.
                     {
                         [cell.level(); 2]

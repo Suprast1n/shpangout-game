@@ -18,7 +18,7 @@ impl FloodingNetwork {
                 } else if c.free_volume() <= 1e-10 {
                     f64::INFINITY
                 } else {
-                    self.surface(i).elevation
+                    self.level_at(i, self.opening_center(o))
                 }
             }
         };

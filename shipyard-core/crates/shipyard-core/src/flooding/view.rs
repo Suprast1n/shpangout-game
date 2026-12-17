@@ -16,26 +16,31 @@ impl FloodingNetwork {
     /// объём замкнут. Струи служат только для указания направления перелива.
     pub fn water_triangles(&self) -> Vec<WaterVertex> {
         let mut out = Vec::new();
-        let up = if self.spatial { self.up } else { Vec3::z() };
         for (i, c) in self.compartments.iter().enumerate() {
             if c.water > 0. {
-                clip_cell(&mut out, c, up, self.surface(i).elevation);
+                clip_cell(
+                    &mut out,
+                    c,
+                    self.surface_normal(i),
+                    self.surface(i).elevation,
+                );
             }
         }
         for o in &self.openings {
             if o.moved.abs() > 1e-8 {
-                self.spill(&mut out, o, up);
+                self.spill(&mut out, o);
             }
         }
         out
     }
 
-    fn spill(&self, out: &mut Vec<WaterVertex>, o: &Opening, up: Vec3) {
+    fn spill(&self, out: &mut Vec<WaterVertex>, o: &Opening) {
         let (src, dst) = if o.moved > 0. { (o.a, o.b) } else { (o.b, o.a) };
         let Port::Compartment(j) = dst else {
             return;
         };
         let receiver = &self.compartments[j];
+        let up = self.surface_normal(j);
         // Без положения наружной пробоины неизвестно, с какого борта
         // рисовать струю. Масса воды в ячейке видна в любом случае.
         if o.xy.is_none() && src == Port::Sea {
@@ -86,7 +91,7 @@ impl FloodingNetwork {
                         + ((edge[0] - previous[0]).norm() + (edge[1] - previous[1]).norm()) * 0.5;
                     let a = |p, s: f64, y| WaterVertex {
                         position: p,
-                        normal: up,
+                        normal: up.normalize(),
                         uv: [s as f32, y],
                     };
                     let quad = [
@@ -144,7 +149,7 @@ fn clip_cell(out: &mut Vec<WaterVertex>, c: &Compartment, up: Vec3, head: f64) {
     if lid.len() >= 3 {
         let center = lid.iter().sum::<Vec3>() / lid.len() as f64;
         let u = (lid[0] - center).normalize();
-        let v = up.cross(&u);
+        let v = up.normalize().cross(&u);
         lid.sort_by(|p, q| {
             let angle = |r: &Vec3| (r - center).dot(&v).atan2((r - center).dot(&u));
             angle(p).total_cmp(&angle(q))

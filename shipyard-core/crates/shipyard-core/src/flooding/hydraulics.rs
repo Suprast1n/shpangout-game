@@ -9,7 +9,7 @@ impl FloodingNetwork {
             self.surfaces
                 .get(i)
                 .copied()
-                .unwrap_or_else(|| c.water_surface(self.up))
+                .unwrap_or_else(|| c.water_surface(self.surface_normal(i)))
         } else {
             let mut centroid = c.center();
             centroid.z = (c.base_z + c.level()) * 0.5;
@@ -23,8 +23,9 @@ impl FloodingNetwork {
     pub(super) fn refresh_surfaces(&mut self) {
         if self.spatial {
             self.surfaces.clear();
-            self.surfaces
-                .extend(self.compartments.iter().map(|c| c.water_surface(self.up)));
+            for (i, c) in self.compartments.iter().enumerate() {
+                self.surfaces.push(c.water_surface(self.surface_normal(i)));
+            }
         }
     }
 
@@ -50,7 +51,7 @@ impl FloodingNetwork {
     }
 
     // Глубина над нижней кромкой и избыточный напор воздуха.
-    fn heads(&self, p: Port, sill: f64, wave: f64) -> (f64, f64) {
+    fn heads(&self, p: Port, sill: f64, wave: f64, at: Vec3) -> (f64, f64) {
         match p {
             Port::Sea => ((self.sea_level + wave - sill).max(0.), 0.),
             Port::Compartment(i) => {
@@ -58,7 +59,7 @@ impl FloodingNetwork {
                 let depth = if c.water <= 0. {
                     0.
                 } else {
-                    (self.surface(i).elevation - sill).max(0.)
+                    (self.level_at(i, at) - sill).max(0.)
                 };
                 (depth, c.air_head(self.is_vented(i), self.rho))
             }
@@ -67,8 +68,8 @@ impl FloodingNetwork {
 
     pub(super) fn local_flow(&self, o: &Opening) -> f64 {
         let sill = self.sill(o);
-        let (a, pa) = self.heads(o.a, sill, o.wave);
-        let (b, pb) = self.heads(o.b, sill, o.wave);
+        let (a, pa) = self.heads(o.a, sill, o.wave, self.opening_center(o));
+        let (b, pb) = self.heads(o.b, sill, o.wave, self.opening_center(o));
         let dz = self.up.z.abs() * o.span;
         let area = o.effective_area();
         let scale = o.cd * area * (2. * GRAVITY).sqrt();
@@ -105,8 +106,8 @@ impl FloodingNetwork {
                 continue;
             }
             let z = self.up.dot(&self.opening_center(o));
-            let (a, pa) = self.heads(o.a, z, o.wave);
-            let (b, pb) = self.heads(o.b, z, o.wave);
+            let (a, pa) = self.heads(o.a, z, o.wave, self.opening_center(o));
+            let (b, pb) = self.heads(o.b, z, o.wave, self.opening_center(o));
             let pressure = self.rho * GRAVITY * (a - b + pa - pb).abs();
             if pressure >= crack && !o.cracked {
                 self.history.push((
@@ -129,11 +130,15 @@ impl FloodingNetwork {
         }
     }
 
-    pub(super) fn wall_sill(&self, i: usize) -> f64 {
+    pub(super) fn wall_point(&self, i: usize) -> Vec3 {
         let b = &self.bulkheads[i];
         let mut p = (self.compartments[b.a].center() + self.compartments[b.b].center()) * 0.5;
         p.z = b.z;
-        self.up.dot(&p)
+        p
+    }
+
+    pub(super) fn wall_sill(&self, i: usize) -> f64 {
+        self.up.dot(&self.wall_point(i))
     }
 
     pub fn wall_head(&self, i: usize) -> f64 {
@@ -142,8 +147,8 @@ impl FloodingNetwork {
             return self.compartments[b.a].level() - self.compartments[b.b].level();
         }
         let z = self.wall_sill(i);
-        let (a, pa) = self.heads(Port::Compartment(b.a), z, 0.);
-        let (b, pb) = self.heads(Port::Compartment(b.b), z, 0.);
+        let (a, pa) = self.heads(Port::Compartment(b.a), z, 0., self.wall_point(i));
+        let (b, pb) = self.heads(Port::Compartment(b.b), z, 0., self.wall_point(i));
         a - b + pa - pb
     }
 

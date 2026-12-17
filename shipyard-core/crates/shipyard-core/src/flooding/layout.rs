@@ -14,6 +14,7 @@ impl FloodingNetwork {
     pub fn fit_interior(&mut self, hull: &Hull, draft: f64, layout: Layout) -> Result<()> {
         self.fit_dry_layout(hull, draft)?;
         self.spatial = true;
+        self.inertial = true;
         let n = self.compartments.len();
         if n < 2 {
             return Err(CoreError::Invalid(

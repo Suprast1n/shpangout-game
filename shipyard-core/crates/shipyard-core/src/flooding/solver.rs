@@ -4,6 +4,7 @@
 //! число подшагов вычисляется из величин (не из времени), лимит подшагов постоянен.
 
 use super::{BulkheadState, Compartment, FloodingNetwork, Opening, OpeningKind, Port};
+use crate::hydrostatics::Vec3;
 use crate::GRAVITY;
 use serde::{Deserialize, Serialize};
 
@@ -118,12 +119,12 @@ impl FloodingNetwork {
 
     /// Доступная для перетекания вода на стороне-доноре, м³.
     #[inline]
-    fn donor_available(&self, p: Port, z: f64) -> f64 {
+    fn donor_available(&self, p: Port, z: f64, at: Vec3) -> f64 {
         match p {
             Port::Sea => f64::INFINITY,
             Port::Compartment(i) if self.spatial => {
                 let c = &self.compartments[i];
-                (c.water - c.below(self.up, z)).max(0.)
+                (c.water - c.below(self.surface_normal(i), z + self.plane_offset(i, at))).max(0.)
             }
             Port::Compartment(i) => self.compartments[i].water_above(z),
         }
@@ -139,7 +140,7 @@ impl FloodingNetwork {
 
     /// На открытом проходе поток за один шаг не должен менять знак
     /// перепада высот. Особенно важно над узким верхом переборки.
-    fn equalization_limit(&self, a: Port, b: Port, dv: f64) -> f64 {
+    fn equalization_limit(&self, a: Port, b: Port, dv: f64, at: Vec3) -> f64 {
         let (Port::Compartment(i), Port::Compartment(j)) = (a, b) else {
             return dv;
         };
@@ -147,12 +148,14 @@ impl FloodingNetwork {
         if !self.is_vented(i) || !self.is_vented(j) {
             return dv;
         }
-        let (ha, hb) = (self.surface(i).elevation, self.surface(j).elevation);
+        let (ha, hb) = (self.level_at(i, at), self.level_at(j, at));
         let target = (ha * p.plan_area() + hb * r.plan_area()) / (p.plan_area() + r.plan_area());
         // Клиппинг учитывает клин воды при крене и дифференте.
         // Если уровень ниже дна приёмника, свободное падение не ограничиваем.
-        let left = (p.water - p.below(self.up, target)) * dv.signum();
-        let right = (r.below(self.up, target) - r.water) * dv.signum();
+        let left = (p.water - p.below(self.surface_normal(i), target + self.plane_offset(i, at)))
+            * dv.signum();
+        let right = (r.below(self.surface_normal(j), target + self.plane_offset(j, at)) - r.water)
+            * dv.signum();
         if left <= 0. || right <= 0. {
             return dv;
         }
@@ -160,14 +163,14 @@ impl FloodingNetwork {
     }
 
     /// Перенос объёма с ограничением по донору и приёмнику. Возвращает перенесённый объём.
-    fn transfer(&mut self, a: Port, b: Port, mut dv: f64, z: f64) -> f64 {
+    fn transfer(&mut self, a: Port, b: Port, mut dv: f64, z: f64, at: Vec3) -> f64 {
         if dv > 0.0 {
             dv = dv
-                .min(self.donor_available(a, z))
+                .min(self.donor_available(a, z, at))
                 .min(self.receiver_free(b));
         } else if dv < 0.0 {
             dv = -((-dv)
-                .min(self.donor_available(b, z))
+                .min(self.donor_available(b, z, at))
                 .min(self.receiver_free(a)));
         } else {
             return 0.0;
@@ -193,6 +196,7 @@ impl FloodingNetwork {
             return events;
         }
 
+        self.advance_slosh(dt);
         for o in &mut self.openings {
             o.moved = 0.;
         }
@@ -238,12 +242,17 @@ impl FloodingNetwork {
                 let q = self.opening_flow(&o);
                 if q != 0.0 {
                     let dv = if self.spatial {
-                        self.equalization_limit(o.a, o.b, q * h)
+                        self.equalization_limit(o.a, o.b, q * h, self.opening_center(&o))
                     } else {
                         q * h
                     };
-                    let moved =
-                        self.transfer(o.a, o.b, dv, if self.spatial { self.sill(&o) } else { o.z });
+                    let moved = self.transfer(
+                        o.a,
+                        o.b,
+                        dv,
+                        if self.spatial { self.sill(&o) } else { o.z },
+                        self.opening_center(&o),
+                    );
                     let moved = if moved == 0. && self.spatial {
                         self.overflow(k, q, h, dt)
                     } else {
@@ -252,7 +261,8 @@ impl FloodingNetwork {
                     if self.spatial && moved != 0. {
                         for port in [o.a, o.b] {
                             if let Port::Compartment(i) = port {
-                                self.surfaces[i] = self.compartments[i].water_surface(self.up);
+                                self.surfaces[i] =
+                                    self.compartments[i].water_surface(self.surface_normal(i));
                             }
                         }
                     }
@@ -284,6 +294,7 @@ impl FloodingNetwork {
                         Port::Compartment(b),
                         q * h,
                         if self.spatial { self.wall_sill(k) } else { z },
+                        self.wall_point(k),
                     );
                 }
             }
@@ -300,7 +311,7 @@ impl FloodingNetwork {
                 } else {
                     self.compartments[p.from].base_z
                 };
-                let moved = self.transfer(from, p.to, cap * h, z);
+                let moved = self.transfer(from, p.to, cap * h, z, Vec3::zeros());
                 self.energy_j += p.power_w * power_factor * h;
                 if moved <= 0.0 {
                     continue;

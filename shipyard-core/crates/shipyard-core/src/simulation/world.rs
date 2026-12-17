@@ -981,7 +981,17 @@ impl ShipWorld {
                 .transform_vector(&Vec3::new(0.0, 0.0, yaw));
         }
 
+        let before = self.body;
         self.integrate_loaded(dt, force, torque);
+        if let Some(net) = self.flooding.as_mut().filter(|n| n.inertial && n.spatial) {
+            let local = |v: Vec3| self.body.orientation.inverse_transform_vector(&v);
+            net.slosh.drive(
+                local((self.body.velocity - before.velocity) / dt),
+                local((self.body.angular_velocity - before.angular_velocity) / dt),
+                local(self.body.angular_velocity),
+                self.mass.cg(),
+            );
+        }
         self.clock.tick += 1;
         self.last_hydro = h;
         let (heel, trim) = self.attitude();
@@ -1050,6 +1060,9 @@ impl ShipWorld {
                 if c.smoke_kg > 0. {
                     mix(c.smoke_kg.to_bits());
                 }
+            }
+            if net.inertial && net.spatial {
+                net.slosh.hash_into(&mut mix);
             }
             mix(net.time.to_bits());
             mix(net.openings.len() as u64);
@@ -1141,6 +1154,46 @@ mod tests {
         let c = Damping::heave_fraction(mass, RHO_SEAWATER, L * B, damping_zeta);
         w.damping.linear.z = c;
         w
+    }
+
+    #[test]
+    fn slosh_alters_roll_and_matches_the_weight_moment() {
+        let run = |enabled| {
+            let mut n = FloodingNetwork::new(1.);
+            n.spatial = true;
+            n.inertial = enabled;
+            n.add_compartment(
+                crate::flooding::Compartment::new("Трюм", 6., 5.6, 0.1, 2.7)
+                    .at_x(-3.)
+                    .with_water(23.52),
+            );
+            let mut w = world(0.25).with_flooding(n, ImpactMaterials::default());
+            w.damping.angular = Vec3::new(3075000., 3075000., 1230000.);
+            w.set_wave_field(WaveField::monochromatic(
+                25.,
+                std::f64::consts::FRAC_PI_2,
+                0.3,
+                0.,
+                0.,
+            ));
+            w
+        };
+        let mut a = run(true);
+        let mut b = run(false);
+        let mut max_difference = 0.0_f64;
+        let mut max_moment = 0.0_f64;
+        for _ in 0..2400 {
+            a.step();
+            b.step();
+            let n = a.flooding.as_ref().unwrap();
+            assert_eq!(n.total_water(), 23.52);
+            let d = n.surface(0).centroid - n.compartments[0].water_surface(n.up).centroid;
+            let expected = (d.y * n.up.z - d.z * n.up.y) * 23.52 * RHO_SEAWATER * GRAVITY;
+            assert!((n.slosh_roll_nm() - expected).abs() < 1e-7);
+            max_moment = max_moment.max(expected.abs());
+            max_difference = max_difference.max((a.attitude().0 - b.attitude().0).abs());
+        }
+        assert!(max_difference > 0.005 && max_moment > 10000.);
     }
 
     #[test]
