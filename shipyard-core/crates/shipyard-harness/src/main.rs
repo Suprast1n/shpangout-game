@@ -129,6 +129,7 @@ fn main() {
         let b = Block {
             id: 1,
             kind: Component::Block,
+            gauge_mm: 6,
             at: [100, 0, 0],
             size: [25, 100, 100],
             axes: [1, 2, 3],
@@ -140,6 +141,91 @@ fn main() {
             active: false,
         };
         add("верфь", "лист стали 4 мм, 1 м²", "кг", b.mass(), 31.4, 1e-9);
+        let beam = Block {
+            kind: Component::Beam,
+            at: [-10, -300, 270],
+            size: [20, 600, 30],
+            axes: [2, -1, 3],
+            gauge_mm: 10,
+            ..b.clone()
+        };
+        let column = Block {
+            id: 2,
+            kind: Component::Pillar,
+            at: [-5, -5, 0],
+            size: [10, 10, 270],
+            axes: [3, 2, -1],
+            gauge_mm: 5,
+            ..b.clone()
+        };
+        let mut test = Hull::barge("проба набора", 20., 6., 3., 11);
+        test.workbench = Some(Workbench {
+            bounds: [4000, 2000, 1000],
+            step_cm: 25,
+            blocks: vec![beam.clone(), column],
+            links: vec![],
+        });
+        // Две полки по 200×10 и стенка 280×10 мм, независимая сумма прямоугольников.
+        let i = (2. * (200. * 10_f64.powi(3) / 12. + 2000. * 145_f64.powi(2))
+            + 10. * 280_f64.powi(3) / 12.)
+            * 1e-12;
+        let result = test.check_member(1, 10000.).unwrap();
+        add("набор", "масса двутавра", "кг", beam.mass(), 320.28, 1e-8);
+        let inertia = beam.profile().unwrap().unwrap().inertia(beam.mass());
+        let weak = (2. * 10. * 200_f64.powi(3) + 280. * 10_f64.powi(3)) / 12. * 1e-12;
+        add(
+            "набор",
+            "инерция бимса вокруг Y",
+            "кг·м²",
+            inertia[1],
+            7850. * 6. * (i + weak),
+            1e-9,
+        );
+        add(
+            "набор",
+            "инерция бимса вокруг X",
+            "кг·м²",
+            inertia[0],
+            320.28 * 3. + 7850. * 6. * i,
+            1e-9,
+        );
+        add(
+            "набор",
+            "прогиб бимса, пролёт 3 м",
+            "мм",
+            result.deflection_mm,
+            5. * 10000. * 81. * 1000. / (384. * 210e9 * i),
+            1e-9,
+        );
+        add(
+            "набор",
+            "напряжение в полке",
+            "МПа",
+            result.stress_mpa,
+            11250. * 0.15 / i * 1e-6,
+            1e-9,
+        );
+        // Площадь трубы 1900 мм². На длине 2,7 м ограничивает текучесть.
+        add(
+            "набор",
+            "предел пиллерса",
+            "кН",
+            test.check_member(2, 0.).unwrap().axial_capacity_kn,
+            475.,
+            1e-8,
+        );
+        test.workbench.as_mut().unwrap().blocks[1].size[2] = 600;
+        let euler = std::f64::consts::PI.powi(2) * 210000. * (100_f64.powi(4) - 90_f64.powi(4))
+            / 12.
+            / 6000_f64.powi(2);
+        add(
+            "набор",
+            "устойчивость длинной стойки",
+            "кН",
+            test.check_member(2, 0.).unwrap().axial_capacity_kn,
+            euler / 1000.,
+            1e-8,
+        );
         let mut hull = Hull::barge("тест", 20., 6., 3., 11);
         hull.workbench = Some(Workbench {
             bounds: [4000, 2000, 1000],

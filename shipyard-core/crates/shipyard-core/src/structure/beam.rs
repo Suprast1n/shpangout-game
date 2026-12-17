@@ -272,7 +272,11 @@ impl BeamModel {
         let cargo = distribute_point_loads(&xs, loads)?;
         let mut stations = Vec::with_capacity(hull.frames.len());
         for (i, f) in hull.frames.iter().enumerate() {
-            let structural = thin_wall_uniform(&f.section, f.plate_thickness)?;
+            let structural = if hull.block_hull {
+                StructuralProperties::default()
+            } else {
+                thin_wall_uniform(&f.section, f.plate_thickness)?
+            };
             let weight_struct = structural.mass_per_meter(f.material.density) * GRAVITY;
             stations.push(BeamStation {
                 x: f.station,
@@ -284,6 +288,7 @@ impl BeamModel {
                 damage: SectionDamage::Intact,
             });
         }
+        super::framing::reinforce(hull, &mut stations, rule)?;
         Ok(Self { stations })
     }
 
