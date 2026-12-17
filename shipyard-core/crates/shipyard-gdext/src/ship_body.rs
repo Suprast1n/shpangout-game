@@ -335,6 +335,13 @@ impl ShipSim {
     }
 
     #[func]
+    fn deck_mesh(&mut self, json: GString, index: i64) -> Option<Gd<ArrayMesh>> {
+        let hull = Self::parse_hull(&json.to_string()).ok()?;
+        let deck = hull.decks.get(usize::try_from(index).ok()?)?;
+        Self::array_mesh(deck.mesh())
+    }
+
+    #[func]
     fn build_mesh(&self, samples: i64) -> Option<Gd<ArrayMesh>> {
         let w = self.world.as_ref()?;
         Self::mesh_from_hull(&w.hull, samples)
@@ -1283,7 +1290,7 @@ impl ShipSim {
             }
         };
         let kind = edit.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-        let global = matches!(kind, "workbench" | "shell_seed" | "shell_plate" | "shell_stringers" | "shell_even" | "shell_paint" | "shell_refine" | "shell_fair");
+        let global = matches!(kind, "workbench" | "shell_seed" | "shell_plate" | "shell_stringers" | "shell_even" | "shell_paint" | "shell_refine" | "shell_fair" | "deck_set" | "deck_remove");
         let fi = if global || matches!(kind, "place" | "erase") {
             0
         } else {
@@ -1310,6 +1317,26 @@ impl ShipSim {
                     self.last_error = e.to_string();
                     return GString::new();
                 }
+            }
+            "deck_set" => {
+                let Some(i)=edit["index"].as_u64().map(|n| n as usize).filter(|&i| i<=hull.decks.len() && i<8) else {
+                    self.last_error = "индекс палубы вне диапазона".into(); return GString::new();
+                };
+                let deck = match serde_json::from_value(edit["deck"].clone()) {
+                    Ok(d) => d,
+                    Err(e) => { self.last_error = format!("Палуба: {e}"); return GString::new(); }
+                };
+                if i==hull.decks.len() {
+                    hull.decks.push(deck);
+                } else {
+                    hull.decks[i]=deck;
+                }
+            }
+            "deck_remove" => {
+                let Some(i)=edit["index"].as_u64().map(|n| n as usize).filter(|&i| i<hull.decks.len()) else {
+                    self.last_error = "нет такой палубы".into(); return GString::new();
+                };
+                hull.decks.remove(i);
             }
             "shell_fair" => {
                 if let Err(e) = hull.fair_lofted_shell() {
@@ -1607,8 +1634,11 @@ impl ShipSim {
     // (документированный allow, как neg_cmp в ПАКЕТЕ 006).
     #[allow(clippy::chunks_exact_to_as_chunks)]
     fn mesh_from_hull(hull: &Hull, samples: i64) -> Option<Gd<ArrayMesh>> {
-        let m = shipyard_core::geometry::loft_skin(hull, samples.max(3) as usize).ok()?;
+        Self::array_mesh(shipyard_core::geometry::loft_skin(hull, samples.max(3) as usize).ok()?)
+    }
 
+    #[allow(clippy::chunks_exact_to_as_chunks)]
+    fn array_mesh(m: shipyard_core::geometry::LoftMesh) -> Option<Gd<ArrayMesh>> {
         // Вершины в Godot-осях: (X, Z, −Y).
         let verts: Vec<Vector3> = m
             .vertices

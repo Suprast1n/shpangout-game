@@ -11,6 +11,7 @@
 
 [Каскадное затопление трёх отсеков](docs/cascade.md) · [Верстак 3D и мастерская декора](docs/workbench.md) · [Пример «Север»](shipyard-godot/blueprints/sever.json)
 [Строительство по шпангоутам и переход к верфи без блоков](docs/shaped-hull.md)
+[Палубы с седловатостью и погибью](docs/profiled-decks.md)
 
 [Единая поверхность трюма в шторме](docs/slosh.md) · [Что меняет закрытие двери бортового коридора](docs/corridors.md)
 

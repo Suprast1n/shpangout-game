@@ -291,6 +291,13 @@ impl Hull {
                 }
             }
         }
+        for deck in &self.decks {
+            let (extra, extra_moment) = deck.load();
+            mass += extra;
+            for (total, m) in moment.iter_mut().zip(extra_moment) {
+                *total += m;
+            }
+        }
         if let Some(w) = &self.workbench {
             for b in &w.blocks {
                 let m = b.mass();

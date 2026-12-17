@@ -80,6 +80,8 @@ pub struct Hull {
     /// Два цвета: верх корпуса и подводная часть. Не участвуют в физике.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell_paint: Option<[String; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decks: Vec<super::Deck>,
 }
 
 impl Hull {
@@ -95,6 +97,7 @@ impl Hull {
             lofted_stringers: false,
             lofted_refinements: None,
             shell_paint: None,
+            decks: Vec::new(),
         }
     }
 
@@ -163,7 +166,7 @@ impl Hull {
                 ));
             }
         }
-        Ok(())
+        self.check_decks()
     }
 
     pub fn stations(&self) -> Vec<f64> {

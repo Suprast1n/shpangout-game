@@ -4,6 +4,8 @@
 
 mod block_hull;
 mod clip;
+pub(crate) mod deck;
+pub use deck::Deck;
 mod hull;
 mod member;
 pub use member::Profile;

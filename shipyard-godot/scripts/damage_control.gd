@@ -93,8 +93,13 @@ func _ready() -> void:
 		_sync_sea_mask(true)
 	if design.has("workbench"):
 		blocks.sync(design.workbench.blocks,Vector3i(2147483647,2147483647,2147483647),inside.shell_ids)
+	var decks := preload("res://scripts/deck_surface.gd").new()
+	decks.name="ProfiledDecks"
+	hull.add_child(decks)
+	decks.rebuild(design,TrialSession.blueprint,ship)
 	ship.add_child(onboard)
-	onboard.setup(ship,$Camera,blocks,design.get("workbench",{}).get("blocks",[]),hull.mesh)
+	onboard.setup(ship,$Camera,blocks,design.get("workbench",{}).get("blocks",[]),hull.mesh,
+		design.get("decks",[]),decks.meshes,TrialSession.start_deck)
 	onboard.active_changed.connect(_walk_visibility)
 	onboard.notice.connect(func(message): trial_notice.text = message; trial_notice.show())
 	summary.get_parent().add_child(flood_plan)
@@ -128,6 +133,7 @@ func _ready() -> void:
 	elif TrialSession.start_onboard:
 		onboard.request_start()
 	TrialSession.start_onboard = false
+	TrialSession.start_deck = -1
 
 func _start_new() -> bool:
 	var json := TrialSession.blueprint
@@ -843,6 +849,10 @@ func _load_weak_demo() -> void:
 	flood_plan.panels.clear()
 	flood_plan.selected = -1
 	TrialSession.blueprint = ""
+	var decks := hull.get_node_or_null("ProfiledDecks")
+	if decks:
+		decks.hide()
+		decks.queue_free()
 	var profiles := hull.get_node_or_null("LoftMembers")
 	if profiles:
 		profiles.hide()

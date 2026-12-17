@@ -17,6 +17,10 @@ const SURFACES := ["block","solid","decor","window","beam","keel","girder","webf
 var active := false
 var available := false
 var deck_candidates: Array[AABB] = []
+var profiled_decks: Array = []
+var profiled_meshes: Array = []
+var preferred_deck := -1
+const DeckSurface := preload("res://scripts/deck_surface.gd")
 var deck_low := 0.0
 var door_state := {}
 var actor := CharacterBody3D.new()
@@ -33,7 +37,7 @@ var fall_speed := 0.0
 var last_message := ""
 var message_time := 0.0
 
-func setup(vessel: Node3D, orbit_camera: Camera3D, model: Node3D, parts: Array, skin: Mesh) -> void:
+func setup(vessel: Node3D, orbit_camera: Camera3D, model: Node3D, parts: Array, skin: Mesh, decks := [], meshes := [], preferred := -1) -> void:
 	ship = vessel
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	orbit = orbit_camera
@@ -81,7 +85,10 @@ func setup(vessel: Node3D, orbit_camera: Camera3D, model: Node3D, parts: Array, 
 	# Сами коллизии строятся только по запросу, отдельно от морской физики.
 	_parts = parts
 	_skin = skin
-	available = parts.any(func(p): return p.kind in ["solid","block"])
+	profiled_decks=decks
+	profiled_meshes=meshes
+	preferred_deck=preferred
+	available = not profiled_decks.is_empty() or parts.any(func(p): return p.kind in ["solid","block"])
 
 var _parts: Array = []
 var _skin: Mesh
@@ -115,6 +122,14 @@ func _build() -> void:
 		if concave:
 			concave.backface_collision = true
 			_shape(fixed, concave)
+	for mesh in profiled_meshes:
+		if mesh==null:
+			continue
+		var deck_shape: ConcavePolygonShape3D = mesh.create_trimesh_shape()
+		if deck_shape:
+			deck_shape.backface_collision=true
+			_shape(fixed,deck_shape)
+			deck_low=minf(deck_low,mesh.get_aabb().position.y)
 	for p in _parts:
 		var low: Vector3i = Grid.xyz(p.at)
 		var size: Vector3i = Grid.xyz(p.size)
@@ -194,33 +209,54 @@ func _spawn() -> bool:
 	var query := PhysicsShapeQueryParameters3D.new()
 	query.collision_mask = WALK_LAYER
 	query.shape = capsule
+	var uv_points := [Vector2(0.5,0.5),Vector2(0.25,0.5),Vector2(0.75,0.5),
+		Vector2(0.5,0.25),Vector2(0.5,0.75),Vector2(0.25,0.25),Vector2(0.75,0.75)]
+	var decks: Array = profiled_decks.duplicate()
+	if preferred_deck>=0 and preferred_deck<decks.size():
+		decks=[decks[preferred_deck]]
+	else:
+		decks.sort_custom(func(a: Dictionary,b: Dictionary):return a.edge_z[1]>b.edge_z[1])
+	for d in decks:
+		for uv in uv_points:
+			var x := lerpf(d.x[0]+RADIUS+0.03,d.x[1]-RADIUS-0.03,uv.x)
+			var z: float = (d.width-2.0*(RADIUS+0.03))*(uv.y-0.5)
+			var foot := Vector3(x,DeckSurface.height(d,x,-z)+0.04,z)
+			if _try_foot(space,query,foot):
+				return true
+	# При явно выбранной палубе не высаживаем на другую незаметно.
+	if preferred_deck>=0 and preferred_deck<profiled_decks.size():
+		return false
 	# Точки берём из реальных верхних граней. Не телепортируем в другой корпус
 	# или в координату по умолчанию, если палубу некуда поставить.
 	for i in mini(128,deck_candidates.size()):
 		var deck := deck_candidates[i]
 		var inset := Vector3(RADIUS+0.025,0.,RADIUS+0.025)
-		for uv in [Vector2(0.5,0.5),Vector2(0.25,0.5),Vector2(0.75,0.5),
-				Vector2(0.5,0.25),Vector2(0.5,0.75),Vector2(0.25,0.25),Vector2(0.75,0.75)]:
+		for uv in uv_points:
 			var foot := Vector3(
 				lerpf(deck.position.x+inset.x,deck.end.x-inset.x,uv.x), deck.end.y+0.025,
 				lerpf(deck.position.z+inset.z,deck.end.z-inset.z,uv.y))
-			query.transform = Transform3D(global_basis.orthonormalized(),to_global(foot + Vector3.UP*HEIGHT/2.))
-			if not space.intersect_shape(query,1).is_empty():
-				continue
-			actor.position = foot
-			actor.rotation.y = -PI/2.
-			actor.velocity = Vector3.ZERO
-			view.rotation.x = 0.0
-			fall_speed = 0.0
-			message_time = 0.0
-			previous_mouse = Input.mouse_mode
-			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-			view.make_current()
-			overlay.show()
-			active = true
-			active_changed.emit(true)
-			return true
+			if _try_foot(space,query,foot):
+				return true
 	return false
+
+func _try_foot(space: PhysicsDirectSpaceState3D, query: PhysicsShapeQueryParameters3D, foot: Vector3) -> bool:
+	query.transform = Transform3D(global_basis.orthonormalized(),to_global(foot + Vector3.UP*HEIGHT/2.))
+	if not space.intersect_shape(query,1).is_empty():
+		return false
+	actor.position = foot
+	actor.rotation.y = -PI/2.
+	actor.velocity = Vector3.ZERO
+	view.rotation.x = 0.0
+	fall_speed = 0.0
+	message_time = 0.0
+	previous_mouse = Input.mouse_mode
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	view.make_current()
+	overlay.show()
+	active = true
+	active_changed.emit(true)
+	return true
+
 
 func look(relative: Vector2) -> void:
 	actor.rotate_y(-relative.x * 0.0025)

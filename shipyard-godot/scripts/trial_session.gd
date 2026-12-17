@@ -9,6 +9,7 @@ var pending := ""
 var mode := "sandbox"
 var notice := ""
 var start_onboard := false
+var start_deck := -1
 var comparison_jammed := false
 var comparison_results := {}
 
@@ -17,14 +18,16 @@ func reset() -> void:
 	pending = ""
 	mode = "sandbox"
 	start_onboard = false
+	start_deck = -1
 	comparison_results.clear()
 
-func launch(json: String, walk := false) -> Error:
+func launch(json: String, walk := false, deck := -1) -> Error:
 	var result := get_tree().change_scene_to_file(TRIAL)
 	if result == OK:
 		blueprint = json
 		mode = "editor"
 		start_onboard = walk
+		start_deck = deck
 	return result
 
 func launch_comparison(jammed := false) -> Error:
@@ -75,5 +78,6 @@ func resume_trial() -> Error:
 	if result == OK:
 		mode = data[1]
 		start_onboard = false
+		start_deck = -1
 		pending = data[2]
 	return result

@@ -33,6 +33,12 @@ var _dragging := false
 var _drag_point: int = -1
 
 
+const DeckSurface := preload("res://scripts/deck_surface.gd")
+signal deck_height_dragged(index: int, point: int, height: float)
+var active_deck := -1
+var deck_tools := false
+var _deck_handle := -1
+
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	custom_minimum_size = Vector2(320, 240)
@@ -54,6 +60,7 @@ func _draw() -> void:
 			_draw_profile(frames)
 		Mode.HALF_BREADTH:
 			_draw_half_breadth(frames)
+	_draw_decks(frames)
 	var titles := ["Сечение (корпусной план)", "Бок (профиль)", "Полуширота"]
 	draw_string(ThemeDB.fallback_font, Vector2(12, 20), titles[mode],
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 14, INK)
@@ -241,6 +248,46 @@ func _draw_half_breadth(frames: Array) -> void:
 		"ДП", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, INK)
 
 
+func _deck_handles(d: Dictionary, frames: Array) -> Array[Vector2]:
+	var handles: Array[Vector2] = []
+	if mode==Mode.PROFILE:
+		for i in 3:
+			handles.append(Vector2(lerpf(d.x[0],d.x[1],i*0.5),d.edge_z[i]))
+	elif mode==Mode.BODY:
+		var x: float = frames[selected_frame].station
+		if x>=d.x[0] and x<=d.x[1]:
+			handles.append(Vector2(0.,DeckSurface.height(d,x)))
+	return handles
+
+func _draw_decks(frames: Array) -> void:
+	if mode==Mode.HALF_BREADTH:
+		return
+	var decks: Array = hull.get("decks",[])
+	for i in decks.size():
+		var d: Dictionary = decks[i]
+		var line := PackedVector2Array()
+		for j in 33:
+			var u := float(j)/32.
+			if mode==Mode.PROFILE:
+				var x := lerpf(d.x[0],d.x[1],u)
+				line.append(_to_screen(Vector2(x,DeckSurface.height(d,x,d.width*0.5))))
+			else:
+				var x: float = frames[selected_frame].station
+				if x<d.x[0] or x>d.x[1]:
+					break
+				var y: float = d.width*(u-0.5)
+				line.append(_to_screen(Vector2(y,DeckSurface.height(d,x,y))))
+		if line.size()<2:
+			continue
+		var tint := Color("22704e") if i==active_deck else Color("567d9a")
+		draw_polyline(line,tint,2.4 if i==active_deck else 1.5,true)
+		draw_string(ThemeDB.fallback_font,line[7]+Vector2(3,-7),d.name,
+			HORIZONTAL_ALIGNMENT_LEFT,-1,12,tint)
+		if deck_tools and i==active_deck:
+			for point in _deck_handles(d,frames):
+				draw_circle(_to_screen(point),5.0,tint)
+				draw_circle(_to_screen(point),3.0,Color.WHITE)
+
 func _gui_input(event: InputEvent) -> void:
 	var frames: Array = hull.get("frames", [])
 	if frames.is_empty():
@@ -248,15 +295,28 @@ func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
 			_press(event.position, frames)
+		elif _deck_handle>=0:
+			_deck_handle=-1
+			edit_finished.emit()
 		elif _dragging:
 			_dragging = false
 			_drag_point = -1
 			edit_finished.emit()
+	elif event is InputEventMouseMotion and _deck_handle>=0:
+		deck_height_dragged.emit(active_deck,_deck_handle,_to_world(event.position).y)
 	elif event is InputEventMouseMotion and _dragging:
 		point_dragged.emit(selected_frame, _drag_point, _to_world(event.position))
 
 
 func _press(pos: Vector2, frames: Array) -> void:
+	var decks: Array = hull.get("decks",[])
+	if deck_tools and active_deck>=0 and active_deck<decks.size():
+		var handles := _deck_handles(decks[active_deck],frames)
+		for i in handles.size():
+			if _to_screen(handles[i]).distance_to(pos)<=9.0:
+				_deck_handle=3 if mode==Mode.BODY else i
+				edit_started.emit()
+				return
 	if mode == Mode.BODY:
 		var f: Dictionary = frames[clampi(selected_frame, 0, frames.size() - 1)]
 		for pi in range(f.section.size()):

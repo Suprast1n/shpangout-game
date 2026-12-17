@@ -11,6 +11,7 @@ var shell := MeshInstance3D.new()
 var skin := ShaderMaterial.new()
 var opaque := ShaderMaterial.new()
 var guides := MeshInstance3D.new()
+var decks := preload("res://scripts/deck_surface.gd").new()
 var frame_profiles := preload("res://scripts/bench/loft_members.gd").new()
 var grid := MeshInstance3D.new()
 var ghost := MeshInstance3D.new()
@@ -65,7 +66,7 @@ func _ready() -> void:
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-48,-34,0)
 	sun.light_energy = 1.24
-	for node in [camera,sun,shell,model,grid,guides,frame_profiles,ghost,selected,links,dots,marks]:
+	for node in [camera,sun,shell,model,grid,guides,decks,frame_profiles,ghost,selected,links,dots,marks]:
 		viewport.add_child(node)
 	var shader := Shader.new()
 	shader.code = """

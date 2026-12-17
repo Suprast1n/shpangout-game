@@ -523,6 +523,7 @@ func load_data(hull: Dictionary, canonical: String, bridge) -> void:
 	if refit and free_build and not data.blocks.is_empty():
 		_fit()
 	stage.geometry(hull,null if free_build else ship.design_mesh(canonical))
+	stage.decks.rebuild(hull,canonical,ship)
 	if cladding != null:
 		cladding.visible = stage.has_steel_shell
 	_update()

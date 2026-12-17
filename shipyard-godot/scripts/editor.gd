@@ -9,6 +9,8 @@ extends Control
 ## debounce 100 мс; undo/redo — снимки канонического JSON.
 
 const ViewScript := preload("res://scripts/blueprint_view.gd")
+var deck_panel := preload("res://scripts/deck_editor.gd").new()
+var deck_button := Button.new()
 var bench := preload("res://scripts/bench/workbench.gd").new()
 var view_choice := OptionButton.new()
 var plate_button := Button.new()
@@ -17,7 +19,7 @@ var stringer_button := Button.new()
 var fair_frames := Button.new()
 var fair_hull := Button.new()
 var refine_points := Button.new()
-const BUILDS := {"Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors"}
+const BUILDS := {"Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Палубы · проба":"deck_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors"}
 var plan := preload("res://scripts/interior_plan.gd").new()
 var hull_controls: Array[Control] = []
 const UNDO_CAP := 100
@@ -189,6 +191,21 @@ func _build_ui() -> void:
 	fair_hull.hide()
 	bar.add_child(fair_hull)
 
+	deck_button.name="DeckTool"
+	deck_button.text="Палубы"
+	deck_button.hide()
+	deck_button.pressed.connect(func():
+		deck_panel.visible=not deck_panel.visible
+		_view.deck_tools=deck_panel.visible
+		_view.queue_redraw()
+		if deck_panel.visible:
+			_set_mode(1))
+	bar.add_child(deck_button)
+	deck_panel.hide()
+	root.add_child(deck_panel)
+	deck_panel.selected.connect(func(i): _view.active_deck=i; _view.queue_redraw())
+	deck_panel.edited.connect(_edit_plan)
+
 	var frow := HBoxContainer.new()
 	frow.add_theme_constant_override("separation", 6)
 	root.add_child(frow)
@@ -244,6 +261,7 @@ func _build_ui() -> void:
 	_view.edit_started.connect(begin_edit)
 	_view.point_dragged.connect(func(fi: int, pi: int, pos: Vector2): move_point(fi, pi, pos, false))
 	_view.frame_clicked.connect(select_frame)
+	_view.deck_height_dragged.connect(_deck_drag)
 	split.add_child(_view)
 
 	var panel := PanelContainer.new()
@@ -301,12 +319,29 @@ func _project_action(id: int) -> void:
 		1: _load_dialog()
 		2: run_probe(60.0)
 
+func _deck_drag(i: int, point: int, height: float) -> void:
+	var decks: Array = hull.get("decks",[])
+	if i<0 or i>=decks.size():
+		return
+	var deck: Dictionary = decks[i].duplicate(true)
+	if point==3:
+		deck.camber=0.0
+		var base: float = preload("res://scripts/deck_surface.gd").height(deck,hull.frames[selected_frame].station)
+		deck.camber=clampf(roundf((height-base)*100.)/100.,0.,0.6)
+	else:
+		deck.edge_z[point]=roundf(height/0.01)*0.01
+	_apply_edit({"kind":"deck_set","index":i,"deck":deck})
+
 func _plate_hull() -> void:
 	_edit_plan({"kind":"shell_plate"})
 
 func _edit_plan(edit: Dictionary) -> void:
 	var previous := canonical
-	if _apply_edit(edit):
+	deck_panel.hold = true if edit.kind in ["deck_set","deck_remove"] else false
+	var applied := _apply_edit(edit)
+	deck_panel.hold=false
+	if applied:
+		deck_panel.set_hull(hull)
 		undo_stack.append(previous)
 		if undo_stack.size() > UNDO_CAP:
 			undo_stack.pop_front()
@@ -319,6 +354,10 @@ func _edit_plan(edit: Dictionary) -> void:
 				_view.selected_frame=selected_frame
 				_set_mode(0)
 				_status.text="Перетащите точки сечения, проверьте корпус в 3D, затем установите обшивку."
+			"deck_set":
+				_status.text="Палубный настил установлен. Высоты кромки можно тянуть на виде «Бок»."
+			"deck_remove":
+				_status.text="Палубный настил снят."
 			"shell_fair":
 				_status.text="Сглажена геометрия корпуса. Оконечности, киль и кромка палубы сохранены."
 			"shell_refine":
@@ -387,6 +426,7 @@ func load_json(json: String) -> bool:
 		_status.text = "Чертёж: " + ship.last_error()
 		return false
 	hull = JSON.parse_string(canonical)
+	deck_panel.applying_new=false
 	undo_stack.clear()
 	redo_stack.clear()
 	selected_frame = hull.frames.size() >> 1
@@ -556,6 +596,12 @@ func _apply_edit(edit: Dictionary) -> bool:
 func _sync_frame_ui() -> void:
 	var free_build: bool = hull.get("block_hull",false)
 	plate_button.visible=hull.has("lofted_shell")
+	deck_button.visible=plate_button.visible
+	if not deck_button.visible:
+		deck_panel.hide()
+		_view.deck_tools=false
+	deck_panel.set_hull(hull)
+	_view.active_deck=deck_panel.index
 	shape_view_button.visible=plate_button.visible
 	stringer_button.visible=plate_button.visible
 	fair_frames.visible=plate_button.visible
@@ -786,7 +832,7 @@ func handoff_to_simulation(walk := false) -> void:
 	if not ship.load_design(canonical) or not ship.attach_build():
 		_status.text = "Проверьте проект — " + ship.last_error()
 		return
-	var result := TrialSession.launch(canonical, walk)
+	var result := TrialSession.launch(canonical, walk,deck_panel.index if not deck_panel.applying_new else -1)
 	if result != OK:
 		_status.text = error_string(result)
 

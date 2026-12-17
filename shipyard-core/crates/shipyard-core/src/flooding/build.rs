@@ -11,6 +11,8 @@ struct Layer {
     bottom: f64,
     top: f64,
     port: Port,
+    decks_here: u16,
+    above_deck: u16,
 }
 
 fn cuts(lo: f64, hi: f64, values: impl Iterator<Item = f64>) -> Vec<f64> {
@@ -140,12 +142,12 @@ impl FloodingNetwork {
         let xs = cuts(
             hull.frames[0].station,
             hull.frames[hull.frames.len() - 1].station,
-            coords(0),
+            coords(0).chain(hull.decks.iter().flat_map(|d| d.cuts(0))),
         );
         let ys = cuts(
             points.clone().fold(f64::INFINITY, f64::min),
             points.fold(f64::NEG_INFINITY, f64::max),
-            coords(1),
+            coords(1).chain(hull.decks.iter().flat_map(|d| d.cuts(1))),
         );
         let (xs, ys) = if hull.block_hull {
             let top_span = hull.depth() - hull.min_y();
@@ -164,6 +166,23 @@ impl FloodingNetwork {
         for (i, x) in xs.windows(2).enumerate() {
             for (j, y) in ys.windows(2).enumerate() {
                 let xy = [(x[0] + x[1]) / 2., (y[0] + y[1]) / 2.];
+                // Настил дискретизируем только для гидравлических ячеек.
+                // Вид и контакт игрока используют гладкую сетку Deck::mesh.
+                let mut deck_slabs = Vec::new();
+                for (id, d) in hull.decks.iter().enumerate() {
+                    if d.covers(xy[0], xy[1]) {
+                        let top = d.height(xy[0], xy[1]);
+                        deck_slabs.push((1_u16 << id, top - d.thickness, top));
+                    }
+                }
+                let decks_here = deck_slabs.iter().fold(0, |bits, &(d, _, _)| bits | d);
+                let cover_at = |z: f64| {
+                    if deck_slabs.iter().any(|&(_, a, b)| z == a || z == b) {
+                        Some(Tool::Floor)
+                    } else {
+                        horizontal(parts, xy, z)
+                    }
+                };
                 let levels = cuts(
                     hull.min_y(),
                     top,
@@ -179,7 +198,8 @@ impl FloodingNetwork {
                         .filter(|&z| {
                             horizontal(parts, xy, z) != Some(Tool::Stairs)
                                 && horizontal(parts, xy, z) != Some(Tool::Cut)
-                        }),
+                        })
+                        .chain(deck_slabs.iter().flat_map(|&(_, a, b)| [a, b])),
                 );
                 let mut column: Vec<Layer> = Vec::new();
                 for z in levels.windows(2) {
@@ -187,6 +207,10 @@ impl FloodingNetwork {
                         return Err(limit);
                     }
                     let (l, h) = (x[1] - x[0], z[1] - z[0]);
+                    let z_mid = (z[0] + z[1]) * 0.5;
+                    if deck_slabs.iter().any(|&(_, a, b)| z_mid > a && z_mid < b) {
+                        continue;
+                    }
                     if hull.workbench.as_ref().is_some_and(|w| {
                         w.blocks.iter().any(|b| {
                             let center = [xy[0], xy[1], (z[0] + z[1]) / 2.];
@@ -220,7 +244,7 @@ impl FloodingNetwork {
                             Some(Tool::Cut),
                         );
                     }
-                    let cover = horizontal(parts, xy, z[1]);
+                    let cover = cover_at(z[1]);
                     if cover != Some(Tool::Floor) {
                         let exterior = z[1] == top;
                         let mut has_rim = false;
@@ -267,7 +291,7 @@ impl FloodingNetwork {
                         }
                     }
                     if let Some(lower) = column.last() {
-                        let floor = horizontal(parts, xy, z[0]);
+                        let floor = cover_at(z[0]);
                         if lower.top == z[0] && floor != Some(Tool::Floor) {
                             net.deck_hole(port, lower.port, xy, z[0], l * (y[1] - y[0]), floor);
                         }
@@ -276,6 +300,11 @@ impl FloodingNetwork {
                         bottom: z[0],
                         top: z[1],
                         port,
+                        decks_here,
+                        above_deck: deck_slabs
+                            .iter()
+                            .filter(|&&(_, _, b)| z_mid > b)
+                            .fold(0, |bits, &(d, _, _)| bits | d),
                     });
                 }
                 for p in parts.iter().filter(|p| p.kind == Tool::Pump) {
@@ -325,6 +354,12 @@ impl FloodingNetwork {
                         });
                         if idx > 0 {
                             for &prev in &columns[columns.len() - stride] {
+                                let shared = cell.decks_here & prev.decks_here;
+                                if (cell.above_deck ^ prev.above_deck) & shared != 0 {
+                                    // Не соединяем разные стороны одной наклонной
+                                    // палубы через ступеньку расчётной сетки.
+                                    continue;
+                                }
                                 net.face(parts, axis, r[0], s, cell, Some(prev));
                             }
                         } else {
