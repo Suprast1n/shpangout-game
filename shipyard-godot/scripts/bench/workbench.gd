@@ -4,7 +4,24 @@ signal edit_requested(edit: Dictionary)
 signal notice(text: String)
 const Grid := preload("res://scripts/bench/chunks.gd")
 const Select := preload("res://scripts/bench/selection.gd")
-const TYPES := {"block":"Блок", "decor":"Декор", "door":"Дверь","window":"Окно","hatch":"Люк","stairs":"Лестница","pump":"Насос","battery":"Батарея","switch":"Кнопка","light":"Свет","valve":"Клапан","motor":"Мотор","shaft":"Вал","sensor":"Датчик","display":"Дисплей"}
+const TYPES := {"block":"Блок", "decor":"Декор", "door":"Дверь","window":"Окно","hatch":"Люк","stairs":"Лестница","pump":"Насос","battery":"Батарея","switch":"Кнопка","light":"Свет","valve":"Клапан","motor":"Мотор","shaft":"Вал","sensor":"Датчик","display":"Дисплей",
+	"girder":"Балка · X","beam":"Бимс · Y","webframe":"Рама · Z","pillar":"Пиллерс"}
+const PROFILES := {
+	"girder":[[1,2,3],[400,20,30]],
+	"beam":[[2,-1,3],[20,600,30]],
+	"webframe":[[3,1,2],[20,30,270]],
+	"pillar":[[3,2,-1],[10,10,270]]
+}
+var gauge := SpinBox.new()
+var previous_kind := "block"
+var origin := []
+var position_button: Button
+var gauge_button: Button
+var gauge_row: HBoxContainer
+var trial_load := SpinBox.new()
+var load_row: HBoxContainer
+var report := Label.new()
+var blueprint := ""
 const CHANNELS := ["bool","number","composite","power","fluid","steam","air","torque"]
 const STOCK := ["steel","wood","aluminum"]
 const MODES := ["Сборка","Вырез","Удалить","Пипетка","Краска","Связи","Выбор","Вставить"]
@@ -111,7 +128,7 @@ func _ready() -> void:
 	_check(view,"Только Z",func(on):stage.plane_only=on).tooltip_text="Ставить на выбранной высоте, игнорируя грани блоков"
 	_check(view,"ЦТ / ЦВ",func(on):stage.marks.visible=on).tooltip_text="Оранжевый — центр тяжести, голубой — центр величины"
 	stage.marks.hide()
-	_button(view,"Вписать",func():stage.fit(previous_length,previous_depth))
+	_button(view,"Вписать",_fit)
 	view.add_child(coords)
 	left.add_child(status)
 	left.add_child(help)
@@ -131,7 +148,8 @@ func _ready() -> void:
 	type.size_flags_horizontal = SIZE_EXPAND_FILL
 	row.add_child(type)
 	row.add_child(stock_menu)
-	type.item_selected.connect(func(_i):title.text="";choose(0))
+	type.item_selected.connect(_select_type)
+	stock_menu.item_selected.connect(func(_i):_member_display())
 	_label(sidebar,"Размер по X, Y, Z  ·  см")
 	row = _row()
 	for i in 3:
@@ -142,6 +160,19 @@ func _ready() -> void:
 	for k in 3:
 		_button(row,"↻ "+"XYZ"[k],turn.bind(k,false))
 		_button(row,"↔"+"XYZ"[k],turn.bind(k,true))
+	gauge_row = _row()
+	_label(gauge_row,"Стенка и полки, мм")
+	_spin(gauge_row,gauge,1,100,6)
+	gauge_button = _button(gauge_row,"Задать",_set_gauge)
+	gauge_row.hide()
+	load_row = _row()
+	_label(load_row,"Пробная нагрузка, кН/м")
+	_spin(load_row,trial_load,0,1000,10).value_changed.connect(func(_q):_member_display())
+	load_row.hide()
+	report.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	report.add_theme_font_size_override("font_size",14)
+	sidebar.add_child(report)
+	report.hide()
 	row = _row()
 	palette.color = Color("e49544")
 	palette.custom_minimum_size.x = 64
@@ -169,6 +200,14 @@ func _ready() -> void:
 		offset.step = 0.5
 		offsets.append(offset)
 	sidebar.add_child(HSeparator.new())
+	row = _row()
+	_label(row,"Угол X, Y, Z  ·  см")
+	position_button = _button(row,"Поставить",_position)
+	position_button.size_flags_horizontal = SIZE_EXPAND_FILL
+	position_button.tooltip_text = "Координаты нижнего угла с минимальными X и Y. В выборе меняются также размеры одной детали."
+	row = _row()
+	for k in 3:
+		origin.append(_spin(row,SpinBox.new(),0 if k==2 else -150000,300000,0))
 	_label(sidebar,"СВОЙСТВА   /   СВЯЗИ")
 	title.placeholder_text = "Имя детали"
 	sidebar.add_child(title)
@@ -209,6 +248,75 @@ func _ready() -> void:
 	_button(sidebar,"Изменить габариты",set_bounds)
 	choose(0)
 
+func _select_type(i: int) -> void:
+	var kind: String = TYPES.keys()[i]
+	var reset := previous_kind in PROFILES
+	previous_kind = kind
+	type.select(i)
+	ids.clear()
+	title.text = ""
+	if kind in PROFILES or reset:
+		var preset: Array = PROFILES.get(kind,[[1,2,3],[step.value,step.value,step.value]])
+		brush_axes = preset[0].duplicate()
+		for k in 3:
+			dimensions[k].value = preset[1][k]
+	choose(0)
+
+func _position() -> void:
+	var at := Vector3i(origin[0].value,origin[1].value,origin[2].value)
+	if mode in [0,7]:
+		_place(at)
+	elif mode==6 and not ids.is_empty():
+		var d := data.duplicate(true)
+		var group: Array = d.blocks.filter(func(b):return b.id in ids)
+		var offset := at-Vector3i(Select.bounds(group).position)
+		for b in group:
+			b.at = Grid.array(Grid.xyz(b.at)+offset)
+			if group.size()==1:
+				b.size = Grid.array(stage.brush)
+		_commit(d)
+
+func _set_gauge() -> void:
+	var d := data.duplicate(true)
+	var changed := false
+	for b in d.blocks:
+		if b.id in ids and b.kind in PROFILES:
+			b.gauge_mm = int(gauge.value)
+			changed = true
+	if changed:
+		_commit(d)
+
+func _member_display() -> void:
+	gauge_row.visible = TYPES.keys()[type.selected] in PROFILES and stock_menu.selected!=1
+	gauge_button.disabled = ids.is_empty()
+	position_button.text = ("Сдвинуть" if ids.size()>1 else "Изменить") if mode==6 else "Поставить"
+	position_button.disabled = not (mode in [0,7] or (mode==6 and not ids.is_empty()))
+	report.hide()
+	load_row.hide()
+	if ids.size()!=1 or _find(ids[0]).get("kind","") not in PROFILES:
+		return
+	var r: Dictionary = JSON.parse_string(ship.member_report(blueprint,ids[0],trial_load.value*1000.0))
+	if r.is_empty():
+		return
+	report.show()
+	report.text = "%s   ·   %.1f кг" % [r.role,r.mass_kg]
+	report.modulate = Color("98e7d8")
+	report.tooltip_text = "Осевая нагрузка с шарнирным закреплением обоих концов."
+	if r.role=="Пиллерс":
+		report.text += "\nПредел сжатия  %.1f кН" % r.axial_capacity_kn
+		return
+	load_row.show()
+	report.text += "\nПролёт %.2f м   ·   Опор внутри %d" % [r.span_m,r.support_count]
+	report.text += "\nИзгиб %.1f МПа   ·   Прогиб %.2f мм" % [r.stress_mpa,r.deflection_mm]
+	report.tooltip_text = "Равномерная нагрузка и шарниры на концах каждого пролёта. Проба не добавляет груз на судно."
+	if r.support_count>0:
+		report.text += "\nНагрузка на опору  %.0f %%" % (r.support_utilization*100)
+	if r.coupled:
+		report.text += "\nУчаствует в продольном изгибе"
+	if r.utilization>1 or r.support_utilization>1:
+		report.modulate = Color("ff9c84")
+		report.text += "\nПерегрузка " + ("пиллерса" if r.support_utilization>1 else "балки")
+
 func choose(i: int) -> void:
 	if i==5 or mode==5:
 		ids.clear()
@@ -239,6 +347,8 @@ func _ints(raw: Dictionary) -> Dictionary:
 	d.bounds = Grid.array(Grid.xyz(d.bounds))
 	for b in d.blocks:
 		b.id = int(b.id)
+		if b.has("gauge_mm"):
+			b.gauge_mm = int(b.gauge_mm)
 		for k in ["at","size","axes"]:
 			b[k] = Grid.array(Grid.xyz(b[k]))
 	for l in d.links:
@@ -249,7 +359,9 @@ func _ints(raw: Dictionary) -> Dictionary:
 func load_data(hull: Dictionary, canonical: String, bridge) -> void:
 	ship = bridge
 	preview_hull = hull
-	var length_m: float = hull.frames[-1].station-hull.frames[0].station
+	blueprint = canonical
+	var free_build: bool = hull.get("block_hull",false)
+	var length_m: float = 12.0 if hull.frames.is_empty() else hull.frames[-1].station-hull.frames[0].station
 	var z := 0.0
 	var beam := 0.0
 	for f in hull.frames:
@@ -259,10 +371,14 @@ func load_data(hull: Dictionary, canonical: String, bridge) -> void:
 	var limits := [maxi(40,ceili(length_m*1.5))*100,maxi(20,ceili(beam*1.5))*100,maxi(15,ceili(z*2))*100]
 	data = _ints(hull.get("workbench",{"bounds":limits,"step_cm":25,"blocks":[],"links":[]}))
 	ids = ids.filter(func(id):return _find(id)!={})
-	if previous_name!=hull.name or previous_depth!=z or previous_length!=length_m:
+	var refit: bool = previous_name!=hull.name or (not free_build and (previous_depth!=z or previous_length!=length_m))
+	previous_depth=z
+	previous_length=length_m
+	if refit:
+		ids.clear()
+		for o in origin:
+			o.value=0
 		previous_name=hull.name
-		previous_depth=z
-		previous_length=length_m
 		stage.fit(length_m,z)
 		elevation.set_value_no_signal(roundi(z*100))
 		stage.plane = int(elevation.value)
@@ -276,21 +392,35 @@ func load_data(hull: Dictionary, canonical: String, bridge) -> void:
 	for i in 3:
 		dock[i].set_value_no_signal(data.bounds[i]/100.0)
 		var max_cm: int = data.bounds[i] if i==2 else (data.bounds[i]>>1)
-		if cuts[i].max_value != max_cm:
+		if refit or cuts[i].max_value != max_cm:
 			cuts[i].min_value = -max_cm if i!=2 else 0
 			cuts[i].max_value = max_cm
 			cuts[i].set_value_no_signal(max_cm)
 	stage.step = data.step_cm
-	stage.geometry(hull,ship.design_mesh(canonical))
+	if mode==6 and ids.size()==1:
+		_pick_properties(_find(ids[0]))
+	stage.geometry(hull,null if free_build else ship.design_mesh(canonical))
 	_update()
+
+func _fit() -> void:
+	if preview_hull.get("block_hull",false) and not data.blocks.is_empty():
+		var box := Select.bounds(data.blocks)
+		stage.target=Grid.pos(box.get_center())
+		stage.extent=maxf(1,box.size.length()*0.01)
+		stage._camera()
+		stage.update_grid()
+	else:
+		stage.fit(previous_length,previous_depth)
 
 func _update() -> void:
 	if data.is_empty() or cuts.size()!=3:
 		return
 	stage.cut = Vector3i(cuts[0].value,cuts[1].value,cuts[2].value)
+	stage.pick_inside = mode==5 or (stage.xray and mode in [3,6])
 	stage.update_model(data,ids,CHANNELS[channel.selected] if mode==5 else "")
-	stage.shell.visible = not special
-	stage.guides.visible = not special and stage.xray
+	stage.shell.visible = not special and not preview_hull.get("block_hull",false)
+	stage.guides.visible = stage.shell.visible and stage.xray
+	_member_display()
 
 func _find(id: int) -> Dictionary:
 	for b in data.blocks:
@@ -308,7 +438,7 @@ func change_step(v: float) -> void:
 	var d := data.duplicate(true)
 	d.step_cm = int(v)
 	for s in dimensions:
-		if s.value == data.step_cm:
+		if s.value == data.step_cm and previous_kind not in PROFILES and mode!=6:
 			s.value = v
 	_commit(d)
 	stage.update_grid()
@@ -412,9 +542,12 @@ func _new_block(at: Vector3i) -> Dictionary:
 	for i in 6:
 		colors.append(palette.color.to_html(false))
 		lit.append(glow.button_pressed)
-	return {"at":Grid.array(at),"size":Grid.array(stage.brush),"id":1,"kind":TYPES.keys()[type.selected],
+	var b := {"at":Grid.array(at),"size":Grid.array(stage.brush),"id":1,"kind":TYPES.keys()[type.selected],
 		"axes":brush_axes.duplicate(),"colors":colors,"glow":lit,"material":STOCK[stock_menu.selected],
 		"active":enabled.button_pressed,"name":title.text if title.text!="" else type.text,"limit":angle.value}
+	if b.kind in PROFILES:
+		b.gauge_mm = int(gauge.value)
+	return b
 
 func _place(at: Vector3i) -> void:
 	var d := data.duplicate(true)
@@ -440,11 +573,14 @@ func _place(at: Vector3i) -> void:
 	_update()
 
 func _pick_properties(b: Dictionary) -> void:
+	previous_kind = b.kind
 	type.select(TYPES.keys().find(b.kind))
+	gauge.value = b.get("gauge_mm",6)
 	stock_menu.select(STOCK.find(b.material))
 	brush_axes = b.axes.duplicate()
 	for i in 3:
 		dimensions[i].value = b.size[i]
+		origin[i].value = b.at[i]
 	title.text = b.name
 	angle.value = b.limit
 	enabled.button_pressed = b.active
@@ -502,6 +638,8 @@ func _action(_button_index: int, hit: Dictionary, shift: bool) -> void:
 				for other in data.blocks:
 					if box.encloses(Select.bounds([other])):
 						ids.append(other.id)
+				for i in 3:
+					origin[i].value = box.position[i]
 			else:
 				ids=[id]
 				_pick_properties(b)
@@ -515,6 +653,8 @@ func apply_properties() -> void:
 			b.limit=angle.value
 			b.active=enabled.button_pressed
 			b.material=STOCK[stock_menu.selected]
+			if b.kind in PROFILES:
+				b.gauge_mm=int(gauge.value)
 	_commit(d)
 
 func erase() -> void:

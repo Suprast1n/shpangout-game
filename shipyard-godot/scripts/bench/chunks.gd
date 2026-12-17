@@ -7,6 +7,7 @@ var joints := {}
 var cache := {}
 var material := ShaderMaterial.new()
 var rebuilt := 0
+var translucent := ShaderMaterial.new()
 
 static func xyz(v: Array) -> Vector3i:
 	return Vector3i(int(v[0]), int(v[1]), int(v[2]))
@@ -29,6 +30,13 @@ void fragment() {
 }
 """
 	material.shader = shader
+	var see_through := Shader.new()
+	see_through.code = shader.code.replace("ROUGHNESS = 0.63;", "ROUGHNESS = 0.63; ALPHA = 0.2;")
+	translucent.shader = see_through
+
+func xray(on: bool) -> void:
+	for key in meshes:
+		meshes[key].material_override = translucent if on and (key is Vector3i or str(key).begins_with("large")) else material
 
 func sync(blocks: Array, cut: Vector3i) -> void:
 	var buckets := {}
@@ -40,6 +48,14 @@ func sync(blocks: Array, cut: Vector3i) -> void:
 			continue
 		if b.kind in ["door","hatch"]:
 			moving[int(b.id)] = [b,low,high]
+			continue
+		if b.kind in ["girder","beam","webframe","pillar"]:
+			if b.material=="wood":
+				buckets["timber%d"%int(b.id)] = [[low,high,b.colors,b.glow,low,high]]
+				continue
+			var pieces := _profile(b,low,high)
+			if not pieces.is_empty():
+				buckets["profile%d" % int(b.id)] = pieces
 			continue
 		var first := Vector3i((Vector3(low)/CHUNK).floor())
 		var last := Vector3i((Vector3(high-Vector3i.ONE)/CHUNK).floor())
@@ -70,6 +86,8 @@ func sync(blocks: Array, cut: Vector3i) -> void:
 			var instance := MeshInstance3D.new()
 			instance.material_override = material
 			add_child(instance)
+			if key is String and key.begins_with("profile"):
+				instance.scale = Vector3.ONE*0.05
 			meshes[key] = instance
 		meshes[key].mesh = _assemble(buckets[key])
 		rebuilt += 1
@@ -81,6 +99,34 @@ func sync(blocks: Array, cut: Vector3i) -> void:
 	for id in moving:
 		if not joints.has(id):
 			_hinge(id,moving[id])
+
+# Единица 0,5 мм позволяет центрировать и нечётную толщину стенки.
+# Сначала строим профиль целиком, затем отсекаем его видимые части.
+func _profile(b: Dictionary, low: Vector3i, high: Vector3i) -> Array:
+	var w := absi(int(b.axes[1]))-1
+	var h := absi(int(b.axes[2]))-1
+	var size_cm := xyz(b.size)
+	var width := size_cm[w]*20
+	var height := size_cm[h]*20
+	var t := int(b.get("gauge_mm",6))*2
+	var strips := [[0,width,0,t],[0,width,height-t,height]]
+	if b.kind=="pillar":
+		strips.append([0,t,t,height-t])
+		strips.append([width-t,width,t,height-t])
+	else:
+		strips.append([(width-t)>>1,(width+t)>>1,t,height-t])
+	var pieces := []
+	for strip in strips:
+		var a := low*20
+		var end := a+size_cm*20
+		end[w] = a[w]+strip[1]
+		end[h] = a[h]+strip[3]
+		a[w] += strip[0]
+		a[h] += strip[2]
+		end = end.min(high*20)
+		if end[w]>a[w] and end[h]>a[h]:
+			pieces.append([a,end,b.colors,b.glow,a,end])
+	return pieces
 
 func _hinge(id: int, piece: Array) -> void:
 	var b: Dictionary = piece[0]

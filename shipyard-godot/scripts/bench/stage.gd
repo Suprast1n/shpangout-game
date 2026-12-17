@@ -29,6 +29,7 @@ var blocks: Array = []
 var brush := Vector3i(25,25,25)
 var building := true
 var xray := false
+var pick_inside := false
 var visible_grid := true
 var plane_only := false
 
@@ -173,6 +174,7 @@ func update_model(data: Dictionary, ids: Array, channel: String) -> void:
 	blocks = data.blocks
 	step = data.step_cm
 	model.sync(blocks,cut)
+	model.xray(xray or channel!="")
 	shell.material_override = skin if xray or channel!="" or plane < deck_cm else opaque
 	opaque.set_shader_parameter("cut",Vector3(cut)*0.01)
 	skin.set_shader_parameter("cut", Vector3(cut)*0.01)
@@ -189,7 +191,7 @@ func update_model(data: Dictionary, ids: Array, channel: String) -> void:
 	if not channel.is_empty():
 		var ports := {}
 		for b in blocks:
-			if b.kind == "block":
+			if b.kind in ["block","girder","beam","webframe","pillar","decor"]:
 				continue
 			var center := Grid.pos(Vector3(Grid.xyz(b.at))+Vector3(Grid.xyz(b.size))*0.5)
 			ports[int(b.id)] = center
@@ -216,9 +218,15 @@ func pick(pixel: Vector2) -> Dictionary:
 			continue
 		var box := AABB(Vector3(low),Vector3(high-low))
 		var p = box.intersects_ray(origin,dir)
-		if p == null or origin.distance_squared_to(p) >= best:
+		if p == null:
 			continue
-		best = origin.distance_squared_to(p)
+		var distance := origin.distance_squared_to(p)
+		# В рентгене выбираем элементы за полупрозрачной обшивкой.
+		if pick_inside and b.kind=="block":
+			distance += 1.0e14
+		if distance>=best:
+			continue
+		best = distance
 		var local: Vector3 = (p-box.get_center())/box.size
 		var k := local.abs().max_axis_index()
 		hit.id = int(b.id)

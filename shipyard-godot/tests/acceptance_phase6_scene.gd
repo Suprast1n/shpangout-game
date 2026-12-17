@@ -336,6 +336,28 @@ func _exercise() -> void:
 	tree.current_scene._confirm_main_menu()
 	tree.current_scene.get_node("ReturnToMenu").confirmed.emit()
 	await tree.scene_changed
+	tree.current_scene.get_node("%Build").pressed.emit()
+	await tree.scene_changed
+	editor = tree.current_scene
+	var framing_ok: bool = _exercise_framing(editor)
+	print("P6: empty dock, framing and pillar contact: ",framing_ok)
+	ok = ok and framing_ok
+	if framing_ok:
+		var pontoon: String = editor.current_json()
+		editor.handoff_to_simulation()
+		await tree.scene_changed
+		trial = tree.current_scene
+		trial._toggle_pause()
+		ok = ok and trial.hull.mesh==null and trial.blocks.meshes.has("profile6")
+		ok = ok and trial.ship.compartment_count()>1
+		trial.ship.set_wave(0.1,12.0,0.0)
+		trial.ship.advance_ticks(120)
+		var verify = JSON.parse_string(trial.ship.replay_verify())
+		ok = ok and verify.ok and verify.ticks_compared>=120
+		trial._unhandled_input(key)
+		await tree.scene_changed
+		ok = ok and tree.current_scene.current_json()==pontoon
+		print("P6: pontoon launch, replay and F11: ",ok)
 	print("ACCEPTANCE PHASE 6: ", "PASS" if ok else "FAIL")
 	tree.quit(0 if ok else 1)
 
@@ -347,3 +369,54 @@ func _drag(plan, tool: String, a: Vector2, b: Vector2, button := MOUSE_BUTTON_LE
 		click.pressed = down
 		click.position = plan.screen(a if down else b)
 		plan.canvas.gui_input.emit(click)
+
+func _exercise_framing(editor) -> bool:
+	var bench = editor.bench
+	var sim = editor.ship
+	if not editor.load_preset("Пустой стапель"):
+		return false
+	var empty: String = editor.current_json()
+	var ok: bool = editor.hull.frames.is_empty() and not sim.load_design(empty)
+	for k in 3:
+		bench.dimensions[k].value = [800,300,20][k]
+		bench.origin[k].value = [-400,-150,0][k]
+	bench.position_button.pressed.emit()
+	var raft: String = editor.current_json()
+	ok = ok and raft!=empty and sim.load_design(raft) and sim.attach_build() and not sim.has_flooding()
+	ok = ok and editor.undo() and editor.current_json()==empty and editor.redo() and editor.current_json()==raft
+	bench._select_type(bench.TYPES.keys().find("girder"))
+	bench.gauge.value = 9
+	bench._place(Vector3i(-200,-10,20))
+	ok = ok and bench._find(2).get("gauge_mm")==9
+	ok = ok and bench.stage.model.cache.get("profile2",[]).size()==3
+	if not editor.load_preset("Понтон · набор"):
+		return false
+	var built: String = editor.current_json()
+	bench.choose(6)
+	bench._action(1,{"id":6},false)
+	var supported = JSON.parse_string(sim.member_report(built,6,10000.0))
+	ok = ok and bench.report.visible and bench.gauge.value==8 and supported.support_count==1
+	ok = ok and is_equal_approx(supported.span_m,3.0) and supported.deflection_mm<0.61
+	bench.gauge.value=12
+	bench.gauge_button.pressed.emit()
+	var heavier = JSON.parse_string(sim.member_report(editor.current_json(),6,10000.0))
+	ok = ok and heavier.mass_kg>supported.mass_kg and heavier.deflection_mm<supported.deflection_mm
+	ok = ok and editor.undo() and editor.current_json()==built and bench.gauge.value==8
+	var stage = bench.stage
+	stage.xray=true
+	bench._update()
+	var through: Dictionary = stage.pick(stage.camera.unproject_position(Vector3(0,0.5,0)))
+	ok = ok and through.id==7
+	stage.xray=false
+	bench._action(1,{"id":7},false)
+	ok = ok and bench.stage.model.cache.get("profile7",[]).size()==4
+	bench.dimensions[2].value-=1
+	bench.position_button.pressed.emit()
+	var gap = JSON.parse_string(sim.member_report(editor.current_json(),6,10000.0))
+	ok = ok and gap.support_count==0 and is_equal_approx(gap.deflection_mm,16.0*supported.deflection_mm)
+	ok = ok and editor.undo() and editor.current_json()==built
+	bench.erase()
+	var free = JSON.parse_string(sim.member_report(editor.current_json(),6,10000.0))
+	ok = ok and free.support_count==0 and is_equal_approx(free.stress_mpa,4.0*supported.stress_mpa)
+	ok = ok and editor.undo() and editor.current_json()==built
+	return ok

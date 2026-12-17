@@ -10,6 +10,8 @@ extends Control
 
 const ViewScript := preload("res://scripts/blueprint_view.gd")
 var bench := preload("res://scripts/bench/workbench.gd").new()
+var mode_buttons := []
+const BUILDS := {"Север · 3D":"sever", "Пустой стапель":"empty", "Понтон · набор":"framing"}
 var plan := preload("res://scripts/interior_plan.gd").new()
 var hull_controls: Array[Control] = []
 const UNDO_CAP := 100
@@ -55,7 +57,8 @@ func _ready() -> void:
 	add_child(_refresh_timer)
 	for n in ship.preset_names():
 		_preset_menu.add_item(n)
-	_preset_menu.add_item("Север · 3D")
+	for title in BUILDS:
+		_preset_menu.add_item(title)
 	if TrialSession.blueprint.is_empty():
 		load_preset("Баржа")
 	else:
@@ -102,6 +105,7 @@ func _build_ui() -> void:
 		b.button_group = group
 		b.pressed.connect(func(): _set_mode(["Сечение", "Бок", "Полуширота", "Интерьер", "3D"].find(m)))
 		bar.add_child(b)
+		mode_buttons.append(b)
 		if m == "3D":
 			b.button_pressed = true
 	bar.add_child(VSeparator.new())
@@ -269,11 +273,21 @@ func _set_mode(m: int) -> void:
 func load_preset(name: String) -> bool:
 	if ship == null:
 		return false
-	var pj: String = FileAccess.get_file_as_string("res://blueprints/sever.json") if name=="Север · 3D" else ship.preset_json(name)
+	var pj: String = FileAccess.get_file_as_string("res://blueprints/%s.json" % BUILDS[name]) if name in BUILDS else ship.preset_json(name)
 	if pj == "":
 		_status.text = "Пресет: " + ship.last_error()
 		return false
-	return load_json(pj)
+	if not load_json(pj):
+		return false
+	for i in _preset_menu.item_count:
+		if _preset_menu.get_item_text(i)==name:
+			_preset_menu.select(i)
+	if name=="Пустой стапель":
+		bench._select_type(0)
+		bench.brush_axes=[1,2,3]
+		for spin in bench.dimensions:
+			spin.value=bench.step.value
+	return true
 
 
 func load_json(json: String) -> bool:
@@ -292,7 +306,9 @@ func load_json(json: String) -> bool:
 	selected_frame = hull.frames.size() >> 1
 	_sync_frame_ui()
 	refresh_panel()
-	_status.text = "Чертёж «%s»: %d шпангоутов" % [hull.get("name", "?"), hull.frames.size()]
+	_status.text = "Чертёж «%s»" % hull.name
+	if not hull.get("block_hull",false):
+		_status.text += "  ·  %d шпангоутов" % hull.frames.size()
 	return true
 
 
@@ -423,7 +439,7 @@ func _apply_edit(edit: Dictionary) -> bool:
 		return false
 	canonical = res
 	hull = JSON.parse_string(canonical)
-	selected_frame = clampi(selected_frame, 0, hull.frames.size() - 1)
+	selected_frame = clampi(selected_frame, 0, maxi(0,hull.frames.size()-1))
 	_sync_frame_ui()
 	_view.hull = hull
 	_view.selected_frame = selected_frame
@@ -433,7 +449,14 @@ func _apply_edit(edit: Dictionary) -> bool:
 
 
 func _sync_frame_ui() -> void:
-	plan.set_hull(hull)
+	var free_build: bool = hull.get("block_hull",false)
+	for i in 4:
+		mode_buttons[i].disabled = free_build
+	if free_build:
+		mode_buttons[4].button_pressed = true
+		_set_mode(4)
+	else:
+		plan.set_hull(hull)
 	bench.load_data(hull,canonical,ship)
 	var frames: Array = hull.get("frames", [])
 	_frame_spin.max_value = maxi(frames.size() - 1, 0)
@@ -475,7 +498,7 @@ func redo() -> bool:
 
 func _restore() -> void:
 	hull = JSON.parse_string(canonical)
-	selected_frame = clampi(selected_frame, 0, hull.frames.size() - 1)
+	selected_frame = clampi(selected_frame, 0, maxi(0,hull.frames.size()-1))
 	_sync_frame_ui()
 	_view.hull = hull
 	_view.selected_frame = selected_frame
@@ -493,9 +516,13 @@ func refresh_panel() -> Dictionary:
 	bench.stage.centers({})
 	if ship == null or canonical == "":
 		return {}
+	if hull.frames.is_empty():
+		bench.status.text = "Задайте размер днища и поставьте первый блок на стапель"
+		return {}
 	var rep = JSON.parse_string(ship.design_hydro_report(canonical))
 	if typeof(rep) != TYPE_DICTIONARY or rep.is_empty():
 		_status.text = "Проектная проба: " + ship.last_error()
+		bench.status.text = ship.last_error()
 		return {}
 	design = rep
 	var wl = JSON.parse_string(ship.design_waterline_report(canonical))
@@ -632,7 +659,7 @@ func handoff_to_simulation() -> void:
 	_refresh_timer.stop()
 	refresh_panel()
 	if canonical == "" or design.is_empty():
-		_status.text = "В симуляцию: чертёж невалиден"
+		_status.text = "В симуляцию — " + bench.status.text
 		return
 	if not ship.load_design(canonical) or not ship.attach_build():
 		_status.text = "Проверьте проект — " + ship.last_error()

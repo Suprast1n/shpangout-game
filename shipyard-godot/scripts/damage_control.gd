@@ -57,12 +57,12 @@ func _ready() -> void:
 		return
 	if resuming and TrialSession.mode == "editor":
 		TrialSession.blueprint = ship.trial_blueprint()
-	hull.mesh = ship.build_mesh(24)
 	hull.add_child(blocks)
-	if not TrialSession.blueprint.is_empty():
-		var design: Dictionary = JSON.parse_string(TrialSession.blueprint)
-		if design.has("workbench"):
-			blocks.sync(design.workbench.blocks,Vector3i(2147483647,2147483647,2147483647))
+	var design: Dictionary = {} if TrialSession.blueprint.is_empty() else JSON.parse_string(TrialSession.blueprint)
+	if not design.get("block_hull",false):
+		hull.mesh = ship.build_mesh(24)
+	if design.has("workbench"):
+		blocks.sync(design.workbench.blocks,Vector3i(2147483647,2147483647,2147483647))
 	summary.get_parent().add_child(flood_plan)
 	flood_plan.smoke_requested.connect(func(index):
 		if not ship.smoke_test(index):
@@ -159,6 +159,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				if not ship.queue_impact(20.0, 300.0, Vector3(0, 0.5, -3), Vector3(0, 0, -1), "shell"):
 					push_warning("Удар: " + ship.last_error())
 			KEY_F6:
+				if flood_plan.cells.is_empty():
+					return
 				var cell := flood_plan.selected
 				if cell < 0:
 					cell = mini(1, ship.compartment_count() - 1)

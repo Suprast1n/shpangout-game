@@ -225,6 +225,18 @@ impl ShipSim {
         }
     }
 
+    /// Проба одной детали с нагрузкой Н/м. Не изменяет симуляцию.
+    #[func]
+    fn member_report(&mut self, json:GString, id:i64, line_load:f64)->GString {
+        let result=Self::parse_hull(&json.to_string()).and_then(|h|{
+            h.check_member(id as u32,line_load).map_err(|e|e.to_string())
+        });
+        match result {
+            Ok(report)=>GString::from(export::to_json(&report).as_str()),
+            Err(e)=>{self.last_error=e;"{}".into()}
+        }
+    }
+
     /// Серый меш корпуса из лофта ядра. Конверсия осей + наружные нормали.
     #[func]
     fn design_mesh(&mut self, json:GString)->Option<Gd<ArrayMesh>>{
@@ -500,9 +512,12 @@ impl ShipSim {
             self.last_error = "мир не загружен".into();
             return false;
         };
-        match FloodingNetwork::from_design(&world.hull,world.draft())
-            .map_err(|e|e.to_string())
-            .and_then(|net|serde_json::to_string(&net).map_err(|e|e.to_string())) {
+        let net = match FloodingNetwork::from_design(&world.hull,world.draft()) {
+            Ok(n) => n,
+            Err(e) => { self.last_error=e.to_string(); return false; }
+        };
+        if net.compartments.is_empty() {return true;}
+        match serde_json::to_string(&net).map_err(|e|e.to_string()) {
             Ok(json) => self.attach_flooding(GString::from(json.as_str())),
             Err(e) => { self.last_error=e; false }
         }
@@ -1151,7 +1166,7 @@ impl ShipSim {
         };
         let kind = edit.get("kind").and_then(|v| v.as_str()).unwrap_or("");
         let fi = if matches!(kind,"place"|"erase"|"workbench") {0} else {edit.get("frame").and_then(|v| v.as_i64()).unwrap_or(-1)};
-        if fi < 0 || fi as usize >= hull.frames.len() {
+        if (fi < 0 || fi as usize >= hull.frames.len()) && kind!="workbench" {
             self.last_error = "индекс шпангоута вне диапазона".to_string();
             return GString::new();
         }
@@ -1241,7 +1256,7 @@ impl ShipSim {
                 return GString::new();
             }
         }
-        if let Err(e) = hull.validate() {
+        if let Err(e) = hull.rebuild_blocks().and_then(|_|hull.validate_draft()) {
             self.last_error = format!("Чертёж: {e}");
             return GString::new();
         }
@@ -1307,7 +1322,7 @@ impl ShipSim {
     /// Разбор чертежа для статических отчётов редактора (мир не строится).
     fn parse_hull(json: &str) -> std::result::Result<Hull, String> {
         let hull = Hull::from_json(json).map_err(|e| format!("JSON чертежа: {e}"))?;
-        hull.validate().map_err(|e| format!("Чертёж: {e}"))?;
+        hull.validate_draft().map_err(|e| format!("Чертёж: {e}"))?;
         Ok(hull)
     }
 
