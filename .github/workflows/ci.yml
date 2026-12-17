@@ -112,3 +112,22 @@ jobs:
 
             python3 tools/diff_acceptance.py "$first" "$second"
           done
+
+      - name: Compile the automatic plating shader with an actual renderer
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v xvfb-run >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y xvfb xauth
+          fi
+          # Стальной корпус открывается в верстаке по умолчанию.
+          LIBGL_ALWAYS_SOFTWARE=1 timeout -k 5s 90s xvfb-run -a godot \
+            --rendering-method gl_compatibility --audio-driver Dummy \
+            --path shipyard-godot --quit-after 35 res://scenes/editor.tscn \
+            > "$RUNNER_TEMP/plating-render.log" 2>&1 || { cat "$RUNNER_TEMP/plating-render.log"; exit 1; }
+          cat "$RUNNER_TEMP/plating-render.log"
+          if ! grep -q '^OpenGL API' "$RUNNER_TEMP/plating-render.log" ||
+             grep -Ei 'SHADER ERROR|shader.*(fail|invalid)|SCRIPT ERROR' "$RUNNER_TEMP/plating-render.log"; then
+            exit 1
+          fi

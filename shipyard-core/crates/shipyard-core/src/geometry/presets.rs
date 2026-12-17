@@ -10,7 +10,14 @@ use crate::materials::Material;
 
 /// Имена пресетов в порядке показа в редакторе.
 pub fn preset_names() -> Vec<&'static str> {
-    vec!["Баржа", "Понтон", "Рыболовный траулер", "Катер", "Шлюпка"]
+    vec![
+        "Баржа",
+        "Понтон",
+        "Рыболовный траулер",
+        "Катер",
+        "Шлюпка",
+        "Лайнер · 270 м",
+    ]
 }
 
 /// Пресет по имени; неизвестное имя → `None` (UI покажет ошибку, не паника).
@@ -37,6 +44,7 @@ pub fn preset(name: &str) -> Option<Hull> {
         "Рыболовный траулер" => Some(trawler()),
         "Катер" => Some(motorboat()),
         "Шлюпка" => Some(rowboat()),
+        "Лайнер · 270 м" => Some(liner()),
         _ => None,
     }
 }
@@ -164,6 +172,44 @@ fn rowboat() -> Hull {
     )
 }
 
+/// Учебные обводы лайнера: длина и сечения одного корпуса, не реконструкция
+/// конкретного судна. Непрерывная средняя часть, округлая корма, узкий форштевень.
+fn liner() -> Hull {
+    tapered(
+        Spec {
+            name: "Лайнер · 270 м",
+            l: 270.0,
+            b: 28.0,
+            d: 18.0,
+            n: 55,
+            plate: 0.022,
+            mat: Material::STEEL,
+        },
+        |t| {
+            if t < 0.27 {
+                let x = t / 0.27;
+                0.05 + 0.95 * (1.0 - (1.0 - x).powi(2))
+            } else if t > 0.71 {
+                let x = (t - 0.71) / 0.29;
+                1.0 - 0.985 * x.powf(1.8)
+            } else {
+                1.0
+            }
+        },
+        |bh, d| {
+            vec![
+                Point2D::new(0.0, 0.0),
+                Point2D::new(0.58 * bh, 0.02 * d),
+                Point2D::new(0.82 * bh, 0.09 * d),
+                Point2D::new(0.96 * bh, 0.22 * d),
+                Point2D::new(bh, 0.44 * d),
+                Point2D::new(bh, 0.78 * d),
+                Point2D::new(0.96 * bh, d),
+            ]
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,7 +219,7 @@ mod tests {
     #[test]
     fn presets_all_valid_symmetric_positive_area() {
         let names = preset_names();
-        assert_eq!(names.len(), 5);
+        assert_eq!(names.len(), 6);
         for name in &names {
             let h = preset(name).unwrap_or_else(|| panic!("пресет {name}"));
             h.validate().unwrap_or_else(|e| panic!("{name}: {e}"));

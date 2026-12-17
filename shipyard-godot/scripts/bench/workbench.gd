@@ -46,6 +46,7 @@ var type := OptionButton.new()
 var stock_menu := OptionButton.new()
 var channel := OptionButton.new()
 var whole := CheckBox.new()
+var cladding: CheckBox
 var glow := CheckBox.new()
 var enabled := CheckBox.new()
 var title := LineEdit.new()
@@ -130,6 +131,11 @@ func _ready() -> void:
 	_check(view,"Только Z",func(on):stage.plane_only=on).tooltip_text="Ставить на выбранной высоте, игнорируя грани блоков"
 	_check(view,"ЦТ / ЦВ",func(on):stage.marks.visible=on).tooltip_text="Оранжевый — центр тяжести, голубой — центр величины"
 	stage.marks.hide()
+	if not special:
+		cladding = _check(view,"Листы и заклёпки",stage.set_cladding_visible)
+		cladding.name = "RivetedPlating"
+		cladding.set_pressed_no_signal(true)
+		cladding.tooltip_text = "Автоматическая раскладка на стальном корпусе по шпангоутам. Вид обшивки, не отдельные игровые детали."
 	_button(view,"Вписать",_fit)
 	view.add_child(coords)
 	left.add_child(status)
@@ -411,6 +417,8 @@ func load_data(hull: Dictionary, canonical: String, bridge) -> void:
 	if mode==6 and ids.size()==1:
 		_pick_properties(_find(ids[0]))
 	stage.geometry(hull,null if free_build else ship.design_mesh(canonical))
+	if cladding != null:
+		cladding.visible = stage.has_steel_shell
 	_update()
 
 func _fit() -> void:

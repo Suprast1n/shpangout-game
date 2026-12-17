@@ -40,9 +40,9 @@ func near(a: float, b: float, tol: float) -> bool:
 func run_scenario(ship, verbose: bool) -> Dictionary:
 	var ok := true
 
-	# ---------- пресеты: 5 корпусов, все валидны и плавают ----------
+	# ---------- пресеты: 6 корпусов, все валидны и плавают ----------
 	var names = ship.preset_names()
-	ok = ok and expect(names.size() == 5, "пресетов = 5")
+	ok = ok and expect(names.size() == 6, "пресетов = 6")
 	for n in names:
 		var pn: String = ship.preset_json(n)
 		ok = ok and expect(pn != "" and ship.validate_blueprint(pn), "пресет " + n)
@@ -174,6 +174,31 @@ func run_scenario(ship, verbose: bool) -> Dictionary:
 	ok = ok and expect(not ed.move_point(99, 0, Vector2.ZERO), "move_point вне диапазона -> false")
 	if verbose:
 		print("P3: negatives passed")
+
+	# Один длинный корпус: один меш и один чертёж, отделка вычисляется при открытии.
+	ok = ok and expect(ed.load_preset("Лайнер · 270 м"), "полноразмерный лайнер открыт")
+	var liner: Dictionary = JSON.parse_string(ed.current_json())
+	var stage = ed.bench.stage
+	ok = ok and expect(liner.frames.size() == 55 and not liner.get("block_hull",false),
+		"55 шпангоутов одного корпуса")
+	ok = ok and expect(near(stage.shell.get_aabb().size.x, 270.0, 0.001)
+		and stage.shell.mesh.get_surface_count() == 1, "единая обшивка 270 м")
+	ok = ok and expect(ed.bench.cladding.visible and ed.bench.cladding.button_pressed
+		and stage.opaque.get_shader_parameter("riveted_steel"), "сталь размечается автоматически")
+	ok = ok and expect(stage.grid.get_aabb().size.x >= 270.0 and stage.step == 25,
+		"сетка покрывает стапель, шаг установки 25 см")
+	var liner_json: String = ed.current_json()
+	ed.bench.cladding.button_pressed = false
+	ok = ok and expect(not stage.opaque.get_shader_parameter("riveted_steel")
+		and ed.current_json() == liner_json, "выключение вида не изменяет чертёж")
+	ed.bench.cladding.button_pressed = true
+	ok = ok and expect(ed.save_to(path) and ed.load_from(path) and ed.current_json() == liner_json
+		and stage.skin.get_shader_parameter("riveted_steel"), "весь лайнер сохраняется одним файлом")
+	DirAccess.remove_absolute(path)
+	ok = ok and expect(ed.load_preset("Шлюпка") and not ed.bench.cladding.visible
+		and not stage.opaque.get_shader_parameter("riveted_steel"), "нет заклёпок на деревянной шлюпке")
+	if verbose:
+		print("P3: full 270 m hull; steel plating auto, save/load, not on wood")
 
 	var checkpoints := [
 		pj.hash(), edited_json.hash(), JSON.stringify(dd).hash(),

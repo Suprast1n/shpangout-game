@@ -32,6 +32,8 @@ var xray := false
 var pick_inside := false
 var visible_grid := true
 var plane_only := false
+var has_steel_shell := false
+var show_cladding := true
 
 func _ready() -> void:
 	stretch = true
@@ -58,14 +60,20 @@ func _ready() -> void:
 	shader.code = """
 shader_type spatial;
 render_mode cull_disabled;
+#include "res://shaders/riveted_plating.gdshaderinc"
 uniform vec3 cut;
 uniform float opacity;
 varying vec3 ship;
-void vertex(){ ship = vec3(VERTEX.x,-VERTEX.z,VERTEX.y); }
+varying vec3 shell_normal;
+void vertex(){
+	ship = vec3(VERTEX.x,-VERTEX.z,VERTEX.y);
+	shell_normal = vec3(NORMAL.x,-NORMAL.z,NORMAL.y);
+}
 void fragment(){
 	if(any(greaterThan(ship,cut+vec3(0.0001)))) discard;
 	ALBEDO = ship.z < 1.0 ? vec3(0.38,0.10,0.075) : vec3(0.14,0.32,0.48);
 	if(abs(ship.z-1.0)<0.035) ALBEDO=vec3(0.92,0.65,0.26);
+	if(riveted_steel) ALBEDO = steel_cladding(ALBEDO,ship,shell_normal);
 	ROUGHNESS = 0.6;
 	ALPHA = opacity;
 }
@@ -129,16 +137,31 @@ func update_grid() -> void:
 	if not visible_grid:
 		return
 	var pts := PackedVector3Array()
-	var n := clampi(ceili(extent*65/step),6,180)
+	# На общем плане показываем крупные деления, не меняя снап деталей.
+	var half_span := extent*75.0
+	var spacing := step*maxi(1,ceili(half_span/(step*100.0)))
+	var n := clampi(ceili(half_span/spacing),6,100)
+	var cx := roundi(target.x*100.0/spacing)*spacing
+	var cy := roundi(-target.z*100.0/spacing)*spacing
+	var edge := n*spacing
 	for i in range(-n,n+1):
-		pts.append(Grid.pos(Vector3(-n*step,i*step,plane)))
-		pts.append(Grid.pos(Vector3(n*step,i*step,plane)))
-		pts.append(Grid.pos(Vector3(i*step,-n*step,plane)))
-		pts.append(Grid.pos(Vector3(i*step,n*step,plane)))
+		var d := i*spacing
+		pts.append(Grid.pos(Vector3(cx-edge,cy+d,plane)))
+		pts.append(Grid.pos(Vector3(cx+edge,cy+d,plane)))
+		pts.append(Grid.pos(Vector3(cx+d,cy-edge,plane)))
+		pts.append(Grid.pos(Vector3(cx+d,cy+edge,plane)))
 	_lines(grid,pts,Color("79acd31e"))
+
+func set_cladding_visible(visible_in_editor: bool) -> void:
+	show_cladding = visible_in_editor
+	skin.set_shader_parameter("riveted_steel",show_cladding and has_steel_shell)
+	opaque.set_shader_parameter("riveted_steel",show_cladding and has_steel_shell)
 
 func geometry(hull: Dictionary, mesh: ArrayMesh) -> void:
 	shell.mesh = mesh
+	has_steel_shell = mesh != null and not hull.frames.is_empty() and hull.frames.all(
+		func(f): return f.get("material",{}).get("name","") == "Сталь")
+	set_cladding_visible(show_cladding)
 	var pts := PackedVector3Array()
 	for f in hull.frames:
 		for i in f.section.size():
@@ -255,6 +278,7 @@ func _gui_input(event: InputEvent) -> void:
 		if event.button_mask & MOUSE_BUTTON_MASK_MIDDLE:
 			target += (camera.basis.y*event.relative.y-camera.basis.x*event.relative.x)*camera.size/maxf(1,size.y)
 			_camera()
+			update_grid()
 			return
 		var hit := pick(event.position)
 		ghost.visible = building and not hit.is_empty()
