@@ -91,6 +91,23 @@ func run() -> void:
 	bench.build_on_deck.pressed.emit()
 	ok = _check(bench.stage.plane==bench.stage.deck_cm and bench.stage.plane_only and bench.mode==0,
 		"deck snap sets the construction plane") and ok
+	# Увеличение плотности применяем через кнопку вида сечений.
+	editor._set_mode(0)
+	var base_outline: Array = editor.hull.frames[1].section.duplicate(true)
+	var edited_count: int = base_outline.size()
+	var previous_refine: String = editor.current_json()
+	editor.refine_points.pressed.emit()
+	editor.refine_points.pressed.emit()
+	var refined: Array = editor.hull.frames[1].section
+	ok = _check(refined.size()==edited_count*4 and refined[8]==base_outline[2]
+		and editor.refine_points.disabled and editor.undo() and editor.undo()
+		and editor.current_json()==previous_refine and editor.redo() and editor.redo(),
+		"matching control points refine twice without moving old points") and ok
+	# Проверяем настоящий новый узел, а не только число элементов в JSON.
+	var finer: Dictionary = editor.hull.frames[1].section[7]
+	editor.set_snap(0.01)
+	ok = _check(editor.move_point(1,7,Vector2(finer.x+0.07,finer.y)),
+		"new control point takes a manual edit") and ok
 	# Настил сделан обычным блоком рабочего чертежа, а не в подменной сцене.
 	var data: Dictionary = bench.data.duplicate(true)
 	var floor: Dictionary = data.blocks[0].duplicate(true)

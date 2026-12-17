@@ -147,6 +147,29 @@ impl Hull {
         Ok(())
     }
 
+    pub fn refine_lofted_sections(&mut self) -> Result<()> {
+        self.validate()?;
+        let level = self.lofted_refinements.unwrap_or(0);
+        if self.lofted_shell.is_none() || level >= 2 || self.frames[0].section.len() > 32 {
+            return Err(CoreError::Invalid(
+                "дополнительные точки доступны для каркаса, максимум 64 на сечение",
+            ));
+        }
+        // Добавляем ручки на существующих рёбрах синхронно: каждый индекс
+        // остаётся связан со своим рядом на соседних станциях.
+        for f in &mut self.frames {
+            let section = &f.section;
+            f.section = (0..section.len())
+                .flat_map(|i| {
+                    let (a, b) = (section[i], section[(i + 1) % section.len()]);
+                    [a, a.lerp(b, 0.5)]
+                })
+                .collect();
+        }
+        self.lofted_refinements = Some(level + 1);
+        Ok(())
+    }
+
     pub fn lofted_member_load(&self) -> (f64, [f64; 3]) {
         if self.lofted_shell.is_none() {
             return (0., [0.; 3]);
@@ -173,7 +196,8 @@ impl Hull {
             }
             if self.lofted_stringers && i > 0 {
                 let aft = &self.frames[i - 1];
-                for j in [2, 4, 7, 9] {
+                for row in [2, 4, 7, 9] {
+                    let j = row << self.lofted_refinements.unwrap_or(0);
                     let (Some(a), Some(b)) = (aft.section.get(j), f.section.get(j)) else {
                         continue;
                     };
@@ -284,6 +308,43 @@ pub(super) fn cap(points: &[Point2D]) -> Result<Vec<[usize; 3]>> {
 mod tests {
     use super::*;
     use crate::{flooding::FloodingNetwork, geometry::is_watertight, hydrostatics::design_float};
+
+    #[test]
+    fn more_control_points_keep_stations_volume_and_stringers() {
+        let mut h = Hull::from_json(include_str!(
+            "../../../../../shipyard-godot/blueprints/empty.json"
+        ))
+        .unwrap();
+        h.shape_shell(ShellSeed {
+            x0: -6.,
+            length: 12.,
+            z: 0.3,
+            height: 2.5,
+            stern: 3.5,
+            beam: 5.,
+            bow: 0.7,
+            count: 7,
+        })
+        .unwrap();
+        h.lofted_shell = Some(true);
+        h.lofted_stringers = true;
+        let stations = h.stations();
+        let original = h.frames[3].section.clone();
+        let original_volume = h.enclosed_volume();
+        let original_structure = h.lofted_member_load().0;
+        for level in 1..=2 {
+            h.refine_lofted_sections().unwrap();
+            assert!(is_watertight(&loft(&h, 24).unwrap()));
+            assert_eq!(h.frames[3].section.len(), original.len() << level);
+            assert_eq!(h.stations(), stations);
+            for (i, p) in original.iter().enumerate() {
+                assert_eq!(*p, h.frames[3].section[i << level]);
+            }
+            assert!((h.lofted_member_load().0 - original_structure).abs() < 1e-8);
+            assert!((h.enclosed_volume() - original_volume).abs() < 1e-8);
+        }
+        assert!(h.refine_lofted_sections().is_err());
+    }
 
     #[test]
     fn stations_can_be_redistributed_and_new_frames_fill_gaps() {

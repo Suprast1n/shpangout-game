@@ -15,6 +15,7 @@ var plate_button := Button.new()
 var shape_view_button := Button.new()
 var stringer_button := Button.new()
 var fair_frames := Button.new()
+var refine_points := Button.new()
 const BUILDS := {"Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors"}
 var plan := preload("res://scripts/interior_plan.gd").new()
 var hull_controls: Array[Control] = []
@@ -26,7 +27,9 @@ var canonical: String = ""         ## канонический JSON (Hull::to_js
 var undo_stack: Array = []
 var redo_stack: Array = []
 var selected_frame: int = 0
+const SNAP_STEPS := [0.01, 0.1, 0.25, 0.5, 1.0]
 var snap_step: float = 0.25
+var snap_menu := OptionButton.new()
 var symmetry: bool = true
 var design: Dictionary = {}        ## последний design_hydro_report
 
@@ -117,11 +120,10 @@ func _build_ui() -> void:
 	view_choice.tooltip_text="Вид редактора: чертежи, интерьер или 3D"
 	bar.add_child(view_choice)
 	view_choice.item_selected.connect(_set_mode)
-	var snap_menu := OptionButton.new()
-	for s in ["0.1", "0.25", "0.5", "1.0"]:
+	for s in ["0.01", "0.1", "0.25", "0.5", "1.0"]:
 		snap_menu.add_item("снап " + s + " м")
-	snap_menu.select(1)
-	snap_menu.item_selected.connect(func(i: int): set_snap([0.1, 0.25, 0.5, 1.0][i]))
+	snap_menu.select(2)
+	snap_menu.item_selected.connect(func(i: int): set_snap(SNAP_STEPS[i]))
 	bar.add_child(snap_menu)
 	var sym := CheckButton.new()
 	sym.text = "Симметрия"
@@ -215,6 +217,10 @@ func _build_ui() -> void:
 	add_b.tooltip_text = "У цельного каркаса новая рама встаёт посередине самого длинного пролёта."
 	add_b.pressed.connect(add_frame)
 	frow.add_child(add_b)
+	refine_points.name="RefineSectionPoints"
+	refine_points.tooltip_text="Добавить ручку в середину каждого ребра на всех станциях. Старые точки, положение стрингеров и поперечные контуры сохраняются."
+	refine_points.pressed.connect(func(): _edit_plan({"kind":"shell_refine"}))
+	frow.add_child(refine_points)
 	var del_b := Button.new()
 	del_b.text = "− шпангоут"
 	del_b.pressed.connect(remove_frame)
@@ -305,6 +311,9 @@ func _edit_plan(edit: Dictionary) -> void:
 				_view.selected_frame=selected_frame
 				_set_mode(0)
 				_status.text="Перетащите точки сечения, проверьте корпус в 3D, затем установите обшивку."
+			"shell_refine":
+				set_snap(0.01)
+				_status.text="Добавлены точки на рёбрах всех сечений. Можно двигать их отдельно."
 			"shell_even":
 				_status.text="Шпангоуты распределены равномерно. Контуры сечений сохранены."
 			"shell_paint":
@@ -405,6 +414,9 @@ func select_frame(i: int) -> void:
 
 func set_snap(step: float) -> void:
 	snap_step = step
+	var menu_index := SNAP_STEPS.find(step)
+	if menu_index>=0:
+		snap_menu.select(menu_index)
 	_view.snap_step = step
 	_view.queue_redraw()
 
@@ -548,6 +560,11 @@ func _sync_frame_ui() -> void:
 		plan.set_hull(hull)
 	bench.load_data(hull,canonical,ship)
 	var frames: Array = hull.get("frames", [])
+	refine_points.visible=plate_button.visible
+	if refine_points.visible and not frames.is_empty():
+		var count: int = frames[0].section.size()
+		refine_points.text="+ точки (%d)" % count
+		refine_points.disabled=count>32 or int(hull.get("lofted_refinements",0))>=2
 	_frame_spin.max_value = maxi(frames.size() - 1, 0)
 	_frame_spin.set_value_no_signal(selected_frame)
 	if frames.is_empty():

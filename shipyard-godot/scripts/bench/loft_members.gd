@@ -44,7 +44,8 @@ func rebuild(hull: Dictionary) -> void:
 		for j in f.section.size():
 			ribs.append(_segment(point(f,j),point(f,(j+1)%f.section.size()),0.04))
 		if i>0 and hull.get("lofted_stringers",false):
-			for j in [2,4,7,9]:
+			for row in [2,4,7,9]:
+				var j: int = row << int(hull.get("lofted_refinements",0))
 				if j<f.section.size():
 					stringers.append(_segment(point(frames[i-1],j),point(f,j),0.035))
 	_batch(ribs,Color("3b728d"))

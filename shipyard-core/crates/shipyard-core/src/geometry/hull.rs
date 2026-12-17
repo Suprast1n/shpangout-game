@@ -74,6 +74,9 @@ pub struct Hull {
     pub lofted_shell: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lofted_stringers: bool,
+    /// Число делений сетки контура пополам; сечения сохраняют соответствие.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lofted_refinements: Option<u8>,
     /// Два цвета: верх корпуса и подводная часть. Не участвуют в физике.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell_paint: Option<[String; 2]>,
@@ -90,6 +93,7 @@ impl Hull {
             block_hull: false,
             lofted_shell: None,
             lofted_stringers: false,
+            lofted_refinements: None,
             shell_paint: None,
         }
     }
@@ -124,6 +128,7 @@ impl Hull {
         }
         if self.lofted_shell.is_some()
             && (self.block_hull
+                || self.lofted_refinements.unwrap_or(0) > 2
                 || self.frames.len() > 128
                 || self.frames[0].section.len() > 64
                 || self.frames.iter().any(|f| {
