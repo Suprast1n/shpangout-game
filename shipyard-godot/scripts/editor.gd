@@ -391,7 +391,7 @@ func _edit_plan(edit: Dictionary) -> void:
 				elif not design.is_empty():
 					_status.text="Стальные листы установлены. Корпус готов к проектной пробе."
 			_:
-				_status.text = "Деталей в проекте  %d" % (hull.get("parts", []).size()+bench.data.blocks.size())
+				_status.text = "Деталей в проекте  %d" % (hull.get("parts", []).size()+bench.part_count())
 
 
 func _set_mode(m: int) -> void:
@@ -700,7 +700,7 @@ func refresh_panel() -> Dictionary:
 		bench.status.text="Каркас · %d станций. Для спуска установите обшивку." % hull.frames.size()
 		return {}
 	if hull.frames.is_empty():
-		bench.status.text = "Каркас  ·  %d дет.   Добавьте обшивку для спуска." % bench.data.blocks.size() if not bench.data.blocks.is_empty() else "Откройте «Каркас и шпангоуты» или начните с любой детали."
+		bench.status.text = "Каркас  ·  %d дет.   Добавьте обшивку для спуска." % bench.part_count() if not bench.data.blocks.is_empty() else "Откройте «Каркас и шпангоуты» или начните с любой детали."
 		return {}
 	var rep = JSON.parse_string(ship.design_hydro_report(canonical))
 	if typeof(rep) != TYPE_DICTIONARY or rep.is_empty():
@@ -726,7 +726,7 @@ func refresh_panel() -> Dictionary:
 	_set_metric("bm", "BM %.3f м" % design.bm_t_m, design.bm_t_m / maxf(5.0, design.bm_t_m),
 		Color("#00838F"))
 	plan.metrics.text = "%.2f т   ·   Осадка %.2f м   ·   GM %.2f м" % [design.displacement_t, design.draft_m, design.gm_m]
-	bench.status.text = plan.metrics.text + "   ·   %d дет." % bench.data.blocks.size()
+	bench.status.text = plan.metrics.text + "   ·   %d дет." % bench.part_count()
 	bench.stage.centers(design)
 	var gm: float = design.gm_m
 	var gm_color: Color = LEVEL_COLORS["green"]

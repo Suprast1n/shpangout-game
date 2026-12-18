@@ -84,6 +84,8 @@ pub struct Link {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Workbench {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spans: Vec<super::Span>,
     pub bounds: [i32; 3],
     pub step_cm: u16,
     pub blocks: Vec<Block>,
@@ -184,6 +186,7 @@ impl Workbench {
                 }
             }
         }
+        self.span_boxes()?;
         let mut seen = BTreeSet::new();
         for l in &self.links {
             if l.a == l.b
@@ -299,6 +302,12 @@ impl Hull {
             }
         }
         if let Some(w) = &self.workbench {
+            for span in w.span_boxes().unwrap_or_default() {
+                mass += span.mass;
+                for (sum, c) in moment.iter_mut().zip(span.center) {
+                    *sum += c * span.mass;
+                }
+            }
             for b in &w.blocks {
                 let m = b.mass();
                 mass += m;
@@ -318,6 +327,7 @@ mod tests {
 
     fn sample() -> Workbench {
         Workbench {
+            spans: vec![],
             bounds: [4000, 1000, 1000],
             step_cm: 25,
             blocks: vec![Block {

@@ -9,6 +9,8 @@ pub use deck::Deck;
 mod hull;
 mod member;
 pub use member::Profile;
+mod span;
+pub use span::{Span, SpanBox};
 mod workbench;
 pub use workbench::{Block, Channel, Component, Link, Workbench, GRID};
 mod loft;

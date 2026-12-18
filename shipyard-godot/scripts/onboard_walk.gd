@@ -91,6 +91,7 @@ func setup(vessel: Node3D, orbit_camera: Camera3D, model: Node3D, parts: Array, 
 	available = not profiled_decks.is_empty() or parts.any(func(p): return p.kind in ["solid","block"])
 
 var _parts: Array = []
+var span_layout: Array = []
 var _skin: Mesh
 var _built := false
 
@@ -116,6 +117,14 @@ func _box(body: StaticBody3D, lo: Vector3, hi: Vector3) -> void:
 func _build() -> void:
 	_built = true
 	var fixed := _body(self)
+	for span in span_layout:
+		var collider := CollisionShape3D.new()
+		var box := BoxShape3D.new()
+		box.size=Vector3(span.size[0],span.size[2],span.size[1])
+		collider.shape=box
+		collider.position=Vector3(span.center[0],span.center[2],-span.center[1])
+		collider.rotation.y=span.angle
+		fixed.add_child(collider)
 	var batches := {}
 	if _skin:
 		var concave := _skin.create_trimesh_shape()

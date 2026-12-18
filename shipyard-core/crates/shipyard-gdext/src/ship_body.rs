@@ -335,6 +335,13 @@ impl ShipSim {
     }
 
     #[func]
+    fn span_layout(&mut self, json: GString) -> GString {
+        let Ok(hull) = Self::parse_hull(&json.to_string()) else { return "[]".into(); };
+        let Some(w) = hull.workbench else { return "[]".into(); };
+        serde_json::to_string(&w.span_boxes().unwrap_or_default()).unwrap_or_default().as_str().into()
+    }
+
+    #[func]
     fn deck_mesh(&mut self, json: GString, index: i64) -> Option<Gd<ArrayMesh>> {
         let hull = Self::parse_hull(&json.to_string()).ok()?;
         let deck = hull.decks.get(usize::try_from(index).ok()?)?;

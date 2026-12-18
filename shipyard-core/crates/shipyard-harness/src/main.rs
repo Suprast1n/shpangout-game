@@ -412,6 +412,7 @@ fn main() {
         );
         let mut test = Hull::barge("проба набора", 20., 6., 3., 11);
         test.workbench = Some(Workbench {
+            spans: vec![],
             bounds: [4000, 2000, 1000],
             step_cm: 25,
             blocks: vec![beam.clone(), column],
@@ -480,6 +481,7 @@ fn main() {
         );
         let mut hull = Hull::barge("тест", 20., 6., 3., 11);
         hull.workbench = Some(Workbench {
+            spans: vec![],
             bounds: [4000, 2000, 1000],
             step_cm: 25,
             blocks: vec![b],

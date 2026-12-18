@@ -254,11 +254,7 @@ pub(super) fn reinforce(
                 };
         }
     }
-    let attached = connected_members(hull, &w.blocks);
-    for b in &w.blocks {
-        let lo = GRID * b.at[0] as f64;
-        let hi = GRID * b.end()[0] as f64;
-        let load = b.mass() * crate::GRAVITY / (hi - lo);
+    let distribute = |lo: f64, hi: f64, stations: &[super::BeamStation]| {
         let mut shares = vec![0.; n];
         shares[0] = (hi.min(stations[0].x) - lo).max(0.);
         shares[n - 1] = (hi - lo.max(stations[n - 1].x)).max(0.);
@@ -271,6 +267,22 @@ pub(super) fn reinforce(
                 shares[i + 1] += (c - a) * t;
             }
         }
+        shares
+    };
+    for span in w.span_boxes()? {
+        let (lo, hi) = span.x_limits();
+        let load = span.mass * crate::GRAVITY / (hi - lo);
+        let shares = distribute(lo, hi, stations);
+        for (i, s) in stations.iter_mut().enumerate() {
+            s.weight_per_m += load * shares[i] / weights[i];
+        }
+    }
+    let attached = connected_members(hull, &w.blocks);
+    for b in &w.blocks {
+        let lo = GRID * b.at[0] as f64;
+        let hi = GRID * b.end()[0] as f64;
+        let load = b.mass() * crate::GRAVITY / (hi - lo);
+        let shares = distribute(lo, hi, stations);
         let [_, width, height] = b.dimensions();
         let profile = b
             .profile()?

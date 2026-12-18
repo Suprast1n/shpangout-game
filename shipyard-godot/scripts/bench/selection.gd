@@ -13,11 +13,14 @@ static func bounds(blocks: Array) -> AABB:
 static func extract(data: Dictionary, ids: Array) -> Dictionary:
 	return {
 		"blocks":data.blocks.filter(func(b):return int(b.id) in ids).duplicate(true),
+		"spans":data.get("spans",[]).filter(func(s):return int(s.a) in ids and int(s.b) in ids).duplicate(true),
 		"links":data.links.filter(func(l):return int(l.a) in ids and int(l.b) in ids).duplicate(true)
 	}
 
 static func remove(data: Dictionary, ids: Array) -> void:
 	data.blocks = data.blocks.filter(func(b):return int(b.id) not in ids)
+	if data.has("spans"):
+		data.spans=data.spans.filter(func(s):return int(s.a) not in ids and int(s.b) not in ids)
 	data.links = data.links.filter(func(l):return int(l.a) not in ids and int(l.b) not in ids)
 
 static func paste(data: Dictionary, fragment: Dictionary, at: Vector3i) -> Array:
@@ -33,6 +36,13 @@ static func paste(data: Dictionary, fragment: Dictionary, at: Vector3i) -> Array
 		placed.at = Grid.array(Grid.xyz(b.at)+shift)
 		data.blocks.append(placed)
 		serial += 1
+	for s in fragment.get("spans",[]):
+		var span: Dictionary=s.duplicate()
+		span.a=ids[int(s.a)]
+		span.b=ids[int(s.b)]
+		if not data.has("spans"):
+			data.spans=[]
+		data.spans.append(span)
 	for l in fragment.links:
 		data.links.append({"a":ids[int(l.a)],"b":ids[int(l.b)],"channel":l.channel})
 	return ids.values()

@@ -64,6 +64,7 @@ var groups := {}
 const FrameTool := preload("res://scripts/bench/frames.gd")
 var frames: FrameTool
 var house
+var manual
 
 func _section(caption: String, opened := false) -> void:
 	var tab := FoldableContainer.new()
@@ -259,6 +260,13 @@ func _ready() -> void:
 		house=preload("res://scripts/bench/deckhouse.gd").new()
 		sidebar.add_child(house)
 		house.setup(self,groups["Надстройки и галереи"])
+		_section("Свободный каркас")
+		manual=preload("res://scripts/bench/free_frame.gd").new()
+		sidebar.add_child(manual)
+		manual.setup(self,groups["Свободный каркас"])
+		house.visibility_changed.connect(func():
+			if house.is_visible_in_tree() and not house.fold.folded:
+				manual.fold.folded=true)
 	_section("Покраска")
 	row = _row()
 	palette.color = Color("e49544")
@@ -344,6 +352,7 @@ func _ready() -> void:
 func _toggle_frames() -> void:
 	if frames.is_visible_in_tree() and not groups["Каркас и шпангоуты"].folded:
 		groups["Деталь и материал"].folded=true
+		manual.fold.folded=true
 		frames.refresh()
 		if not data.is_empty() and data.blocks.is_empty() and not frames.parts.is_empty():
 			_fit_boxes(frames.parts)
@@ -429,6 +438,7 @@ func choose(i: int) -> void:
 	if not special:
 		groups["Каркас и шпангоуты"].folded=true
 		house.fold.folded=true
+		manual.fold.folded=true
 		frames.preview.mesh=null
 	mode=i
 	var context: String = {4:"Покраска",5:"Свойства и связи",6:"Выделение и сборки",7:"Выделение и сборки"}.get(i,"Деталь и материал")
@@ -475,6 +485,9 @@ func _ints(raw: Dictionary) -> Dictionary:
 			b.door_gap_mm = int(b.door_gap_mm)
 		for k in ["at","size","axes"]:
 			b[k] = Grid.array(Grid.xyz(b[k]))
+	for span in d.get("spans",[]):
+		for key in ["a","b","mm"]:
+			span[key]=int(span[key])
 	for l in d.links:
 		l.a = int(l.a)
 		l.b = int(l.b)
@@ -532,6 +545,7 @@ func load_data(hull: Dictionary, canonical: String, bridge) -> void:
 	if refit and free_build and not data.blocks.is_empty():
 		_fit()
 	stage.geometry(hull,null if free_build else ship.design_mesh(canonical))
+	stage.spans.rebuild(data,ship,canonical)
 	stage.decks.rebuild(hull,canonical,ship)
 	if cladding != null:
 		cladding.visible = stage.has_steel_shell
@@ -578,6 +592,9 @@ func _update() -> void:
 	if not special:
 		frames.refresh()
 	_member_display()
+
+func part_count() -> int:
+	return data.blocks.size()+data.get("spans",[]).size()
 
 func _find(id: int) -> Dictionary:
 	for b in data.blocks:

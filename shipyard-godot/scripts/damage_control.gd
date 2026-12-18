@@ -96,6 +96,11 @@ func _ready() -> void:
 		sea_mask.build(ship.flood_render_boxes())
 		_sync_sea_mask(true)
 	if design.has("workbench"):
+		var spans := preload("res://scripts/bench/span_mesh.gd").new()
+		hull.add_child(spans)
+		spans.name="DeckhouseSpans"
+		spans.rebuild(design.workbench,ship,TrialSession.blueprint)
+		onboard.span_layout=spans.layout
 		blocks.sync(design.workbench.blocks,Vector3i(2147483647,2147483647,2147483647),inside.shell_ids)
 	var decks := preload("res://scripts/deck_surface.gd").new()
 	decks.name="ProfiledDecks"

@@ -21,6 +21,8 @@ var links := MeshInstance3D.new()
 var dots := Node3D.new()
 var marks := Node3D.new()
 var handles: Control
+var manual
+var spans := preload("res://scripts/bench/span_mesh.gd").new()
 var orbit := false
 var drag := {}
 var stretch_axis := -1 # −2 отключено, −1 плоскость, 0…2 ось профиля
@@ -68,7 +70,7 @@ func _ready() -> void:
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-48,-34,0)
 	sun.light_energy = 1.24
-	for node in [camera,sun,shell,model,grid,guides,decks,fittings,frame_profiles,ghost,selected,links,dots,marks]:
+	for node in [camera,sun,shell,model,spans,grid,guides,decks,fittings,frame_profiles,ghost,selected,links,dots,marks]:
 		viewport.add_child(node)
 	var shader := Shader.new()
 	shader.code = """
@@ -219,6 +221,7 @@ func update_grid() -> void:
 
 func set_cladding_visible(visible_in_editor: bool) -> void:
 	show_cladding = visible_in_editor
+	spans.plating(show_cladding)
 	skin.set_shader_parameter("riveted_steel",show_cladding and has_steel_shell)
 	opaque.set_shader_parameter("riveted_steel",show_cladding and has_steel_shell)
 
@@ -285,6 +288,7 @@ func update_model(data: Dictionary, ids: Array, channel: String) -> void:
 	blocks = data.blocks
 	step = data.step_cm
 	model.sync(blocks,cut)
+	spans.section(cut,xray or channel!="")
 	model.xray(xray or channel!="")
 	shell.material_override = skin if (handles and handles.toggle.button_pressed) or is_shell_preview or xray or channel!="" or plane < deck_cm else opaque
 	opaque.set_shader_parameter("cut",Vector3(cut)*0.01)
@@ -315,7 +319,7 @@ func update_model(data: Dictionary, ids: Array, channel: String) -> void:
 	_lines(links,pts,Color("72ffd1"),true)
 	ghost.hide()
 
-func pick(pixel: Vector2) -> Dictionary:
+func pick(pixel: Vector2, ignore_plane := false) -> Dictionary:
 	var o := camera.project_ray_origin(pixel)
 	var d := camera.project_ray_normal(pixel)
 	var origin := Vector3(o.x,-o.z,o.y)*100
@@ -345,7 +349,7 @@ func pick(pixel: Vector2) -> Dictionary:
 		hit.face = k*2+int(local[k]>0)
 		at = ((p-dir*0.01)/step).floor()*step
 		at[k] = high[k] if local[k]>0 else low[k]-brush[k]
-	if hit.id < 0 or (plane_only and building):
+	if hit.id < 0 or (plane_only and building and not ignore_plane):
 		hit.face = -1
 		hit.id = -1
 		if absf(dir.z)<0.00001:
@@ -420,6 +424,9 @@ func _drag_hit(pixel: Vector2) -> Dictionary:
 	return hit
 
 func _preview(pixel: Vector2) -> void:
+	if manual and manual.active():
+		manual.preview(pixel)
+		return
 	if handles and handles.plating.button_pressed:
 		return
 	if handles and handles.toggle.button_pressed:
@@ -436,6 +443,10 @@ func _preview(pixel: Vector2) -> void:
 			measured.emit(dims)
 
 func _input(event: InputEvent) -> void:
+	if manual and manual.active() and event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
+		manual.reset()
+		get_viewport().set_input_as_handled()
+		return
 	if handles and (handles.index >= 0 or handles.paint_start.x>=0) and event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
 		handles.cancel()
 		get_viewport().set_input_as_handled()
@@ -444,6 +455,11 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 func _gui_input(event: InputEvent) -> void:
+	if manual and manual.active() and event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT:
+		if event.pressed:
+			grab_focus()
+			manual.click(event.position)
+		return
 	if handles and handles.handle(event):
 		return
 	if event is InputEventMouseMotion:

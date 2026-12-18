@@ -30,6 +30,7 @@ fn part(id: u32, kind: Component, at: [i32; 3], size: [i32; 3]) -> crate::geomet
 }
 fn bench(blocks: Vec<crate::geometry::Block>) -> Workbench {
     Workbench {
+        spans: vec![],
         blocks,
         links: vec![],
         step_cm: 25,
@@ -296,4 +297,55 @@ fn keel_is_a_distinct_longitudinal_member() {
     let saved = serde_json::to_string(&hull).unwrap();
     let loaded = Hull::from_json(&saved).unwrap();
     assert_eq!(loaded.check_member(1, 0.).unwrap().role, "Киль");
+}
+
+#[test]
+fn angled_bay_follows_the_posts_and_preserves_mass() {
+    use crate::geometry::Span;
+    let mut w = bench(vec![
+        part(1, Pillar, [-5, -5, 300], [10, 10, 240]),
+        part(2, Pillar, [295, 395, 300], [10, 10, 240]),
+    ]);
+    let sheet = Span {
+        a: 1,
+        b: 2,
+        beam: false,
+        material: Stock::Steel,
+        mm: 6,
+    };
+    w.spans = vec![
+        sheet.clone(),
+        Span {
+            beam: true,
+            mm: 4,
+            ..sheet.clone()
+        },
+    ];
+    w.validate().unwrap();
+    let spans = w.span_boxes().unwrap();
+    let length = 5. - 0.1 / 0.8;
+    let mass = length * 2.3 * 0.006 * 7850.;
+    let beam = length * (0.08 * 0.1 - 0.072 * 0.092) * 7850.;
+    assert!((spans[0].mass - mass).abs() < 1e-8);
+    assert!((spans[1].mass - beam).abs() < 1e-8);
+    assert!((spans[0].center[2] - 4.15).abs() < 1e-9);
+    assert!((spans[0].angle.sin() - 0.8).abs() < 1e-9);
+    let mut hull = Hull::from_blocks(w.clone()).unwrap();
+    let (total, first) = hull.equipment_load();
+    hull.workbench.as_mut().unwrap().spans.clear();
+    let (base, old) = hull.equipment_load();
+    assert!((total - base - mass - beam).abs() < 1e-8);
+    assert!((first[0] - old[0] - 1.5 * (mass + beam)).abs() < 1e-8);
+    w.spans.push(Span {
+        a: 2,
+        b: 1,
+        ..sheet
+    });
+    assert!(w.validate().is_err());
+    w.spans.pop();
+    w.blocks.push(part(3, Block, [145, 195, 350], [10, 10, 40]));
+    assert!(w.validate().is_err());
+    w.blocks.pop();
+    w.blocks.pop();
+    assert!(w.validate().is_err());
 }
