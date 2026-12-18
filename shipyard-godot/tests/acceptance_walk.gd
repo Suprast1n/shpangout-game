@@ -80,11 +80,29 @@ func run() -> void:
 	Input.action_press("walk_sneak")
 	await _ticks(35)
 	ok = _expect(walker.crouching and walker.capsule.height<1.50 and walker.view.position.y<1.50,
-		"Shift visibly crouches and shortens the boarding capsule") and ok
+		"Ctrl visibly crouches and shortens the boarding capsule") and ok
 	Input.action_release("walk_sneak")
 	await _ticks(32)
 	ok = _expect(not walker.crouching and walker.capsule.height>1.72 and walker.view.position.y>1.56,
-		"release Shift and stand again on the same deck") and ok
+		"release Ctrl and stand again on the same deck") and ok
+	ok = _expect(InputMap.action_get_events("walk_run")[0].physical_keycode==KEY_SHIFT and
+		InputMap.action_get_events("walk_sneak")[0].physical_keycode==KEY_CTRL,"Shift runs and Ctrl sneaks") and ok
+	walker.actor.position = Vector3(-8.8,2.1,2.02)
+	walker.actor.rotation.y = -PI/2.
+	await _ticks(20)
+	var at_start: Vector3=walker.actor.position
+	await _walk(30)
+	var stroll_distance: float=walker.actor.position.x-at_start.x
+	walker.actor.position=at_start
+	Input.action_press("walk_run")
+	await _walk(30)
+	var run_distance: float=walker.actor.position.x-at_start.x
+	Input.action_press("walk_sneak")
+	await _ticks(8)
+	ok = _expect(stroll_distance>0.3 and run_distance>1.45*stroll_distance and walker.crouching,
+		"Shift runs faster on deck and Ctrl overrides Shift") and ok
+	Input.action_release("walk_run")
+	Input.action_release("walk_sneak")
 	# Ведём игрока к лестнице с нижней палубы, не меняя саму физику.
 	walker.actor.position = Vector3(-8.8,0.12,2.02)
 	walker.actor.rotation.y = -PI/2.

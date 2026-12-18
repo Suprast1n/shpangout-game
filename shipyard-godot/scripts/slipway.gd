@@ -18,6 +18,7 @@ const SLOPE := 0.075
 const INCLINE := atan(SLOPE)
 enum Phase { READY, SLIDING, AFLOAT }
 var phase := Phase.READY
+var skipped_launch := false
 var hull: Node3D
 var rest_local: Transform3D
 var rest_world: Transform3D
@@ -421,6 +422,7 @@ func finish(skipped := true) -> void:
 	if phase!=Phase.SLIDING:
 		return
 	phase=Phase.AFLOAT
+	skipped_launch=skipped
 	effects.stop(skipped)
 	hull.transform=rest_local
 	cradle.hide()

@@ -44,7 +44,7 @@ func setup(spawn: Vector2, camera_far: float) -> void:
 	_ribbon.add_child(arm)
 	var hint := Label.new()
 	hint.mouse_filter=Control.MOUSE_FILTER_IGNORE
-	hint.text="ВЕРФЬ   ·   WASD — ходьба   ·   Пробел — прыжок   ·   Shift — красться   ·   мышь — обзор   ·   G / Esc — выйти из прогулки"
+	hint.text="ВЕРФЬ   ·   WASD — ходьба   ·   Пробел — прыжок   ·   Shift — бег   ·   Ctrl — красться   ·   мышь — обзор   ·   G / Esc — выйти из прогулки"
 	hint.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	hint.add_theme_color_override("font_shadow_color",Color("#111d25"))
 	hint.add_theme_constant_override("shadow_offset_x",2)
@@ -162,7 +162,8 @@ func jump() -> void:
 func _physics_process(delta: float) -> void:
 	var command := Input.get_vector("walk_left","walk_right","walk_forward","walk_back")
 	sneak=Input.is_action_pressed("walk_sneak")
-	var speed := PACE*Motion.SNEAK_FACTOR if sneak else PACE
+	var running := not sneak and Input.is_action_pressed("walk_run")
+	var speed := PACE*Motion.speed_scale(sneak,running)
 	var heading := Basis(Vector3.UP,_yaw)*Vector3(command.x,0,command.y)
 	var from := feet
 	advance(Vector2(heading.x,heading.z)*speed*delta)
@@ -174,7 +175,7 @@ func _physics_process(delta: float) -> void:
 			air_velocity=0.0
 			pose.touchdown()
 	var moved := clampf(Vector2(feet.x-from.x,feet.z-from.z).length()/maxf(speed*delta,0.0001),0.0,1.0)
-	var bob := pose.step(delta,moved,sneak,air_height>0.0)
+	var bob := pose.step(delta,moved,sneak,air_height>0.0,running)
 	arm.set_pose(pose.gait,pose.pace,pose.crouch_blend,air_height,pose.landing)
 	var eye := feet.y+EYE-Motion.SNEAK_DEPTH*pose.crouch_blend+bob+air_height
 	view.global_position=Vector3(feet.x,lerpf(view.global_position.y,eye,minf(delta*Motion.EYE_RATE,1.0)),feet.z)

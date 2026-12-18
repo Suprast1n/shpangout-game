@@ -64,7 +64,11 @@ walk_jump={
 "deadzone": 0.3,
 "events": [Object(InputEventKey,"physical_keycode":32)]
 }
-walk_sneak={
+walk_run={
 "deadzone": 0.3,
 "events": [Object(InputEventKey,"physical_keycode":4194325)]
+}
+walk_sneak={
+"deadzone": 0.3,
+"events": [Object(InputEventKey,"physical_keycode":4194326)]
 }

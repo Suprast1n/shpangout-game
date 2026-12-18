@@ -67,7 +67,7 @@ func setup(vessel: Node3D, orbit_camera: Camera3D, model: Node3D, parts: Array, 
 	ribbon.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
 	ribbon.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	ribbon.offset_top = -50
-	ribbon.text = "WASD — ходьба · Пробел — прыжок · Shift — красться · E — дверь или люк · F / Esc — обратно"
+	ribbon.text = "WASD — ходьба · Пробел — прыжок · Shift — бег · Ctrl — красться · E — дверь или люк · F / Esc — обратно"
 	overlay.add_child(hint)
 	hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hint.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
@@ -366,7 +366,9 @@ func _physics_process(delta: float) -> void:
 		fall_speed=-0.5 if floor_before else maxf(-22.0,fall_speed-Motion.GRAVITY*delta)
 	jump_pending=false
 	var plane := basis.x*movement.x+basis.z*movement.y
-	actor.velocity=plane*SPEED*(Motion.SNEAK_FACTOR if crouching else 1.0)+basis.y*fall_speed
+	var running := not crouching and Input.is_action_pressed("walk_run")
+	var speed := SPEED*Motion.speed_scale(crouching,running)
+	actor.velocity=plane*speed+basis.y*fall_speed
 	var from := actor.global_position
 	actor.move_and_slide()
 	if actor.is_on_ceiling() and fall_speed>0.0:
@@ -374,9 +376,8 @@ func _physics_process(delta: float) -> void:
 	var airtime := not actor.is_on_floor()
 	if not airtime and not floor_before and fall_speed<-1.0:
 		pose.touchdown()
-	var moved := clampf((actor.global_position-from).slide(basis.y).length()/maxf(delta*SPEED*
-		(Motion.SNEAK_FACTOR if crouching else 1.0),0.0001),0.0,1.0)
-	var bob := pose.step(delta,moved,crouching,airtime)
+	var moved := clampf((actor.global_position-from).slide(basis.y).length()/maxf(delta*speed,0.0001),0.0,1.0)
+	var bob := pose.step(delta,moved,crouching,airtime,running)
 	view.position.y=EYE-Motion.SNEAK_DEPTH*pose.crouch_blend+bob
 	arm.set_pose(pose.gait,pose.pace,pose.crouch_blend,0.5 if airtime else 0.0,pose.landing)
 	if actor.position.y < deck_low-2.0:

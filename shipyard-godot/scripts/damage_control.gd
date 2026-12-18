@@ -20,6 +20,8 @@ extends Node3D
 @onready var pending_label: Label = $HUD/DCC/Scroll/DCCBox/Pending
 @onready var log_view: RichTextLabel = $HUD/DCC/Scroll/DCCBox/Log
 
+const LoftVolume := preload("res://scripts/loft_volume.gd")
+const MESH_SAMPLES := 24
 const Slipway := preload("res://scripts/slipway.gd")
 var slipway: Slipway
 var river_camera: Camera3D
@@ -29,6 +31,8 @@ var onboard := preload("res://scripts/onboard_walk.gd").new()
 var walk_button := Button.new()
 var comparison: VBoxContainer
 var legacy_hull_skin: Material
+var wake := preload("res://scripts/hull_wake.gd").new()
+var has_loft_mask := false
 var sea_mask := preload("res://scripts/sea_mask.gd").new()
 var inside := preload("res://scripts/flood_view.gd").new()
 var blocks := preload("res://scripts/bench/chunks.gd").new()
@@ -77,7 +81,7 @@ func _ready() -> void:
 	legacy_hull_skin=hull.material_override
 	var design: Dictionary = {} if TrialSession.blueprint.is_empty() else JSON.parse_string(TrialSession.blueprint)
 	if not design.get("block_hull",false):
-		hull.mesh = ship.build_mesh(24)
+		hull.mesh = ship.build_mesh(MESH_SAMPLES)
 	if design.get("lofted_shell",false):
 		var steel := ShaderMaterial.new()
 		steel.shader=preload("res://shaders/lofted_steel.gdshader")
@@ -94,12 +98,16 @@ func _ready() -> void:
 		flood_plan.panels=design.workbench.blocks.filter(func(b):return b.kind in ["solid","block"])
 	hull.add_child(inside)
 	inside.setup(self,flood_plan.panels)
-	if design.get("lofted_shell",false):
-		var materials: Array[ShaderMaterial] = [ocean.mesh.material,inside.water]
-		preload("res://scripts/loft_volume.gd").new().bind(design,materials)
+	var rings := LoftVolume.rings_for(design,hull.mesh,MESH_SAMPLES)
+	has_loft_mask=not rings.is_empty()
+	var materials: Array[ShaderMaterial] = [ocean.mesh.material,inside.water]
+	LoftVolume.bind(rings,materials)
 	if not design.is_empty():
-		sea_mask.build(ship.flood_render_boxes())
+		# Запасной вариант только для блочного корпуса, у которого нет лофта.
+		if not has_loft_mask:
+			sea_mask.build(ship.flood_render_boxes())
 		_sync_sea_mask(true)
+	wake.setup(rings,Slipway.design_bounds(design,hull.mesh),ocean.mesh.material,hull.global_transform)
 	inside.show_outside_surface(design.get("lofted_shell",false) or design.get("block_hull",false))
 	if design.has("workbench"):
 		var spans := preload("res://scripts/bench/span_mesh.gd").new()
@@ -184,6 +192,7 @@ func _setup_slipway(design: Dictionary) -> void:
 	var sea_size := maxf(512.0,2.4*(slipway.travel_m+camera.max_distance+box.size.x))
 	ocean.mesh.size=Vector2(sea_size,sea_size)
 	ocean.mesh.material.set_shader_parameter("yard_ripple",true)
+	ocean.mesh.material.set_shader_parameter("wake_coast",slipway.coast_x)
 	ocean.mesh.material.set_shader_parameter("deep_color",Color(0.035,0.105,0.11))
 	ocean.mesh.material.set_shader_parameter("shallow_color",Color(0.085,0.18,0.18))
 	river_camera=Camera3D.new()
@@ -234,6 +243,8 @@ func _back_from_slipway() -> void:
 
 
 func _hand_off_slipway() -> void:
+	if slipway.skipped_launch:
+		wake.follow(hull.global_transform,0.0,false)
 	_sync_sea_mask()
 	if river_camera.current:
 		_aim_river_camera()
@@ -295,7 +306,7 @@ func _sync_sea_mask(bind: bool = false) -> void:
 	if bind and sea_mask.count > 0:
 		mat.set_shader_parameter("ship_water_boxes",sea_mask.texture)
 	mat.set_shader_parameter("ship_water_nodes",0 if ship.is_broken() else sea_mask.count)
-	if sea_mask.count > 0:
+	if has_loft_mask or sea_mask.count > 0:
 		mat.set_shader_parameter("ship_world_to_local",hull.global_transform.affine_inverse())
 
 var fittings := preload("res://scripts/bench/fixtures.gd").new()
@@ -319,8 +330,11 @@ func _steel_state() -> void:
 	skin_steel.set_shader_parameter("dent",dent)
 
 func _process(delta: float) -> void:
-	if sea_mask.count > 0:
+	if has_loft_mask or sea_mask.count > 0:
 		_sync_sea_mask()
+	var sliding := slipway != null and slipway.phase==Slipway.Phase.SLIDING
+	wake.follow(hull.global_transform,delta,not ship.is_broken() and (ship.can_process() or sliding),
+		slipway.coast_x if slipway else INF)
 	if river_camera and river_camera.current:
 		_aim_river_camera()
 	if slipway and slipway.phase!=Slipway.Phase.AFLOAT:
@@ -407,7 +421,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
-		if not comparison and event.ctrl_pressed and event.keycode == KEY_S:
+		if not onboard.active and not comparison and event.ctrl_pressed and event.keycode == KEY_S:
 			_save()
 			return
 		if event.is_action_pressed("walk_toggle"):
@@ -1055,12 +1069,14 @@ func _load_weak_demo() -> void:
 		profiles.queue_free()
 		hull.material_override=legacy_hull_skin
 		inside.original=legacy_hull_skin
+	has_loft_mask=false
 	ocean.mesh.material.set_shader_parameter("loft_frames",0)
 	inside.water.set_shader_parameter("loft_frames",0)
 	sea_mask.build(PackedVector3Array())
 	_sync_sea_mask()
 	_sync_ocean()
-	hull.mesh = ship.build_mesh(24)
+	hull.mesh = ship.build_mesh(MESH_SAMPLES)
+	wake.setup([],hull.get_aabb(),ocean.mesh.material,hull.global_transform)
 	hull.visible = true
 	_clear_debris()
 	_open_count = -1

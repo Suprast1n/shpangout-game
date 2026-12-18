@@ -247,11 +247,19 @@ func exercise() -> void:
 	var crouch_walk: Vector3=land_walk.feet
 	check(land_walk.sneak and crouch_walk.distance_to(normal_walk)<0.80 and crouch_walk.distance_to(normal_walk)>0.42
 		and land_walk.view.global_position.y-land_walk.feet.y<1.46,
-		"Shift slows walking and lowers the eye")
+		"Ctrl slows walking and lowers the eye")
 	Input.action_release("walk_sneak")
 	await ticks(44)
 	check(not land_walk.sneak and land_walk.view.global_position.y-land_walk.feet.y>1.55,
-		"releasing Shift smoothly restores standing height")
+		"releasing Ctrl smoothly restores standing height")
+	land_walk.feet=walked_from
+	Input.action_press("walk_run")
+	Input.action_press("walk_forward")
+	await ticks(55)
+	Input.action_release("walk_forward")
+	Input.action_release("walk_run")
+	check(land_walk.feet.distance_to(walked_from)>1.43*normal_walk.distance_to(walked_from) and not land_walk.sneak,
+		"Shift runs visibly faster on the yard without crouching")
 	var compact: Dictionary=slip.portal.stair_routes[0]
 	var small_place: Vector3=land_walk.feet
 	var small_stair := walk_to(land_walk,Vector2(compact.foot.x+2.0,small_place.z))
@@ -402,10 +410,18 @@ func exercise() -> void:
 
 	slip.start.pressed.emit()
 	var hit_at := -1.0
+	var max_wake := 0.0
+	var dry_wake := 0.0
 	for i in 180:
-		slip._process((slip.duration-0.005)/180.0)
+		var dt: float=(slip.duration-0.005)/180.0
+		slip._process(dt)
+		trial.wake.follow(trial.hull.global_transform,dt,true,slip.coast_x)
 		if hit_at<0.0 and slip.effects.contact_count>0:
 			hit_at=slip.elapsed
+		dry_wake=maxf(dry_wake,trial.wake.strength if hit_at<0.0 else 0.0)
+		max_wake=maxf(max_wake,trial.wake.strength)
+	check(is_zero_approx(dry_wake) and max_wake>0.25 and trial.wake.heading.x<0.0,
+		"wake starts in the water, grows during launch and follows stern-first travel")
 	check(hit_at>0.0 and hit_at<slip.duration-0.2 and slip.effects.contact_count==1
 		and slip.effects.contact_probe.x<slip.bounds.get_center().x,
 		"liner: stern meets the water while still sliding and triggers only one splash")
@@ -415,7 +431,8 @@ func exercise() -> void:
 		"low camera follows the launch by turning, not by riding with the ship")
 	slip.skip.pressed.emit()
 	check(not slip.effects.foam.visible and not slip.effects.spray.visible and not slip.effects.splash_audio.playing
-		and not slip.effects.slide_audio.playing,"skip clears launch sound and water effects immediately")
+		and not slip.effects.slide_audio.playing and is_zero_approx(trial.wake.strength),
+		"skip clears launch sound and water effects immediately")
 	check(trial.river_camera.current and trial.river_trial_view.visible,"low shot continues after handoff")
 	trial.river_trial_view.button_pressed=false
 	check(trial.get_node("Camera").current,"afloat button restores orbit")

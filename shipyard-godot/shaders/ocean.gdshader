@@ -3,6 +3,7 @@ shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_schlick_ggx;
 
 #include "res://shaders/loft_volume.gdshaderinc"
+#include "res://shaders/hull_wake.gdshaderinc"
 
 uniform bool inspecting = false;
 uniform bool yard_ripple = false;
@@ -92,16 +93,23 @@ void fragment() {
 	float crest = clamp(wave_height / a * 0.5 + 0.5, 0.0, 1.0);
 	ALBEDO = mix(deep_color.rgb, shallow_color.rgb, crest * 0.6);
 	ROUGHNESS = 0.12;
+	SPECULAR = 0.5;
 	if (yard_ripple) {
 		// Только блики: фиксированный уровень воды и волны ядра прежние.
 		float r = sin(dot(world_point.xz, vec2(4.63, 1.71)) - TIME * 0.8);
 		float s = sin(dot(world_point.xz, vec2(-1.32, 3.31)) + TIME * 0.61);
-		float fade = 1.0 - smoothstep(0.4, 1.4, length(fwidth(world_point.xz)));
+		float fade = 1.0 - smoothstep(0.18, 0.58, length(fwidth(world_point.xz)));
 		NORMAL = normalize(NORMAL + vec3(r, s, 0.0) * (0.028 * fade));
 		ALBEDO *= 1.0 + r * s * 0.024 * fade;
 		ROUGHNESS = 0.38;
 		SPECULAR = 0.25;
 	}
+	if (!inspecting && wake_strength > 0.001 && world_point.x < wake_coast) {
+		vec2 trail = hull_wake(world_point.xz);
+		trail *= 1.0-smoothstep(wake_coast-1.6,wake_coast,world_point.x);
+		ALBEDO = mix(ALBEDO, vec3(0.52,0.73,0.74), clamp(trail.x+trail.y*0.28,0.0,0.8));
+		ROUGHNESS = mix(ROUGHNESS,0.61,clamp(trail.x*1.1,0.0,1.0));
+		SPECULAR *= 1.0-clamp(trail.x*0.60,0.0,0.48);
+	}
 	METALLIC = 0.0;
-	SPECULAR = 0.5;
 }
