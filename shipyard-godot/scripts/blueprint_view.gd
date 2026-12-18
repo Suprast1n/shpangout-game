@@ -32,8 +32,8 @@ var _origin: Vector2 = Vector2.ZERO       ## экранные координат
 var underlay
 var panning := false
 var neighbors := false
-var section_scale := 0.0
-var section_center := Vector2.ZERO
+var view_scales: Dictionary = {}
+var view_centers: Dictionary = {}
 var _dragging := false
 var _drag_point: int = -1
 
@@ -57,11 +57,7 @@ func _draw() -> void:
 		draw_string(ThemeDB.fallback_font, Vector2(16, 32), "Чертёж не загружен",
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 14, INK)
 		return
-	if mode==Mode.BODY and section_scale>0.0:
-		_scale=section_scale
-		_origin=size*0.5-Vector2(section_center.x,-section_center.y)*_scale
-	else:
-		_fit(frames)
+	_update_view_transform(frames)
 	if mode==Mode.BODY and underlay:
 		underlay.paint()
 	_draw_grid()
@@ -202,18 +198,50 @@ func _dashed_world(a: Vector2, b: Vector2, color: Color) -> void:
 		t = t2 + 6.0
 
 
-func fit_section() -> void:
-	section_scale=0.0
+func set_projection(next_mode: int) -> void:
+	panning=false
+	mode=next_mode
+	_update_view_transform(hull.get("frames", []))
 	queue_redraw()
+
+
+func fit_view() -> void:
+	panning=false
+	view_scales.erase(mode)
+	view_centers.erase(mode)
+	_update_view_transform(hull.get("frames", []))
+	queue_redraw()
+
+
+func reset_views() -> void:
+	panning=false
+	view_scales.clear()
+	view_centers.clear()
+	_update_view_transform(hull.get("frames", []))
+	queue_redraw()
+
+
+func _update_view_transform(frames: Array) -> void:
+	if view_scales.has(mode):
+		var center: Vector2 = view_centers[mode]
+		_scale=view_scales[mode]
+		_origin=size*0.5-Vector2(center.x,-center.y)*_scale
+	else:
+		_fit(frames)
+
+
+func _remember_view() -> void:
+	view_scales[mode]=_scale
+	view_centers[mode]=_to_world(size*0.5)
+
 
 func _zoom(cursor: Vector2, factor: float, frames: Array) -> void:
 	var anchor := _to_world(cursor)
 	var previous := _scale
 	_fit(frames)
-	section_scale=clampf(previous*factor,_scale*0.5,_scale*128.0)
-	_scale=section_scale
+	_scale=clampf(previous*factor,_scale*0.5,_scale*128.0)
 	_origin=cursor-Vector2(anchor.x,-anchor.y)*_scale
-	section_center=_to_world(size*0.5)
+	_remember_view()
 	queue_redraw()
 
 func _draw_neighbors(frames: Array) -> void:
@@ -359,25 +387,31 @@ func _gui_input(event: InputEvent) -> void:
 	var frames: Array = hull.get("frames", [])
 	if frames.is_empty():
 		return
-	if mode==Mode.BODY and event is InputEventMouseButton and event.button_index in [MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN]:
-		if event.pressed and not _dragging and _deck_handle<0:
-			_zoom(event.position,1.25 if event.button_index==MOUSE_BUTTON_WHEEL_UP else 0.8,frames)
+	var editing := _dragging or _deck_handle>=0
+	if event is InputEventMouseButton:
+		if event.button_index in [MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN]:
+			if event.pressed and not editing and not panning:
+				_zoom(event.position,1.25 if event.button_index==MOUSE_BUTTON_WHEEL_UP else 0.8,frames)
+			accept_event()
+			return
+		if event.button_index==MOUSE_BUTTON_MIDDLE:
+			panning=event.pressed and not editing
+			accept_event()
+			return
+	if panning and event is InputEventMouseMotion:
+		if event.button_mask & MOUSE_BUTTON_MASK_MIDDLE:
+			_origin+=event.relative
+			_remember_view()
+			queue_redraw()
+			accept_event()
+			return
+		panning=false
+	if panning:
 		accept_event()
 		return
-	if mode==Mode.BODY and not _dragging and _deck_handle<0:
-		if event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_MIDDLE:
-			panning=event.pressed
-			accept_event()
-			return
-		if panning and event is InputEventMouseMotion:
-			_origin+=event.relative
-			section_scale=_scale
-			section_center=_to_world(size*0.5)
-			queue_redraw()
-			return
-		if underlay and underlay.consume(event):
-			accept_event()
-			return
+	if mode==Mode.BODY and not editing and underlay and underlay.consume(event):
+		accept_event()
+		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
 			_press(event.position, frames)

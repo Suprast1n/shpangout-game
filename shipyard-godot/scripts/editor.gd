@@ -274,7 +274,7 @@ func _build_ui() -> void:
 	underlay.hide()
 	underlay_toggle.toggled.connect(func(on): underlay.visible=on and section_tools.visible)
 	fit_section.text="Вписать"
-	fit_section.pressed.connect(func(): _view.fit_section())
+	fit_section.pressed.connect(func(): _view.fit_view())
 	section_tools.add_child(fit_section)
 	neighbors.text="Выбранный и два соседних"
 	neighbors.toggled.connect(func(on: bool):
@@ -435,7 +435,9 @@ func _edit_plan(edit: Dictionary) -> void:
 
 
 func _set_mode(m: int) -> void:
-	section_tools.visible=m==0
+	section_tools.visible=m<3
+	underlay_toggle.visible=m==0
+	neighbors.visible=m==0
 	underlay.visible=m==0 and underlay_toggle.button_pressed
 	view_choice.select(m)
 	for control in hull_controls:
@@ -444,8 +446,7 @@ func _set_mode(m: int) -> void:
 	bench.visible = m == 4
 	if m >= 3:
 		return
-	_view.mode = m
-	_view.queue_redraw()
+	_view.set_projection(m)
 
 
 # ---------------- загрузка / канонический JSON ----------------
@@ -492,7 +493,7 @@ func load_json(json: String) -> bool:
 	underlay.clear()
 	bench.stage.handles.toggle.button_pressed = false
 	deck_panel.applying_new=false
-	_view.fit_section()
+	_view.reset_views()
 	drag_before=""
 	undo_stack.clear()
 	redo_stack.clear()
