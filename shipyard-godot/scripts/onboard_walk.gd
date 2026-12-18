@@ -44,6 +44,7 @@ func setup(vessel: Node3D, orbit_camera: Camera3D, model: Node3D, parts: Array, 
 	drawing = model
 	overlay.layer = 2
 	add_child(overlay)
+	overlay.add_child(preload("res://scripts/player_sleeves.gd").new())
 	var cross := Label.new()
 	overlay.add_child(cross)
 	cross.mouse_filter = Control.MOUSE_FILTER_IGNORE

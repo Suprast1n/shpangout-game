@@ -32,6 +32,7 @@ func setup(spawn: Vector2, camera_far: float) -> void:
 	add_child(view)
 	_ribbon.layer=3
 	add_child(_ribbon)
+	_ribbon.add_child(preload("res://scripts/player_sleeves.gd").new())
 	var hint := Label.new()
 	hint.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	hint.text="ВЕРФЬ   ·   WASD — ходьба   ·   Shift — бег   ·   мышь — обзор   ·   G / Esc — выйти из прогулки"

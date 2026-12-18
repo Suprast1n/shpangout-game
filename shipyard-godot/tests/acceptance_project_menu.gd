@@ -3,6 +3,22 @@ extends Node
 const MENU := "res://scenes/main_menu.tscn"
 const EDITOR := "res://scenes/editor.tscn"
 var ok := true
+const Appearance := preload("res://scripts/player_appearance.gd")
+const HullCard := preload("res://scripts/menu_hull_card.gd")
+var backup: Dictionary = {}
+
+
+func _exit_tree() -> void:
+	for path in backup:
+		if backup[path]==null:
+			if FileAccess.file_exists(path):
+				DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+		else:
+			var file := FileAccess.open(path,FileAccess.WRITE)
+			if file:
+				file.store_buffer(backup[path])
+				file.close()
+
 
 func _ready() -> void:
 	exercise.call_deferred()
@@ -25,10 +41,33 @@ func exercise() -> void:
 	var tree := get_tree()
 	tree.root.size = Vector2i(1280, 720)
 	tree.root.gui_embed_subwindows = true
+	for path in [Appearance.PATH,HullCard.RECENT]:
+		backup[path]=FileAccess.get_file_as_bytes(path) if FileAccess.file_exists(path) else null
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 	tree.current_scene=null
 	tree.change_scene_to_file(MENU)
 	await tree.scene_changed
 	var menu: Control=tree.current_scene
+	var card: Control=menu.get_node("%Blueprint")
+	check(card.visible and not card.is_recent and card.lines.size()>20,"menu draws the sample blueprint before first save")
+	menu.get_node("%Appearance").pressed.emit()
+	var dialog: Control=menu.appearance
+	await settle()
+	check(dialog.visible and dialog.options.item_count==4 and Appearance.current()==0,
+		"appearance opens with four selectable 3D outfits, default shipwright")
+	dialog.options.select(1)
+	dialog.options.item_selected.emit(1)
+	check(dialog.model.get_child_count()>20 and dialog.pending==1,"selecting a kit changes the 3D preview")
+	dialog.cancel_button.pressed.emit()
+	check(Appearance.current()==0,"cancel does not change player preference")
+	menu.get_node("%Appearance").pressed.emit()
+	dialog.options.select(2)
+	dialog.options.item_selected.emit(2)
+	dialog.get_ok_button().pressed.emit()
+	await settle()
+	check(Appearance.current()==2 and menu.get_node("%Profile").text.contains("Механик"),
+		"confirmed kit is persisted and reflected on the main menu")
 	var file_path := ProjectSettings.globalize_path("user://menu-test-"+str(Time.get_ticks_usec())+".json")
 	var good: String=FileAccess.get_file_as_string("res://blueprints/liner_lesson.json")
 	var file := FileAccess.open(file_path,FileAccess.WRITE)
@@ -70,6 +109,11 @@ func exercise() -> void:
 	tree.change_scene_to_file(MENU)
 	await tree.scene_changed
 	menu=tree.current_scene
+	card=menu.get_node("%Blueprint")
+	check(card.is_recent and card.status_caption=="Лайнер · по чертежу" and card.lines.size()>=30,
+		"main menu redraws the actual last opened hull")
+	check(Appearance.current()==2 and menu.get_node("%Profile").text.contains("Механик"),
+		"appearance survives the editor and menu scene switch")
 	menu.get_node("%Build").pressed.emit()
 	await tree.scene_changed
 	editor=tree.current_scene

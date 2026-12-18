@@ -112,6 +112,8 @@ func _ready() -> void:
 	else:
 		if load_json(TrialSession.blueprint):
 			project_path=TrialSession.project_path
+		if not project_path.is_empty():
+			preload("res://scripts/menu_hull_card.gd").remember(hull)
 		if not TrialSession.section_image.is_empty():
 			underlay.restore(TrialSession.section_image)
 		if not TrialSession.profile_image.is_empty():
@@ -1037,6 +1039,7 @@ func save_to(path: String) -> bool:
 		_status.text="Ошибка записи проекта"
 		return false
 	project_path=path
+	preload("res://scripts/menu_hull_card.gd").remember(hull)
 	_status.text = "Сохранено: %s (%d байт)" % [path, payload.to_utf8_buffer().size()]
 	return true
 
@@ -1048,6 +1051,7 @@ func load_from(path: String) -> bool:
 	if not load_json(FileAccess.get_file_as_string(path)):
 		return false
 	project_path=path
+	preload("res://scripts/menu_hull_card.gd").remember(hull)
 	return true
 
 func _save_project(path: String) -> void:
