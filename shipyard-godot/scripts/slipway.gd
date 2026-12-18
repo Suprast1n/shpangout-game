@@ -13,11 +13,15 @@ var rest_local: Transform3D
 var rest_world: Transform3D
 var bounds: AABB
 var coast_x := 0.0
-var rail_top := 0.0
+var way_top := 0.0
+var way_width := 0.0
+var way_offset := 0.0
 var travel_m := 0.0
 var duration := 0.0
 var elapsed := 0.0
 var cradle := Node3D.new()
+var standing_ways := Node3D.new()
+var keel_blocks := Node3D.new()
 var controls := CanvasLayer.new()
 var start := Button.new()
 var skip := Button.new()
@@ -53,15 +57,18 @@ func rig(model: Node3D, box: AABB) -> void:
 	var length := maxf(bounds.size.x,4.0)
 	var beam := maxf(bounds.size.z,1.5)
 	var rotated := rest_world*bounds
-	rail_top=clampf(beam*0.045,0.25,1.3)
-	# Даже дальний верх рельса ниже киля в конечной позе.
-	coast_x=rotated.end.x+maxf(length*0.16,(rail_top+0.65-rotated.position.y)/SLOPE)
+	way_top=clampf(beam*0.045,0.25,1.3)
+	way_width=clampf(beam*0.081,0.42,3.8)
+	way_offset=maxf(way_width*0.75,beam*0.195)
+	# Даже дальний верх неподвижной дорожки ниже киля в конечной позе.
+	coast_x=rotated.end.x+maxf(length*0.16,(way_top+0.65-rotated.position.y)/SLOPE)
 	travel_m=coast_x-rotated.position.x+maxf(3.0,length*0.16)
 	duration=clampf(6.5+length*0.025,7.0,13.5)
 	_build_shore(length,beam,rotated)
 	_build_cradle(length,beam)
 	_build_controls()
 	_pose(0.0)
+	_build_keel_blocks(length,beam)
 	set_process(false)
 
 
@@ -74,13 +81,13 @@ func _mat(c: String) -> StandardMaterial3D:
 
 
 func _box(parent: Node3D, center: Vector3, dimensions: Vector3, material: Material,
-		slope := 0.0) -> void:
+		slope := 0.0, brace_roll := 0.0) -> void:
 	var model := MeshInstance3D.new()
 	var shape := BoxMesh.new()
 	shape.size=dimensions
 	model.mesh=shape
 	model.material_override=material
-	model.rotation.z=slope
+	model.rotation=Vector3(brace_roll,0,slope)
 	model.position=center
 	parent.add_child(model)
 
@@ -89,22 +96,26 @@ func _grade(x: float) -> float:
 	return SLOPE*(x-coast_x)
 
 
-func _strip(x0: float, x1: float, z: float, width: float, depth: float, level: float, material: Material) -> void:
+func _strip(x0: float, x1: float, z: float, width: float, depth: float, level: float, material: Material, parent: Node3D = null) -> void:
 	var x := (x0+x1)*0.5
 	var cross := Vector3(-sin(INCLINE),cos(INCLINE),0)
 	var location := Vector3(x,_grade(x)+level,z)-cross*(depth*0.5)
-	_box(self,location,Vector3((x1-x0)/cos(INCLINE),depth,width),material,INCLINE)
+	_box(parent if parent else self,location,Vector3((x1-x0)/cos(INCLINE),depth,width),material,INCLINE)
 
 
 func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 	var stone := _mat("#6a7474")
 	var earth := _mat("#716d51")
 	var concrete := _mat("#82837e")
-	var rail := _mat("#4a4b50")
-	var timber := _mat("#59412e")
+	var iron := _mat("#4a4b50")
+	var oak := _mat("#60432e")
+	var dark_oak := _mat("#523625")
+	var along := far_edge_guide()
+	standing_ways.name="StandingWays"
+	add_child(standing_ways)
 	var cap := _mat("#bcad90")
 	var yard_half := beam*0.8+1.4
-	var xmin := coast_x-(rail_top+maxf(1.0,-rotated.position.y)+1.4)/SLOPE
+	var xmin := coast_x-(way_top+maxf(1.0,-rotated.position.y)+1.4)/SLOPE
 	var xmax := rotated.end.x+travel_m+maxf(8.0,length*0.18)
 	_strip(xmin,xmax,0,yard_half*2,8.0,0.0,concrete)
 	# За наклонным бетоном — плоская площадка материка, а не обрыв в море.
@@ -121,36 +132,68 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 		_strip(coast_x-2,xmax,bank_z,bank_width,12.0,0.3,earth)
 		_strip(coast_x-1,xmax,(yard_half+0.32)*side,0.6,1.6,0.28,stone)
 		_strip(coast_x-1,xmax,(yard_half+0.32)*side,0.68,0.11,0.38,cap)
-		var rail_z: float = beam*0.195*side
-		_strip(xmin,xmax,rail_z,maxf(0.23,beam*0.034),rail_top*0.86,rail_top*0.86,timber)
-		_strip(xmin,xmax,rail_z,maxf(0.14,beam*0.02),rail_top*0.14,rail_top,rail)
+		var way_z: float=way_offset*side
+		# Сплошная широкая плоскость скольжения. Стыки идут вдоль каждой
+		# дорожки, опоры не соединяют её с соседней поперечными шпалами.
+		_strip(xmin,xmax,way_z,way_width*1.08,way_top*0.38,way_top*0.62,dark_oak,standing_ways)
+		_strip(xmin,xmax,way_z,way_width,way_top*0.38,way_top,oak,standing_ways)
+		_strip(xmin+0.15,xmax-0.15,way_z+side*way_width*0.445,way_width*0.09,along,way_top+along,oak,standing_ways)
+		for j in 3:
+			var z: float=way_z+way_width*lerpf(-0.31,0.31,float(j)/2.0)
+			_strip(xmin+0.05,xmax-0.05,z,way_width*0.2,0.012,way_top+0.014,dark_oak if j==1 else oak,standing_ways)
+		var pitch := clampf(length*0.027,1.25,9.0)
+		var support_x := xmin+pitch*0.5
+		while support_x<xmax:
+			_box(standing_ways,Vector3(support_x,_grade(support_x)+way_top*0.16,way_z),
+				Vector3(pitch*0.31,way_top*0.43,way_width*1.18),dark_oak,INCLINE)
+			support_x+=pitch
 		for j in 5:
 			var x := coast_x+1.2+float(j)*maxf(1.6,length*0.028)
 			var marker_z: float = (yard_half+1.3)*side
-			_box(self,Vector3(x,_grade(x)+0.58,marker_z),Vector3(0.31,0.78,0.31),rail)
+			_box(self,Vector3(x,_grade(x)+0.58,marker_z),Vector3(0.31,0.78,0.31),iron)
 			_box(self,Vector3(x,_grade(x)+0.97,marker_z),Vector3(0.44,0.16,0.44),cap)
-	var step := maxf(1.15,length/42.0)
-	var x := xmin+step
-	while x<xmax:
-		_box(self,Vector3(x,_grade(x)+rail_top*0.20,0),
-			Vector3(step*0.28,rail_top*0.28,beam*0.54),timber,INCLINE)
-		x+=step
+
+
+func far_edge_guide() -> float:
+	# Только низкий деревянный бортик, не металлический рельс.
+	return clampf(way_width*0.05,0.023,0.075)
 
 
 func _build_cradle(length: float, beam: float) -> void:
 	hull.add_child(cradle)
-	cradle.name="LaunchCradle"
-	var wood := _mat("#755033")
-	var brace := _mat("#423124")
+	cradle.name="SlidingCradle"
+	var pine := _mat("#946944")
+	var brace := _mat("#735139")
+	var foot_y := bounds.position.y-way_top*0.63
 	for side in [-1,1]:
-		_box(cradle,Vector3(bounds.get_center().x,bounds.position.y-rail_top*0.4,beam*0.195*side),
-			Vector3(length*0.71,rail_top*0.48,maxf(0.25,beam*0.04)),brace)
-	for i in 7:
-		var x := bounds.position.x+length*lerpf(0.18,0.82,float(i)/6.0)
-		_box(cradle,Vector3(x,bounds.position.y-rail_top*0.20,0),
-			Vector3(maxf(0.34,length*0.011),rail_top*0.42,beam*0.56),wood)
-		_box(cradle,Vector3(x,bounds.position.y+rail_top*0.10,0),
-			Vector3(maxf(0.30,length*0.009),rail_top*0.37,maxf(0.28,beam*0.11)),wood)
+		var z: float=way_offset*side
+		_box(cradle,Vector3(bounds.get_center().x,foot_y+way_top*0.20,z),
+			Vector3(length*0.77,way_top*0.4,way_width*0.82),pine)
+		# В оконечностях спусковые подушки выше; в середине — короткие клинья.
+		for fraction in [0.20,0.25,0.44,0.56,0.75,0.80]:
+			var x: float=bounds.position.x+length*fraction
+			var h := way_top*(1.38 if fraction<0.3 or fraction>0.7 else 0.46)
+			_box(cradle,Vector3(x,foot_y+way_top*0.38+h*0.5,z),
+				Vector3(maxf(0.3,length*0.01),h,way_width*0.70),brace,0.0,-side*0.16)
+	for fraction in [0.21,0.79]:
+		var x: float=bounds.position.x+length*fraction
+		_box(cradle,Vector3(x,bounds.position.y-way_top*0.20,0),
+			Vector3(maxf(0.32,length*0.01),way_top*0.25,beam*0.46),pine)
+
+
+func _build_keel_blocks(length: float, beam: float) -> void:
+	keel_blocks.name="TemporaryKeelBlocks"
+	add_child(keel_blocks)
+	var wood := _mat("#856548")
+	var stone := _mat("#85827d")
+	var n := clampi(roundi(length/8.0),5,27)
+	for i in n:
+		var x := bounds.position.x+length*lerpf(0.14,0.86,float(i)/float(n-1))
+		var keel := hull.to_global(Vector3(x,bounds.position.y,0))
+		var h := maxf(0.2,keel.y-_grade(keel.x))
+		var block_width := clampf(beam*0.07,0.46,2.7)
+		_box(keel_blocks,keel-Vector3.UP*(h*0.73),Vector3(block_width*1.5,h*0.54,block_width*1.8),stone,INCLINE)
+		_box(keel_blocks,keel-Vector3.UP*(h*0.26),Vector3(block_width,h*0.51,block_width),wood,INCLINE)
 
 
 func _build_controls() -> void:
@@ -190,6 +233,8 @@ func release() -> void:
 	if phase!=Phase.READY:
 		return
 	phase=Phase.SLIDING
+	# Дорожки остаются на берегу, салазки движутся с корпусом.
+	keel_blocks.hide()
 	start.hide()
 	skip.show()
 	status.text="Корпус сходит кормой в воду…"
@@ -213,12 +258,12 @@ func _pose(progress: float) -> void:
 	for i in 8:
 		var corner := basis*bounds.get_endpoint(i)
 		min_above_ramp=minf(min_above_ramp,corner.y-SLOPE*corner.x)
-	var on_ramp := _grade(x)+rail_top-min_above_ramp
-	var skid := rail_top*0.64*(1.0-transition)
+	var on_ramp := _grade(x)+way_top-min_above_ramp
+	var skid := way_top*0.64*(1.0-transition)
 	var y := maxf(on_ramp+skid,lerpf(on_ramp+skid,rest_world.origin.y,transition))
 	hull.global_transform=Transform3D(basis,Vector3(x,y,rest_world.origin.z))
-	cradle.visible=progress<0.82
-	cradle.position.y=-rail_top*transition
+	cradle.visible=(hull.to_global(Vector3(bounds.end.x,bounds.position.y,0)).y>0.03 or progress<0.49)
+	cradle.position.y=-way_top*transition
 
 
 func finish() -> void:

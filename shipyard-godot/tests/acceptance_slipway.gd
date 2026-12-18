@@ -112,7 +112,11 @@ func exercise() -> void:
 	var slip = trial.slipway
 	check(TrialSession.blueprint==small and slip.phase==Slipway.Phase.READY,"16 m: same built hull on slipway, waiting for release")
 	check(trial.ship.tick()==0 and not trial.get_node("HUD").visible,"physical time frozen on the dry ramp")
-	check(slip.bounds.size.x>15.9 and slip.bounds.size.x<16.1 and slip.get_child_count()>20,"actual shore, rails and same length")
+	check(slip.bounds.size.x>15.9 and slip.bounds.size.x<16.1 and slip.standing_ways.get_child_count()>12,
+		"actual shore and two wide wooden ways at the same scale")
+	var fixed: Transform3D=slip.standing_ways.get_child(0).global_transform
+	var sled_from: Vector3=slip.cradle.global_position
+	check(slip.keel_blocks.visible and slip.cradle.get_parent()==trial.hull,"temporary blocks, standing ways and sliding cradle are separate")
 	var from: Transform3D = trial.hull.global_transform
 	var rest: Transform3D = slip.rest_world
 	check(from.origin.x-rest.origin.x>slip.bounds.size.x and from.origin.y>rest.origin.y,"hull starts up the slope inland")
@@ -122,6 +126,8 @@ func exercise() -> void:
 	await tree.process_frame
 	slip._process(slip.duration*0.31)
 	check(slip.phase==Slipway.Phase.SLIDING and trial.hull.global_position.x<from.origin.x and trial.ship.tick()==0,"slides stern first without advancing physics")
+	check(not slip.keel_blocks.visible and fixed==slip.standing_ways.get_child(0).global_transform and
+		slip.cradle.global_position.x<sled_from.x,"built-in ways stay ashore; only the cradle goes down with the hull")
 	key(trial,KEY_F11)
 	await tree.scene_changed
 	editor=tree.current_scene
