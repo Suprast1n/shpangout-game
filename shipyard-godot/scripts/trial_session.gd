@@ -8,6 +8,7 @@ var save_path := "user://trial.save"
 var project_path := ""
 var new_project := false
 var section_image := {}
+var profile_image := {}
 var blueprint := ""
 var pending := ""
 var mode := "sandbox"
@@ -21,6 +22,7 @@ func reset() -> void:
 	new_project = false
 	project_path=""
 	section_image.clear()
+	profile_image.clear()
 	blueprint = ""
 	pending = ""
 	mode = "sandbox"
@@ -36,6 +38,7 @@ func enter_editor(json: String, path: String) -> Error:
 		blueprint = json
 		project_path = path
 		section_image.clear()
+		profile_image.clear()
 	return result
 
 func launch(json: String, walk := false, deck := -1) -> Error:
@@ -43,6 +46,7 @@ func launch(json: String, walk := false, deck := -1) -> Error:
 	if result == OK:
 		project_path=""
 		section_image.clear()
+		profile_image.clear()
 		blueprint = json
 		mode = "editor"
 		start_onboard = walk
@@ -97,6 +101,7 @@ func resume_trial() -> Error:
 	if result == OK:
 		project_path=""
 		section_image.clear()
+		profile_image.clear()
 		mode = data[1]
 		start_onboard = false
 		start_deck = -1

@@ -7,6 +7,7 @@ extends Control
 signal edit_started()                       ## начало перетаскивания точки (undo-снимок)
 signal edit_finished()                      ## конец перетаскивания
 signal point_dragged(frame_idx: int, point_idx: int, pos: Vector2)  ## мировые coords сечения
+signal profile_station_picked(station: float)
 signal frame_clicked(frame_idx: int)        ## выбор шпангоута кликом
 signal trace_changed(count: int)
 signal trace_hint(message: String)
@@ -32,6 +33,9 @@ var symmetry: bool = true
 var _scale: float = 20.0                  ## px/м
 var _origin: Vector2 = Vector2.ZERO       ## экранные координаты мирового (0,0)
 var underlay
+var profile_underlay
+var pick_profile_station := false
+var first_profile_station := 0.0
 var panning := false
 var neighbors := false
 var view_scales: Dictionary = {}
@@ -55,22 +59,38 @@ func _ready() -> void:
 	custom_minimum_size = Vector2(320, 240)
 
 
+func _active_underlay():
+	match mode:
+		Mode.BODY:
+			return underlay
+		Mode.PROFILE:
+			return profile_underlay
+	return null
+
+
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), BG)
 	var frames: Array = hull.get("frames", [])
 	_update_view_transform(frames)
-	if mode==Mode.BODY and underlay:
-		underlay.paint()
+	var image = _active_underlay()
+	if image:
+		image.paint()
 	_draw_grid()
-	if mode==Mode.BODY and underlay and underlay.texture and underlay.shown.button_pressed:
+	if image and image.texture and image.shown.button_pressed:
 		var axis := Color("995f20")
 		draw_line(Vector2(_origin.x,0),Vector2(_origin.x,size.y),axis,1.5)
 		draw_line(Vector2(0,_origin.y),Vector2(size.x,_origin.y),axis,1.5)
 	if frames.is_empty():
-		_draw_trace()
-		if not trace_active and (not underlay or not underlay.texture):
-			draw_string(ThemeDB.fallback_font, Vector2(14,50), "Загрузите подложку или начертите первое сечение.",
-				HORIZONTAL_ALIGNMENT_LEFT, -1, 14, INK)
+		if mode==Mode.BODY:
+			_draw_trace()
+		elif mode==Mode.PROFILE and image and image.texture and image.shown.button_pressed:
+			var x := _to_screen(Vector2(first_profile_station,0)).x
+			draw_dashed_line(Vector2(x,26),Vector2(x,size.y-28),FRAME_COLOR,1.5,6.0)
+			draw_string(ThemeDB.fallback_font,Vector2(x+5,44),"Первая станция: %.2f м" % first_profile_station,
+				HORIZONTAL_ALIGNMENT_LEFT,-1,12,FRAME_COLOR)
+		if not (mode==Mode.BODY and trace_active) and (not image or not image.texture):
+			var empty_hint := "Загрузите подложку или начертите первое сечение." if mode==Mode.BODY else "Загрузите чертёж профиля через «Подложка»."
+			draw_string(ThemeDB.fallback_font,Vector2(14,50),empty_hint,HORIZONTAL_ALIGNMENT_LEFT,-1,14,INK)
 	else:
 		match mode:
 			Mode.BODY:
@@ -80,14 +100,14 @@ func _draw() -> void:
 			Mode.HALF_BREADTH:
 				_draw_half_breadth(frames)
 		_draw_decks(frames)
-	if mode==Mode.BODY and underlay:
-		underlay.marks()
+	if image:
+		image.marks()
 	var titles := ["Сечение (корпусной план)", "Бок (профиль)", "Полуширота"]
 	draw_string(ThemeDB.fallback_font, Vector2(12, 20), titles[mode],
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 14, INK)
 	var hint := "ЛКМ — выбрать шпангоут, тянуть точку"
 	if frames.is_empty():
-		hint="ЛКМ — поставить точку сечения" if trace_active else "Пустой стапель"
+		hint="ЛКМ — поставить точку сечения" if mode==Mode.BODY and trace_active else "Пустой стапель"
 	elif mode==Mode.BODY and neighbors:
 		hint="Тяните точки шпангоута №%d · соседи для сравнения" % selected_frame
 	draw_string(ThemeDB.fallback_font, Vector2(12, size.y - 10),
@@ -122,7 +142,7 @@ func _fit(frames: Array) -> void:
 			ymin = 0.0
 	if not is_finite(xmin):
 		var bounds: Array = hull.get("workbench", {}).get("bounds", [4000, 2000, 1500])
-		xmin=-float(bounds[1])*0.005
+		xmin=-float(bounds[0 if mode==Mode.PROFILE else 1])*0.005
 		xmax=-xmin
 		ymin=0.0
 		ymax=float(bounds[2])*0.01
@@ -309,7 +329,8 @@ func _draw_body(frames: Array) -> void:
 func _draw_profile(frames: Array) -> void:
 	var keel: Array = []
 	var deck: Array = []
-	for f in frames:
+	for i in frames.size():
+		var f: Dictionary = frames[i]
 		var zmin := INF
 		var zmax := -INF
 		for p in f.section:
@@ -319,7 +340,7 @@ func _draw_profile(frames: Array) -> void:
 		deck.append({"x": f.station, "y": zmax})
 		var a := _to_screen(Vector2(f.station, zmin))
 		var b := _to_screen(Vector2(f.station, zmax))
-		draw_line(a, b, FRAME_FAINT, 1.0)
+		draw_line(a,b,FRAME_COLOR if i==selected_frame else FRAME_FAINT,2.0 if i==selected_frame else 1.0)
 	_polyline_world(keel, FRAME_COLOR, 1.5, false)
 	_polyline_world(deck, FRAME_COLOR, 1.5, false)
 	if design_draft > 0.0:
@@ -440,7 +461,7 @@ func _draw_trace() -> void:
 
 func _gui_input(event: InputEvent) -> void:
 	var frames: Array = hull.get("frames", [])
-	if frames.is_empty() and mode!=Mode.BODY:
+	if frames.is_empty() and mode==Mode.HALF_BREADTH:
 		return
 	var editing := _dragging or _deck_handle>=0
 	if event is InputEventMouseButton:
@@ -464,11 +485,16 @@ func _gui_input(event: InputEvent) -> void:
 	if panning:
 		accept_event()
 		return
-	if mode==Mode.BODY and not editing and underlay and underlay.consume(event):
+	var image = _active_underlay()
+	if not editing and image and image.consume(event):
+		accept_event()
+		return
+	if mode==Mode.PROFILE and pick_profile_station and event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_LEFT:
+		profile_station_picked.emit(snappedf(_to_world(event.position).x,snap_step))
 		accept_event()
 		return
 	if frames.is_empty():
-		if trace_active and event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT and event.pressed:
+		if mode==Mode.BODY and trace_active and event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT and event.pressed:
 			_trace_click(event.position)
 			accept_event()
 		return

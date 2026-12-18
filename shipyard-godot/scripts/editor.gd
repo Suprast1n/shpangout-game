@@ -9,11 +9,14 @@ extends Control
 ## debounce 100 мс; undo/redo — снимки канонического JSON.
 
 const ProjectFileDialog := preload("res://scripts/project_file_dialog.gd")
+const BlueprintUnderlay := preload("res://scripts/section_underlay.gd")
 const ViewScript := preload("res://scripts/blueprint_view.gd")
 var deck_panel := preload("res://scripts/deck_editor.gd").new()
 var deck_button := Button.new()
 var bench := preload("res://scripts/bench/workbench.gd").new()
-var underlay := preload("res://scripts/section_underlay.gd").new()
+var underlay := BlueprintUnderlay.new()
+var profile_underlay := BlueprintUnderlay.new()
+var station_pick := CheckButton.new()
 var underlay_toggle := Button.new()
 var section_tools := HBoxContainer.new()
 var start_blueprint := Button.new()
@@ -111,6 +114,8 @@ func _ready() -> void:
 			project_path=TrialSession.project_path
 		if not TrialSession.section_image.is_empty():
 			underlay.restore(TrialSession.section_image)
+		if not TrialSession.profile_image.is_empty():
+			profile_underlay.restore(TrialSession.profile_image)
 	_set_mode(4)
 
 
@@ -290,7 +295,21 @@ func _build_ui() -> void:
 	section_tools.add_child(underlay_toggle)
 	root.add_child(underlay)
 	underlay.hide()
-	underlay_toggle.toggled.connect(func(on): underlay.visible=on and section_tools.visible)
+	root.add_child(profile_underlay)
+	profile_underlay.hide()
+	underlay_toggle.toggled.connect(func(_on): _sync_underlay_panels())
+	station_pick.tooltip_text="Щёлкните на чертеже. Шаг берётся из настроек сетки."
+	station_pick.toggled.connect(func(on: bool):
+		if on and not _profile_ready():
+			station_pick.set_pressed_no_signal(false)
+			_view.pick_profile_station=false
+			_status.text="Сначала загрузите, откалибруйте и покажите подложку вида «Бок»."
+			return
+		_view.pick_profile_station=on
+		if on:
+			profile_underlay.reset_tool()
+			_status.text="Щёлкните на чертеже, чтобы взять координату X.")
+	section_tools.add_child(station_pick)
 	fit_section.text="Вписать"
 	fit_section.pressed.connect(func(): _view.fit_view())
 	section_tools.add_child(fit_section)
@@ -325,7 +344,14 @@ func _build_ui() -> void:
 	root.add_child(split)
 	_view = ViewScript.new()
 	_view.underlay=underlay
+	_view.profile_underlay=profile_underlay
 	underlay.setup(_view)
+	profile_underlay.setup(_view,true)
+	profile_underlay.tools.item_selected.connect(func(_i: int): station_pick.button_pressed=false)
+	_view.profile_station_picked.connect(_place_profile_station)
+	trace_x.value_changed.connect(func(x: float):
+		_view.first_profile_station=x
+		_view.queue_redraw())
 	_view.clip_contents = true
 	_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -514,11 +540,15 @@ func _set_mode(m: int) -> void:
 	view_choice.select(m)
 	var blank: bool=hull.get("frames",[]).is_empty()
 	section_tools.visible=m<3
-	underlay_toggle.visible=m==0
+	underlay_toggle.visible=m<2
+	station_pick.visible=m==1
+	station_pick.text="Первая станция по чертежу" if blank else "Перенести выбранный шпангоут"
+	if m!=1:
+		station_pick.button_pressed=false
 	neighbors.visible=m==0 and not blank
 	trace_toggle.visible=m==0 and _can_trace()
 	start_blueprint.visible=m==4 and _can_trace()
-	underlay.visible=m==0 and underlay_toggle.button_pressed
+	_sync_underlay_panels()
 	for control in hull_controls:
 		control.visible = m < 3
 	frame_row.visible=m<3 and not blank
@@ -529,6 +559,33 @@ func _set_mode(m: int) -> void:
 	if m >= 3:
 		return
 	_view.set_projection(m)
+
+
+func _sync_underlay_panels() -> void:
+	var opened := underlay_toggle.button_pressed
+	underlay.visible=opened and view_choice.selected==0
+	profile_underlay.visible=opened and view_choice.selected==1
+
+
+func _profile_ready() -> bool:
+	return profile_underlay.calibrated and profile_underlay.texture!=null and profile_underlay.shown.button_pressed
+
+
+func _place_profile_station(x: float) -> void:
+	station_pick.button_pressed=false
+	if not _profile_ready():
+		_status.text="Сначала загрузите, откалибруйте и покажите подложку вида «Бок»."
+		return
+	if _can_trace():
+		var half_length: float=float(hull.workbench.bounds[0])*0.005
+		if x < -half_length or x > half_length:
+			_status.text="Станция за границами стапеля. Увеличьте его длину в «Габариты верфи»."
+			return
+		trace_x.value=x
+		_status.text="Первая станция: X = %.2f м. Перейдите в «Сечение», чтобы начертить контур." % x
+	elif not hull.frames.is_empty():
+		if _on_station(x):
+			_status.text="Шпангоут №%d перенесён на X = %.2f м." % [selected_frame,x]
 
 
 # ---------------- загрузка / канонический JSON ----------------
@@ -580,6 +637,8 @@ func load_json(json: String) -> bool:
 	trace_x.value=0.0
 	trace_pitch.value=1.5
 	underlay.clear()
+	profile_underlay.clear()
+	station_pick.button_pressed=false
 	bench.stage.handles.toggle.button_pressed = false
 	deck_panel.applying_new=false
 	_view.reset_views()
@@ -593,10 +652,15 @@ func load_json(json: String) -> bool:
 	_status.text = "Чертёж «%s»" % hull.name
 	if not hull.get("block_hull",false):
 		_status.text += "  ·  %d шпангоутов" % hull.frames.size()
-	if '"section_underlay"' in json:
+	if '"section_underlay"' in json or '"profile_underlay"' in json:
 		var project: Dictionary=JSON.parse_string(json)
+		var bad: PackedStringArray=[]
 		if project.has("section_underlay") and not underlay.restore(project.section_underlay):
-			_status.text="Подложка отсутствует или повреждена. Корпус открыт без неё."
+			bad.append("Сечение")
+		if project.has("profile_underlay") and not profile_underlay.restore(project.profile_underlay):
+			bad.append("Бок")
+		if not bad.is_empty():
+			_status.text="Подложка повреждена: %s. Корпус открыт." % ", ".join(bad)
 	return true
 
 
@@ -700,17 +764,14 @@ func move_point(fi: int, pi: int, pos: Vector2, push_snapshot: bool = true) -> b
 	return applied
 
 
-func _on_station(v: float) -> void:
-	if hull.get("frames", []).is_empty():
-		return
+func _on_station(v: float) -> bool:
+	if hull.get("frames", []).is_empty() or is_equal_approx(hull.frames[selected_frame].station,v):
+		return false
 	var previous := canonical
 	if not _apply_edit({"kind": "frame_params", "frame": selected_frame, "station": v}):
 		_station_spin.set_value_no_signal(hull.frames[selected_frame].station)
-		return
-	undo_stack.append(previous)
-	if undo_stack.size() > UNDO_CAP:
-		undo_stack.pop_front()
-	redo_stack.clear()
+		return false
+	_record_edit(previous)
 	# Сохраняем выбранный шпангоут после сортировки по станции.
 	for i in range(hull.frames.size()):
 		if absf(hull.frames[i].station - v) < 1e-9:
@@ -719,6 +780,7 @@ func _on_station(v: float) -> void:
 	_sync_frame_ui()
 	_view.selected_frame = selected_frame
 	_view.queue_redraw()
+	return true
 
 
 func _on_plate(v: float) -> void:
@@ -810,6 +872,7 @@ func _sync_frame_ui() -> void:
 	for i in range(1,4):
 		view_choice.set_item_disabled(i,free_build)
 	view_choice.set_item_disabled(0,free_build and not _can_trace())
+	view_choice.set_item_disabled(1,free_build and not _can_trace())
 	if view_choice.is_item_disabled(view_choice.selected):
 		_set_mode(4)
 	else:
@@ -955,8 +1018,13 @@ func save_to(path: String) -> bool:
 		return false
 	# Keep the original f64 and integer tokens of the Rust blueprint intact.
 	var payload := canonical
+	var images: Dictionary={}
 	if underlay.texture:
-		payload=canonical.left(canonical.rfind("}"))+', "section_underlay":'+JSON.stringify(underlay.snapshot(),"",true,true)+"}"
+		images.section_underlay=underlay.snapshot()
+	if profile_underlay.texture:
+		images.profile_underlay=profile_underlay.snapshot()
+	if not images.is_empty():
+		payload=canonical.left(canonical.rfind("}"))+", "+JSON.stringify(images,"",true,true).substr(1)
 	var written := f.store_string(payload)
 	f.flush()
 	var success := written and f.get_error()==OK
@@ -1045,9 +1113,11 @@ func handoff_to_simulation(walk := false) -> void:
 		_status.text = "Проверьте проект — " + ship.last_error()
 		return
 	var image := underlay.snapshot()
+	var side_image := profile_underlay.snapshot()
 	var result := TrialSession.launch(canonical, walk,deck_panel.index if not deck_panel.applying_new else -1)
 	if result == OK:
 		TrialSession.section_image=image
+		TrialSession.profile_image=side_image
 		TrialSession.project_path=project_path
 	else:
 		_status.text = error_string(result)

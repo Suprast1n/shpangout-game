@@ -2,8 +2,9 @@ extends VBoxContainer
 
 const ProjectFileDialog := preload("res://scripts/project_file_dialog.gd")
 ## Image coordinates are pixels relative to the centre, Y down.
-## Ship coordinates are metres, Z up.
+## Ship coordinates are metres, Z up, with Y on the body view and X on the profile.
 var view
+var profile := false
 var texture: ImageTexture
 var encoded := ""
 var center := Vector2.ZERO
@@ -22,8 +23,9 @@ var moving := false
 var grab := Vector2.ZERO
 enum Tool { EDIT, MOVE, SCALE, ALIGN }
 
-func setup(canvas) -> void:
+func setup(canvas, side := false) -> void:
 	view=canvas
+	profile=side
 	var bar := HFlowContainer.new()
 	add_child(bar)
 	var load_button := Button.new()
@@ -34,7 +36,8 @@ func setup(canvas) -> void:
 		pair[0].text=pair[1]
 		bar.add_child(pair[0])
 		pair[0].toggled.connect(func(_value): reset_tool())
-	for title in ["Править точки","Сдвинуть","Две точки","Совместить ноль"]:
+	var edit_label := "Работа с корпусом" if profile else "Править точки"
+	for title in [edit_label,"Сдвинуть","Две точки","Совместить ноль"]:
 		tools.add_item(title)
 	bar.add_child(tools)
 	tools.item_selected.connect(func(i): reset_tool(i))
@@ -78,7 +81,8 @@ func reset_tool(index := Tool.EDIT) -> void:
 	length_m.visible=tools.selected==Tool.SCALE
 	apply.visible=length_m.visible
 	apply.disabled=true
-	hint.text=["Средняя кнопка — панорама. Масштаб задайте по известному отрезку.","Тяните рисунок ЛКМ. Затем выберите «Править точки» или включите замок.","Отметьте два конца известного отрезка на рисунке.","Нажмите на пересечение осевой и базовой линий рисунка."][tools.selected]
+	var align_hint := "Отметьте точку X=0 на базовой линии профиля (нос справа)." if profile else "Нажмите на пересечение осевой и базовой линий рисунка."
+	hint.text=["Средняя кнопка — панорама. Масштаб задайте по известному отрезку.","Тяните рисунок ЛКМ. Затем включите замок.","Отметьте два конца известного отрезка на рисунке.",align_hint][tools.selected]
 	if texture and tools.selected==Tool.EDIT:
 		var scale_text := "%.4f м на 100 пикселей" % (metres*100) if calibrated else "Масштаб условный · выберите «Две точки»"
 		hint.text=scale_text+"   ·   Средняя кнопка — панорама"

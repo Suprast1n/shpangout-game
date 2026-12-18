@@ -55,7 +55,7 @@ func exercise() -> void:
 		editor._set_mode(mode)
 		await settle()
 		fitted[mode]=transform()
-		check(editor.fit_section.is_visible_in_tree() and editor.underlay_toggle.visible==(mode==0),"fit and underlay visibility %d" % mode)
+		check(editor.fit_section.is_visible_in_tree() and editor.underlay_toggle.visible==(mode<2),"fit and underlay visibility %d" % mode)
 		var cursor: Vector2=view.size*Vector2(0.74,0.54)
 		var global_cursor: Vector2=view.global_position+cursor
 		var point: Vector2=view._to_world(cursor)
