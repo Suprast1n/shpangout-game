@@ -338,7 +338,7 @@ impl ShipSim {
     fn deck_mesh(&mut self, json: GString, index: i64) -> Option<Gd<ArrayMesh>> {
         let hull = Self::parse_hull(&json.to_string()).ok()?;
         let deck = hull.decks.get(usize::try_from(index).ok()?)?;
-        Self::array_mesh(deck.mesh())
+        Self::array_mesh(deck.mesh(), None)
     }
 
     #[func]
@@ -1384,6 +1384,11 @@ impl ShipSim {
                 }
                 hull.lofted_stringers = !hull.lofted_stringers;
             }
+            "sheet" => {
+                let row=edit["row"].as_u64().unwrap_or(99) as usize;
+                let mat=edit["material"].as_u64().unwrap_or(0) as usize;
+                if let Err(e)=hull.edit_sheet(fi,row,mat,edit["mm"].as_f64().unwrap_or(-1.)) {self.last_error=e.to_string();return GString::new();}
+            }
             "shell_plate" => {
                 let Some(plate) = hull.lofted_shell else {
                     self.last_error = "сначала задайте форму шпангоутов".into();
@@ -1395,6 +1400,7 @@ impl ShipSim {
                         return GString::new();
                     }
                 }
+                hull.sheets.clear();
                 hull.lofted_shell = Some(!plate);
             }
             "workbench" => match serde_json::from_value(edit["data"].clone()){
@@ -1526,6 +1532,7 @@ impl ShipSim {
                 hull.frames.sort_by(|a, b| a.station.total_cmp(&b.station));
             }
             "remove_frame" => {
+                if !hull.sheets.is_empty(){self.last_error="Перед удалением шпангоута снимите ручную обшивку".into();return GString::new();}
                 if hull.frames.len() <= 2 {
                     self.last_error = "нужно минимум 2 шпангоута".to_string();
                     return GString::new();
@@ -1687,11 +1694,11 @@ impl ShipSim {
     // (документированный allow, как neg_cmp в ПАКЕТЕ 006).
     #[allow(clippy::chunks_exact_to_as_chunks)]
     fn mesh_from_hull(hull: &Hull, samples: i64) -> Option<Gd<ArrayMesh>> {
-        Self::array_mesh(shipyard_core::geometry::loft_skin(hull, samples.max(3) as usize).ok()?)
+        Self::array_mesh(shipyard_core::geometry::loft_skin(hull, samples.max(3) as usize).ok()?, Some(hull))
     }
 
     #[allow(clippy::chunks_exact_to_as_chunks)]
-    fn array_mesh(m: shipyard_core::geometry::LoftMesh) -> Option<Gd<ArrayMesh>> {
+    fn array_mesh(m: shipyard_core::geometry::LoftMesh, hull: Option<&Hull>) -> Option<Gd<ArrayMesh>> {
         // Вершины в Godot-осях: (X, Z, −Y).
         let verts: Vec<Vector3> = m
             .vertices
@@ -1718,15 +1725,35 @@ impl ShipSim {
             let n = norms[i];
             normals.push(if n.length_squared() > 1e-20 { n.normalized() } else { Vector3::UP });
         }
-        // Godot: передняя грань — clockwise. Лофт CCW → меняем порядок (a, c, b).
+        // Duplicate only aluminium faces so their alloy marker never bleeds into steel.
+        let mut uv = godot::builtin::PackedVector2Array::new();
+        let painted = hull.filter(|h| h.sheets.values().any(|v| v.0==2));
+        if painted.is_some() {
+            for _ in &verts { uv.push(Vector2::ZERO); }
+        }
         for t in m.indices.chunks_exact(3) {
-            indices.push(t[0] as i32);
-            indices.push(t[2] as i32);
-            indices.push(t[1] as i32);
+            let aluminum = painted.is_some_and(|h| {
+                let n = h.frames[0].section.len();
+                let a = t[0] as usize;
+                let key = a/n*11 + ((a%n) >> h.lofted_refinements.unwrap_or(0));
+                a/n != t[2] as usize/n && h.sheets.get(&key).is_some_and(|s| s.0==2)
+            });
+            for id in [t[0],t[2],t[1]] {
+                if aluminum {
+                    indices.push(vertices.len() as i32);
+                    vertices.push(verts[id as usize]);
+                    let normal = normals[id as usize];
+                    normals.push(normal);
+                    uv.push(Vector2::RIGHT);
+                } else {
+                    indices.push(id as i32);
+                }
+            }
         }
 
         let mut arrays: Array<Variant> = Array::new();
         arrays.resize_default(ARRAY_MAX);
+        if painted.is_some() { arrays.set(ARRAY_TEX_UV, &uv.to_variant()); }
         let v_verts = vertices.to_variant();
         let v_norms = normals.to_variant();
         let v_idx = indices.to_variant();

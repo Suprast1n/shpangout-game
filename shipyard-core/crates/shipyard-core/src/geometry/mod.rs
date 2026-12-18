@@ -12,6 +12,7 @@ pub use member::Profile;
 mod workbench;
 pub use workbench::{Block, Channel, Component, Link, Workbench, GRID};
 mod loft;
+mod plating;
 mod shell;
 pub use shell::ShellSeed;
 mod part;

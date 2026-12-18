@@ -91,8 +91,9 @@ void fragment(){
 	ALBEDO = ship.z < 1.0 ? vec3(0.38,0.10,0.075) : vec3(0.14,0.32,0.48);
 	if (custom_paint) ALBEDO = ship.z < hull_paint_line ? hull_lower.rgb : hull_upper.rgb;
 	else if(abs(ship.z-1.0)<0.035) ALBEDO=vec3(0.92,0.65,0.26);
-	if(riveted_steel) ALBEDO = steel_cladding(ALBEDO,ship,shell_normal);
 	ROUGHNESS = 0.6;
+	if(UV.x>0.5) ALBEDO=vec3(0.35,0.39,0.43);
+	if(riveted_steel){ ALBEDO=steel_cladding(ALBEDO,ship,shell_normal,VERTEX,NORMAL,ROUGHNESS); METALLIC=0.36; }
 	ALPHA = opacity;
 }
 """
@@ -245,6 +246,8 @@ func geometry(hull: Dictionary, mesh: ArrayMesh) -> void:
 
 static func set_hull_colors(mat: ShaderMaterial, hull: Dictionary) -> void:
 	var paint: Array = hull.get("shell_paint",[])
+	if paint.is_empty() and not hull.frames.is_empty() and hull.frames.all(func(f):return f.get("material",{}).get("name","")=="Сталь"):
+		paint=["41464b","41464b"]
 	var active := paint.size()==2
 	mat.set_shader_parameter("custom_paint",active)
 	if active:
@@ -285,7 +288,7 @@ func update_model(data: Dictionary, ids: Array, channel: String) -> void:
 	skin.set_shader_parameter("cut", Vector3(cut)*0.01)
 	skin.set_shader_parameter("opacity", 0.19 if is_shell_preview else 0.15)
 	guides.visible = xray
-	frame_profiles.visible = is_shell_preview or xray or (handles and handles.toggle.button_pressed)
+	frame_profiles.visible = is_shell_preview or xray or (handles and (handles.toggle.button_pressed or handles.plating.button_pressed))
 	var pts := PackedVector3Array()
 	var group := blocks.filter(func(b):return int(b.id) in ids)
 	if not group.is_empty():
@@ -414,6 +417,8 @@ func _drag_hit(pixel: Vector2) -> Dictionary:
 	return hit
 
 func _preview(pixel: Vector2) -> void:
+	if handles and handles.plating.button_pressed:
+		return
 	if handles and handles.toggle.button_pressed:
 		return
 	var hit := pick(pixel) if drag.is_empty() else _drag_hit(pixel)

@@ -403,6 +403,23 @@ impl FloodingNetwork {
                 }
             }
         }
+        for ([x, y, z], area) in hull.sheet_holes()? {
+            let distance = |c: &Compartment| {
+                let dx = (x - x.clamp(c.x_start, c.x_start + c.length)).abs();
+                let dy = ((y - c.y_center).abs() - c.breadth * 0.5).max(0.);
+                let dz = z - z.clamp(c.base_z, c.base_z + c.height);
+                dx * dx + dy * dy + dz * dz
+            };
+            if let Some((id, _)) = net
+                .compartments
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))
+            {
+                let k = net.breach(id, area, z);
+                net.openings[k].xy = Some([x, y]);
+            }
+        }
         // Сплошной плот без внутренних пустот не требует гидравлической сети.
         if !(hull.block_hull && net.compartments.is_empty()) {
             net.validate()?;

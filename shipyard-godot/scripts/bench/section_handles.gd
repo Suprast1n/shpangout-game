@@ -41,6 +41,7 @@ func setup(owner_editor, viewport_stage) -> void:
 	toggle.toggle_mode = true
 	toggle.toggled.connect(_activate)
 	bar.add_child(tools)
+	_sheet_setup(bar)
 	tools.hide()
 	previous.text = "‹ К корме"
 	next.text = "К носу ›"
@@ -62,9 +63,13 @@ func setup(owner_editor, viewport_stage) -> void:
 	info.add_theme_color_override("font_color",Color("ffda85"))
 	visibility_changed.connect(func():
 		if not is_visible_in_tree():
+			plating.button_pressed = false
 			toggle.button_pressed = false)
 
 func _activate(on: bool) -> void:
+	plating.visible = not on
+	if on:
+		plating.button_pressed = false
 	stage.cancel_drag()
 	tools.visible = on
 	cancel()
@@ -125,6 +130,8 @@ func cancel() -> void:
 	queue_redraw()
 
 func _process(_dt: float) -> void:
+	if plating.button_pressed:
+		queue_redraw()
 	if is_visible_in_tree() and toggle.button_pressed:
 		queue_redraw()
 
@@ -139,6 +146,9 @@ func _project(f: Dictionary, i: int) -> Vector2:
 	return stage.camera.unproject_position(world)
 
 func _draw() -> void:
+	if plating.button_pressed:
+		_draw_sheet()
+		return
 	if not visible or not toggle.button_pressed:
 		return
 	_draw_extension()
@@ -223,6 +233,8 @@ func _spread() -> Array:
 	return points
 
 func handle(event: InputEvent) -> bool:
+	if visible and plating.button_pressed:
+		return _sheet_input(event)
 	if not visible or not toggle.button_pressed:
 		return false
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT:
@@ -409,3 +421,96 @@ func _draw_extension() -> void:
 			draw_line(b,c,Color("ffd16e"),3,true)
 		if a.is_finite() and b.is_finite():
 			draw_line(a,b,Color("ffda85") if i==index else Color("ffda8599"),2 if i==index else 1,true)
+
+var plating := Button.new()
+var alloy := OptionButton.new()
+var gauge: SpinBox
+var sheet_hint := Label.new()
+var sheet_hit := Vector2i(-1,-1)
+
+func _sheet_setup(bar: HBoxContainer) -> void:
+	plating.text = "Листы"
+	plating.toggle_mode = true
+	bar.add_child(plating)
+	var options := HBoxContainer.new()
+	bar.add_child(options)
+	options.hide()
+	for material in ["Сталь","Алюминий","Снять"]:
+		alloy.add_item(material)
+	options.add_child(alloy)
+	gauge = _field(options,"",8,0.5,100,0.5,"мм")
+	gauge.custom_minimum_size.x = 115
+	alloy.item_selected.connect(func(i):gauge.visible=i!=2)
+	options.add_child(sheet_hint)
+	plating.toggled.connect(func(on):
+		editor.bench._update()
+		stage.cancel_drag()
+		options.visible = on
+		sheet_hit = Vector2i(-1,-1)
+		sheet_hint.text = "ЛКМ по участку между шпангоутами"
+		if on:
+			toggle.button_pressed = false
+		queue_redraw())
+
+func _sheet_quad(n: int,j: int) -> PackedVector3Array:
+	var a: Dictionary = editor.hull.frames[n]
+	var b: Dictionary = editor.hull.frames[n+1]
+	var k: int = (j+1)%a.section.size()
+	return PackedVector3Array([stage.frame_profiles.point(a,j),stage.frame_profiles.point(a,k),
+		stage.frame_profiles.point(b,k),stage.frame_profiles.point(b,j)])
+
+func _pick_sheet(pixel: Vector2) -> Vector2i:
+	var o: Vector3 = stage.camera.position
+	var ray: Vector3 = stage.camera.project_ray_normal(pixel)
+	var best := INF
+	var hit := Vector2i(-1,-1)
+	var stride := 1 << int(editor.hull.get("lofted_refinements",0))
+	for n in editor.hull.frames.size()-1:
+		for j in editor.hull.frames[n].section.size():
+			var row: int = int(float(j) / stride)
+			if row==5:
+				continue
+			var q := _sheet_quad(n,j)
+			for k in [1,2]:
+				var p: Variant = Geometry3D.ray_intersects_triangle(o,ray,q[0],q[k],q[k+1])
+				if p!=null and o.distance_squared_to(p)<best:
+					best = o.distance_squared_to(p)
+					hit = Vector2i(n,row)
+	return hit
+
+func _sheet_input(event: InputEvent) -> bool:
+	var click: bool = event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT
+	if not click and not (event is InputEventMouseMotion and event.button_mask==0):
+		return false
+	sheet_hit = _pick_sheet(event.position)
+	sheet_hint.text = "ЛКМ по участку между шпангоутами"
+	if sheet_hit.x>=0:
+		var n := sheet_hit.x
+		var j := sheet_hit.y
+		var value: Array = editor.hull.get("sheets",{}).get(str(n*11+j),[])
+		var state := "сталь" if editor.hull.lofted_shell else "открыто"
+		if not value.is_empty():
+			state = "открыто" if value[1]==0 else "%s %.1f мм" % ["сталь" if value[0]==1 else "алюм.",value[1]]
+		sheet_hint.text = "Шп. %d–%d · %s · %s" % [n,n+1,"ПБ" if j<5 else "ЛБ",state]
+		if click and event.pressed:
+			if alloy.selected==2 and state=="открыто":
+				return true
+			editor._edit_plan({"kind":"sheet","frame":n,"row":j,"material":2 if alloy.selected==1 else 1,
+				"mm":0.0 if alloy.selected==2 else gauge.value})
+			var hover := InputEventMouseMotion.new()
+			hover.position = event.position
+			_sheet_input(hover)
+	return true
+
+func _draw_sheet() -> void:
+	if sheet_hit.x<0 or sheet_hit.x+1>=editor.hull.frames.size():
+		return
+	var stride := 1 << int(editor.hull.get("lofted_refinements",0))
+	for k in stride:
+		var line := PackedVector2Array()
+		for p in _sheet_quad(sheet_hit.x,sheet_hit.y*stride+k):
+			if stage.camera.is_position_behind(p):
+				return
+			line.append(stage.camera.unproject_position(p))
+		line.append(line[0])
+		draw_polyline(line,Color("ff856b") if alloy.selected==2 else Color("59efd4"),2,true)

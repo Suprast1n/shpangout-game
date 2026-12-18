@@ -70,6 +70,8 @@ func run() -> void:
 	editor.stringer_button.pressed.emit()
 	ok = _check(editor.hull.lofted_stringers and bench.stage.frame_profiles.get_child_count()==2,
 		"longitudinals follow the edited section points") and ok
+	editor._edit_plan({"kind":"sheet","frame":1,"row":3,"material":1,"mm":6})
+	ok = _check(editor.hull.get("sheets",{}).size()==(editor.hull.frames.size()-1)*10 and editor.undo() and not editor.hull.lofted_shell,"install first panel on open frame and undo") and ok
 	editor.plate_button.pressed.emit()
 	var first: Dictionary = editor.refresh_panel().duplicate()
 	if not _check(not first.is_empty() and editor.hull.lofted_shell and bench.stage.has_steel_shell,
@@ -82,6 +84,25 @@ func run() -> void:
 	var bow: int = editor.hull.frames.size()-1
 	await tree.process_frame
 	await tree.process_frame
+	var handles = bench.stage.handles
+	var whole: String = editor.current_json()
+	handles.plating.button_pressed = true
+	var panel: PackedVector3Array = handles._sheet_quad(4,7)
+	var press_sheet := InputEventMouseButton.new()
+	press_sheet.pressed = true
+	press_sheet.button_index = MOUSE_BUTTON_LEFT
+	press_sheet.position = bench.stage.camera.unproject_position((panel[0]+panel[2])*0.5)
+	handles.alloy.select(2)
+	bench.stage._gui_input(press_sheet)
+	if not _check(editor.hull.get("sheets",{}).size()==1,"pick and remove one panel"):
+		printerr(editor._status.text,handles.sheet_hit)
+		tree.quit(1)
+		return
+	var hole: String = editor.current_json()
+	handles.alloy.select(1)
+	bench.stage._gui_input(press_sheet)
+	ok = _check(editor.current_json()!=hole and editor.undo() and editor.current_json()==hole and editor.undo() and editor.current_json()==whole,"replace panel and undo both changes") and ok
+	handles.plating.button_pressed = false
 	ok = _drag_section(editor,bow) and ok
 	editor.select_frame(bow)
 	editor._set_mode(0)

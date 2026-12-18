@@ -119,6 +119,19 @@ pub fn loft(hull: &Hull, samples_per_section: usize) -> Result<LoftMesh> {
 /// Физическая обшивка: борта, днище и торцы. Верх расчётного
 /// объёма — вспомогательная граница, а не лист металла на палубе.
 pub fn loft_skin(hull: &Hull, samples_per_section: usize) -> Result<LoftMesh> {
+    let mut m = full_skin(hull, samples_per_section)?;
+    if !hull.sheets.is_empty() {
+        m.indices = m
+            .indices
+            .chunks_exact(3)
+            .filter(|t| hull.sheet_density(t) != Some(0.))
+            .flatten()
+            .copied()
+            .collect();
+    }
+    Ok(m)
+}
+pub(super) fn full_skin(hull: &Hull, samples_per_section: usize) -> Result<LoftMesh> {
     loft_impl(hull, samples_per_section, hull.lofted_shell.is_some())
 }
 

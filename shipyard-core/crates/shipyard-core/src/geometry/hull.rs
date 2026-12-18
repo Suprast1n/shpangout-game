@@ -60,6 +60,8 @@ impl Frame {
 /// Корпус однокорпусного судна (MVP).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Hull {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub sheets: std::collections::BTreeMap<usize, (usize, f64)>,
     pub name: String,
     /// Шпангоуты, отсортированы по возрастанию `station`.
     pub frames: Vec<Frame>,
@@ -98,6 +100,7 @@ impl Hull {
             lofted_shell: None,
             lofted_stringers: false,
             profiled_keel: false,
+            sheets: Default::default(),
             lofted_refinements: None,
             shell_paint: None,
             decks: Vec::new(),
@@ -106,6 +109,15 @@ impl Hull {
 
     /// Проверка чертежа. Ошибки формулируются так, чтобы UI показал их человеку.
     pub fn validate(&self) -> Result<()> {
+        if self.sheets.iter().any(|(key, (mat, mm))| {
+            self.lofted_shell != Some(true)
+                || key / 11 >= self.frames.len().saturating_sub(1)
+                || key % 11 == 5
+                || !(1..=2).contains(mat)
+                || !(0.0..=100.).contains(mm)
+        }) {
+            return Err(CoreError::Invalid("некорректная обшивка"));
+        }
         if self.shell_paint.as_ref().is_some_and(|paint| {
             paint
                 .iter()

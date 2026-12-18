@@ -13,11 +13,11 @@ void vertex() {
 	local_normal = vec3(NORMAL.x,-NORMAL.z,NORMAL.y);
 }
 void fragment() {
-	vec3 base = FRONT_FACING ? vec3(0.13,0.26,0.36) : vec3(0.19,0.23,0.26);
+	vec3 base = FRONT_FACING ? vec3(0.05286,0.06125,0.07036) : vec3(0.19,0.23,0.26);
 	if (custom_paint && FRONT_FACING) {
 		base = local_point.z < hull_paint_line ? hull_lower.rgb : hull_upper.rgb;
 	}
-	ALBEDO = steel_cladding(base,local_point,local_normal);
-	ROUGHNESS = 0.62;
-	METALLIC = 0.20;
+	if(UV.x>0.5) base=vec3(0.35,0.39,0.43);
+	ALBEDO = steel_cladding(base,local_point,local_normal,VERTEX,NORMAL,ROUGHNESS);
+	METALLIC = 0.36;
 }

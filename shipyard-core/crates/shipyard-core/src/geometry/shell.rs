@@ -185,6 +185,18 @@ impl Hull {
             f.weld_quality += t * (b.weld_quality - f.weld_quality);
         }
         f.station = x;
+        if !self.sheets.is_empty() {
+            let old = std::mem::take(&mut self.sheets);
+            for (key, v) in old {
+                let bay = key / 11;
+                if bay < i {
+                    self.sheets.insert(key, v);
+                }
+                if bay + 1 >= i {
+                    self.sheets.insert(key + 11, v);
+                }
+            }
+        }
         self.frames.insert(i, f);
         Ok(())
     }
@@ -332,7 +344,11 @@ impl Hull {
         for t in mesh.indices.chunks_exact(3) {
             let [ia, ib, ic] = [t[0], t[1], t[2]].map(|i| i as usize);
             let [a, b, c] = [ia, ib, ic].map(|i| crate::hydrostatics::Vec3::from(mesh.vertices[i]));
-            let m = (b - a).cross(&(c - a)).norm() * 0.5 * (sigma(ia) + sigma(ib) + sigma(ic)) / 3.;
+            let m = (b - a).cross(&(c - a)).norm()
+                * 0.5
+                * self
+                    .sheet_density(t)
+                    .unwrap_or_else(|| (sigma(ia) + sigma(ib) + sigma(ic)) / 3.);
             mass += m;
             for (sum, p) in moment.iter_mut().zip((a + b + c).iter()) {
                 *sum += m * p / 3.;
@@ -492,6 +508,47 @@ mod tests {
             assert!((h.enclosed_volume() - original_volume).abs() < 1e-8);
         }
         assert!(h.refine_lofted_sections().is_err());
+    }
+
+    #[test]
+    fn missing_sheet_changes_mesh_mass_and_local_inflow() {
+        let mut h = Hull::from_json(include_str!(
+            "../../../../../shipyard-godot/blueprints/empty.json"
+        ))
+        .unwrap();
+        h.shape_shell(ShellSeed {
+            x0: -15.,
+            length: 30.,
+            z: 0.3,
+            height: 2.5,
+            stern: 0.8,
+            beam: 5.,
+            bow: 1.2,
+            count: 21,
+        })
+        .unwrap();
+        h.lofted_shell = Some(true);
+        let full = loft_skin(&h, 24).unwrap().indices.len();
+        let initial = h.lofted_shell_load().0;
+        h.edit_sheet(9, 0, 1, 0.).unwrap();
+        assert_eq!(loft_skin(&h, 24).unwrap().indices.len(), full - 6);
+        assert!(h.lofted_shell_load().0 < initial);
+        let mut net = FloodingNetwork::from_design(&h, 1.).unwrap();
+        net.step(1. / 120.);
+        assert!(net.total_water() > 0.);
+        h.edit_sheet(9, 0, 1, 8.).unwrap();
+        let steel = h.lofted_shell_load().0;
+        h.edit_sheet(9, 0, 2, 8.).unwrap();
+        assert!(h.lofted_shell_load().0 < steel);
+        assert_eq!(loft_skin(&h, 24).unwrap().indices.len(), full);
+        let mut closed = FloodingNetwork::from_design(&h, 1.).unwrap();
+        closed.step(1. / 120.);
+        assert_eq!(closed.total_water(), 0.);
+        h.edit_sheet(9, 0, 1, 0.).unwrap();
+        h.insert_station(-0.75).unwrap();
+        assert_eq!(h.sheet_holes().unwrap().len(), 4);
+        h.refine_lofted_sections().unwrap();
+        assert_eq!(h.sheet_holes().unwrap().len(), 8);
     }
 
     #[test]

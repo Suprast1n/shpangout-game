@@ -417,6 +417,7 @@ func _member_display() -> void:
 func choose(i: int) -> void:
 	if stage.handles:
 		stage.handles.toggle.button_pressed = false
+		stage.handles.plating.button_pressed = false
 	if i==5 or mode==5:
 		ids.clear()
 	stage.cancel_drag()
@@ -541,7 +542,7 @@ func _set_deck_plane() -> void:
 	force_plane.button_pressed=true
 
 func _paint_hull(zone: int) -> void:
-	var paint: Array = preview_hull.get("shell_paint",["6899b9","a35146"]).duplicate()
+	var paint: Array = preview_hull.get("shell_paint",["41464b","41464b"]).duplicate()
 	paint[zone]=palette.color.to_html(false)
 	edit_requested.emit({"kind":"shell_paint","paint":paint})
 
