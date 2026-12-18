@@ -16,6 +16,16 @@ var bench := preload("res://scripts/bench/workbench.gd").new()
 var underlay := preload("res://scripts/section_underlay.gd").new()
 var underlay_toggle := Button.new()
 var section_tools := HBoxContainer.new()
+var start_blueprint := Button.new()
+var trace_toggle := CheckButton.new()
+var trace_row := HFlowContainer.new()
+var trace_x := SpinBox.new()
+var trace_pitch := SpinBox.new()
+var trace_commit := Button.new()
+var trace_remove := Button.new()
+var trace_count := Label.new()
+var frame_row: Control
+var symmetry_toggle: CheckButton
 var neighbors := CheckButton.new()
 var fit_section := Button.new()
 var drag_before := ""
@@ -144,6 +154,7 @@ func _build_ui() -> void:
 	snap_menu.item_selected.connect(func(i: int): set_snap(SNAP_STEPS[i]))
 	bar.add_child(snap_menu)
 	var sym := CheckButton.new()
+	symmetry_toggle=sym
 	sym.text = "Симметрия"
 	sym.button_pressed = true
 	sym.toggled.connect(func(on: bool): symmetry = on; _view.symmetry = on; _view.queue_redraw())
@@ -182,6 +193,12 @@ func _build_ui() -> void:
 	walk_b.text = "Спуск и прогулка"
 	walk_b.pressed.connect(handoff_to_simulation.bind(true))
 	bar.add_child(walk_b)
+	start_blueprint.text="Начать по чертежу"
+	start_blueprint.tooltip_text="Открыть чертёж на пустом стапеле до постройки каркаса."
+	start_blueprint.pressed.connect(func():
+		_set_mode(0)
+		underlay_toggle.button_pressed=true)
+	bar.add_child(start_blueprint)
 	plate_button.name="PlateHull"
 	plate_button.pressed.connect(_plate_hull)
 	plate_button.hide()
@@ -223,6 +240,7 @@ func _build_ui() -> void:
 	deck_panel.edited.connect(_edit_plan)
 
 	var frow := HBoxContainer.new()
+	frame_row=frow
 	frow.add_theme_constant_override("separation", 6)
 	root.add_child(frow)
 	frow.add_child(_lbl("Шпангоут:"))
@@ -281,7 +299,26 @@ func _build_ui() -> void:
 		_view.neighbors=on
 		_view.queue_redraw())
 	section_tools.add_child(neighbors)
+	trace_toggle.text="Начертить сечение"
+	trace_toggle.toggled.connect(func(active: bool):
+		underlay.reset_tool()
+		_view.set_trace(active)
+		_update_trace_panel())
+	section_tools.add_child(trace_toggle)
 	section_tools.add_child(_lbl("Колесо — масштаб у курсора   ·   Ctrl+Z — отмена   ·   Ctrl+Y — повтор"))
+	root.add_child(trace_row)
+	trace_row.add_child(_lbl("Первая станция X:"))
+	_trace_spin(trace_x,-10000.0,10000.0,0.0)
+	trace_row.add_child(_lbl("Шпация:"))
+	_trace_spin(trace_pitch,0.05,10000.0,1.5)
+	trace_remove.text="Убрать точку"
+	trace_remove.pressed.connect(func(): _view.undo_trace_point())
+	trace_row.add_child(trace_remove)
+	trace_commit.text="Поставить два шпангоута"
+	trace_commit.pressed.connect(_commit_trace)
+	trace_row.add_child(trace_commit)
+	trace_row.add_child(trace_count)
+	trace_row.hide()
 	var split := HSplitContainer.new()
 	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	split.split_offset = 700
@@ -297,6 +334,8 @@ func _build_ui() -> void:
 	_view.point_dragged.connect(func(fi: int, pi: int, pos: Vector2): move_point(fi, pi, pos, false))
 	_view.frame_clicked.connect(select_frame)
 	_view.deck_height_dragged.connect(_deck_drag)
+	_view.trace_changed.connect(func(_count): _update_trace_panel())
+	_view.trace_hint.connect(func(message): _status.text=message)
 	split.add_child(_view)
 
 	var panel := PanelContainer.new()
@@ -396,6 +435,12 @@ func _edit_plan(edit: Dictionary) -> void:
 			undo_stack.pop_front()
 		redo_stack.clear()
 		match edit.kind:
+			"trace_shell":
+				trace_toggle.set_pressed_no_signal(false)
+				_view.set_trace(false)
+				select_frame(0)
+				_set_mode(0)
+				_status.text="Первые два шпангоута готовы. Меняйте каждый отдельно или добавляйте следующие."
 			"shell_seed":
 				set_snap(0.1)
 				selected_frame = hull.frames.size()/2
@@ -434,14 +479,51 @@ func _edit_plan(edit: Dictionary) -> void:
 				_status.text = "Деталей в проекте  %d" % (hull.get("parts", []).size()+bench.part_count())
 
 
+func _trace_spin(spin: SpinBox, minimum: float, maximum: float, value: float) -> void:
+	spin.min_value=minimum
+	spin.max_value=maximum
+	spin.step=0.01
+	spin.value=value
+	spin.suffix=" м"
+	trace_row.add_child(spin)
+
+
+func _can_trace() -> bool:
+	return hull.get("block_hull",false) and hull.get("frames",[]).is_empty() and hull.get("parts",[]).is_empty() and hull.get("workbench",{}).get("blocks",[]).is_empty()
+
+
+func _update_trace_panel() -> void:
+	var count: int=_view.trace_points.size()
+	trace_row.visible=view_choice.selected==0 and _can_trace() and trace_toggle.button_pressed
+	trace_remove.disabled=count==0
+	trace_commit.disabled=count!=ViewScript.TRACE_POINTS
+	var instruction := "От киля вверх по правому борту" if count>0 else "Первая точка — киль на осевой"
+	trace_count.text="%d/%d · %s" % [count,ViewScript.TRACE_POINTS,instruction]
+
+
+func _commit_trace() -> void:
+	if not _can_trace() or _view.trace_points.size()!=ViewScript.TRACE_POINTS:
+		return
+	var half: Array=[]
+	for point in _view.trace_points:
+		half.append({"x":point.x,"y":point.y})
+	_edit_plan({"kind":"trace_shell","x0":trace_x.value,"pitch":trace_pitch.value,"half":half})
+
+
 func _set_mode(m: int) -> void:
+	view_choice.select(m)
+	var blank: bool=hull.get("frames",[]).is_empty()
 	section_tools.visible=m<3
 	underlay_toggle.visible=m==0
-	neighbors.visible=m==0
+	neighbors.visible=m==0 and not blank
+	trace_toggle.visible=m==0 and _can_trace()
+	start_blueprint.visible=m==4 and _can_trace()
 	underlay.visible=m==0 and underlay_toggle.button_pressed
-	view_choice.select(m)
 	for control in hull_controls:
 		control.visible = m < 3
+	frame_row.visible=m<3 and not blank
+	symmetry_toggle.visible=m<3 and not blank
+	_update_trace_panel()
 	plan.visible = m == 3
 	bench.visible = m == 4
 	if m >= 3:
@@ -489,7 +571,14 @@ func load_json(json: String) -> bool:
 		_status.text = "Чертёж: " + ship.last_error()
 		return false
 	hull = JSON.parse_string(canonical)
+	_view.hull = hull
+	_view.design_draft = 0.0
+	_view.waterline = []
 	project_path=""
+	trace_toggle.set_pressed_no_signal(false)
+	_view.set_trace(false)
+	trace_x.value=0.0
+	trace_pitch.value=1.5
 	underlay.clear()
 	bench.stage.handles.toggle.button_pressed = false
 	deck_panel.applying_new=false
@@ -498,6 +587,7 @@ func load_json(json: String) -> bool:
 	undo_stack.clear()
 	redo_stack.clear()
 	selected_frame = hull.frames.size() >> 1
+	_view.selected_frame=selected_frame
 	_sync_frame_ui()
 	refresh_panel()
 	_status.text = "Чертёж «%s»" % hull.name
@@ -717,11 +807,14 @@ func _sync_frame_ui() -> void:
 	fair_hull.disabled=fair_frames.disabled
 	stringer_button.text="Снять стрингеры" if hull.get("lofted_stringers",false) else "Добавить стрингеры"
 	plate_button.text="Снять обшивку" if hull.get("lofted_shell",false) else "Обшить сталью"
-	for i in 4:
+	for i in range(1,4):
 		view_choice.set_item_disabled(i,free_build)
-	if free_build:
+	view_choice.set_item_disabled(0,free_build and not _can_trace())
+	if view_choice.is_item_disabled(view_choice.selected):
 		_set_mode(4)
 	else:
+		_set_mode(view_choice.selected)
+	if not free_build:
 		plan.set_hull(hull)
 	bench.load_data(hull,canonical,ship)
 	bench.stage.handles.sync()
@@ -749,6 +842,9 @@ func _push_undo() -> void:
 
 
 func undo() -> bool:
+	if _can_trace() and _view.trace_active and not _view.trace_points.is_empty():
+		_view.undo_trace_point()
+		return true
 	if undo_stack.is_empty():
 		return false
 	redo_stack.append(canonical)

@@ -91,6 +91,57 @@ impl Hull {
         self.validate()
     }
 
+    /// Первые две станции по половине сечения, обведённой игроком.
+    /// Шесть точек дают 11 рёбер: ряд 5 остаётся открытой кромкой палубы.
+    pub fn trace_shell(&mut self, x0: f64, pitch: f64, half: &[Point2D]) -> Result<()> {
+        let w = self
+            .workbench
+            .as_ref()
+            .ok_or(CoreError::Invalid("нет данных стапеля"))?;
+        if !self.block_hull
+            || !self.frames.is_empty()
+            || !w.blocks.is_empty()
+            || !self.parts.is_empty()
+        {
+            return Err(CoreError::Invalid("сначала откройте пустой стапель"));
+        }
+        let [dx, dy, dz] = w.bounds.map(|x| f64::from(x) / 100.);
+        if !x0.is_finite()
+            || !pitch.is_finite()
+            || pitch < 0.05
+            || x0 < -dx / 2.
+            || x0 + pitch > dx / 2.
+        {
+            return Err(CoreError::Invalid(
+                "обе станции должны быть в пределах стапеля, шпация от 5 см",
+            ));
+        }
+        if half.len() != 6
+            || half[0].x != 0.
+            || half
+                .iter()
+                .any(|p| !p.is_finite() || p.y < 0. || p.y > dz || p.x > dy / 2.)
+            || half[1..].iter().any(|p| p.x <= 0.)
+            || half
+                .windows(2)
+                .any(|p| p[1].y < p[0].y || (p[1] - p[0]).length() < 1e-8)
+        {
+            return Err(CoreError::Invalid("нужны 6 точек в пределах стапеля: от киля на осевой к верхней кромке правого борта"));
+        }
+        let section = super::mirror_starboard_half(half);
+        let mut traced = self.clone();
+        traced.frames = vec![
+            Frame::new(x0, section.clone()),
+            Frame::new(x0 + pitch, section),
+        ];
+        traced.block_hull = false;
+        traced.lofted_shell = Some(false);
+        traced.profiled_keel = true;
+        traced.validate()?;
+        *self = traced;
+        Ok(())
+    }
+
     /// Raise the floor at each station while keeping the deck edge fixed.
     pub fn profile_keel(&mut self, rise: &[f64]) -> Result<()> {
         if self.lofted_shell != Some(false)
@@ -457,6 +508,39 @@ pub(super) fn cap(points: &[Point2D]) -> Result<Vec<[usize; 3]>> {
 mod tests {
     use super::*;
     use crate::{flooding::FloodingNetwork, geometry::is_watertight, hydrostatics::design_float};
+
+    #[test]
+    fn trace_shell_makes_two_matching_frames_or_leaves_the_yard_unchanged() {
+        let mut h = Hull::from_json(include_str!(
+            "../../../../../shipyard-godot/blueprints/empty.json"
+        ))
+        .unwrap();
+        let half = [
+            Point2D::new(0., 0.),
+            Point2D::new(0.7, 0.),
+            Point2D::new(1.2, 0.25),
+            Point2D::new(1.5, 0.65),
+            Point2D::new(1.6, 1.2),
+            Point2D::new(1.5, 2.),
+        ];
+        let before = h.clone();
+        assert!(h.trace_shell(19., 2., &half).is_err());
+        assert_eq!(h, before);
+        assert!(h.trace_shell(0., 1., &half[..5]).is_err());
+        assert_eq!(h, before);
+        h.trace_shell(-2., 1.5, &half).unwrap();
+        assert_eq!(h.stations(), [-2., -0.5]);
+        assert_eq!(h.frames[0].section.len(), 11);
+        assert_eq!(h.frames[0].section, h.frames[1].section);
+        assert_eq!(h.frames[0].section[7], Point2D::new(-1.6, 1.2));
+        assert_eq!(h.lofted_shell, Some(false));
+        assert!(h.profiled_keel);
+        assert!(!h.block_hull);
+        assert!(h.trace_shell(0., 1., &half).is_err());
+        h.validate().unwrap();
+        h.add_frame_in_largest_gap().unwrap();
+        assert_eq!(h.frames.len(), 3);
+    }
 
     #[test]
     fn fairing_reduces_a_kink_in_the_shape_itself_and_keeps_reference_edges() {

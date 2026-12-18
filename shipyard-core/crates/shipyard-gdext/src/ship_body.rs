@@ -1302,7 +1302,7 @@ impl ShipSim {
             }
         };
         let kind = edit.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-        let global = matches!(kind, "workbench" | "shell_seed" | "shell_plate" | "shell_stringers" | "shell_even" | "shell_paint" | "shell_refine" | "shell_fair" | "deck_set" | "deck_remove");
+        let global = matches!(kind, "workbench" | "shell_seed" | "trace_shell" | "shell_plate" | "shell_stringers" | "shell_even" | "shell_paint" | "shell_refine" | "shell_fair" | "deck_set" | "deck_remove");
         let fi = if global || matches!(kind, "place" | "erase") {
             0
         } else {
@@ -1314,6 +1314,20 @@ impl ShipSim {
         }
         let fi = fi as usize;
         match kind {
+            "trace_shell" => {
+                let Ok(half) = serde_json::from_value::<Vec<Point2D>>(edit["half"].clone()) else {
+                    self.last_error = "Не удалось прочитать точки сечения".into();
+                    return GString::new();
+                };
+                if let Err(e) = hull.trace_shell(
+                    edit["x0"].as_f64().unwrap_or(f64::NAN),
+                    edit["pitch"].as_f64().unwrap_or(f64::NAN),
+                    &half,
+                ) {
+                    self.last_error = e.to_string();
+                    return GString::new();
+                }
+            }
             "shell_seed" => {
                 let seed = match serde_json::from_value(edit["seed"].clone()) {
                     Ok(seed) => seed,
