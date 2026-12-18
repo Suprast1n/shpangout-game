@@ -1482,6 +1482,22 @@ impl ShipSim {
                     self.last_error = e.to_string();
                     return GString::new();
                 }
+                if let Some(section) = edit.get("end_section") {
+                    let end = if x == hull.frames[0].station {
+                        0
+                    } else {
+                        hull.frames.len() - 1
+                    };
+                    let Ok(points) = serde_json::from_value::<Vec<Point2D>>(section.clone()) else {
+                        self.last_error = "Не удалось прочитать профиль торца".into();
+                        return GString::new();
+                    };
+                    if hull.frames[end].station != x || points.len() != hull.frames[end].section.len() {
+                        self.last_error = "Профиль допустим только на новой оконечности".into();
+                        return GString::new();
+                    }
+                    hull.frames[end].section = points;
+                }
             }
             "add_frame" if hull.lofted_shell.is_some() => {
                 if let Err(e) = hull.add_frame_in_largest_gap() {

@@ -240,5 +240,33 @@ func _drag_section(editor, bow: int) -> bool:
 	ok = _check(editor.hull.frames.size()==bow+2 and editor.undo(),"extend stern") and ok
 	handles._insert(1)
 	ok = _check(editor.selected_frame==1 and editor.undo() and editor.current_json()==original,"local insertion") and ok
+	for fi in [0,bow]:
+		editor.select_frame(fi)
+		handles.extrude.button_pressed = true
+		handles.focus_station.pressed.emit()
+		var base: Dictionary = editor.refresh_panel().duplicate()
+		var source: Dictionary = editor.hull.frames[fi]
+		var point: Dictionary = source.section[5]
+		var dx := -1.5 if fi==0 else 1.5
+		var press := InputEventMouseButton.new()
+		press.pressed = true
+		press.button_index = MOUSE_BUTTON_LEFT
+		press.position = stage.global_position+handles._project(source,5)
+		var drag := InputEventMouseMotion.new()
+		drag.button_mask = MOUSE_BUTTON_MASK_LEFT
+		drag.position = stage.global_position+stage.camera.unproject_position(Vector3(source.station+dx,point.y+0.2,-point.x))
+		get_viewport().push_input(press,true)
+		get_viewport().push_input(drag,true)
+		ok = _check(not handles.extension.is_empty() and editor.current_json()==original,"end preview preserves blueprint") and ok
+		press.pressed = false
+		press.position = drag.position
+		get_viewport().push_input(press,true)
+		var result: Dictionary = editor.hull.frames[editor.selected_frame]
+		var report: Dictionary = editor.refresh_panel()
+		ok = _check(absf(result.station-source.station-dx)<0.00001 and absf(result.section[5].y-point.y-0.2)<0.00001 and absf(result.section[5].x-point.x*0.25)<0.00001,"raked end follows longitudinal and vertical drag") and ok
+		ok = _check(not report.is_empty() and report.displacement_t!=base.displacement_t and absf(report.draft_m-base.draft_m)>0.00001,"extension affects mass and draft") and ok
+		if editor.current_json()!=original:
+			ok = _check(editor.undo() and editor.current_json()==original,"undo complete extension") and ok
+		handles.extrude.button_pressed = false
 	handles.toggle.button_pressed = false
 	return ok

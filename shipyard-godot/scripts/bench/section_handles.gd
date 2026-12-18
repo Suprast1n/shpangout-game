@@ -14,6 +14,9 @@ var start := Vector2.ZERO
 var offset := Vector2.ZERO
 var desired := Vector2.ZERO
 var frame: Dictionary
+var extrude := Button.new()
+var reduction: SpinBox
+var extension := {}
 var influence := SpinBox.new()
 var span: SpinBox
 var widths: Array[SpinBox] = []
@@ -54,6 +57,7 @@ func setup(owner_editor, viewport_stage) -> void:
 	influence.tooltip_text = "Влияние вдоль корпуса. 0 м — только выбранный шпангоут."
 	for item in [previous,focus_station,next,influence,info]:
 		tools.add_child(item)
+	_extension_setup()
 	_station_tools()
 	info.add_theme_color_override("font_color",Color("ffda85"))
 	visibility_changed.connect(func():
@@ -73,6 +77,9 @@ func _activate(on: bool) -> void:
 		editor.bench.help.text = saved_help
 
 func _refresh_help() -> void:
+	if extrude.button_pressed and toggle.button_pressed:
+		editor.bench.help.text = "ЛКМ — вытянуть торец наружу и по высоте   ·   % — размер торца   ·   Esc — отменить"
+		return
 	if toggle.button_pressed:
 		editor.bench.help.text = "ЛКМ — тянуть точку   ·   Esc — отменить   ·   Шаг %.2f м   ·   Симметрия %s" % [editor.snap_step, "вкл." if editor.symmetry else "выкл."]
 
@@ -90,6 +97,9 @@ func sync() -> void:
 	_refresh_help()
 	previous.disabled = station == 0
 	next.disabled = station == editor.hull.frames.size()-1
+	extrude.visible = previous.disabled or next.disabled
+	if not extrude.visible:
+		extrude.button_pressed = false
 	focus_station.text = "Шп. %d  ·  %.2f м  +" % [station,frame.station]
 
 func _focus_frame() -> void:
@@ -100,10 +110,14 @@ func _focus_frame() -> void:
 	stage.yaw = 1.07 if station*2 >= editor.hull.frames.size()-1 else -1.07
 	stage.pitch = 0.26
 	stage.extent = maxf(1.0,maxf(box.size.z,box.size.y*1.7)*1.52)
+	if extrude.button_pressed:
+		stage.yaw = -0.5 if station==0 else 0.5
+		stage.extent *= 1.65
 	stage._camera()
 	stage.update_grid()
 
 func cancel() -> void:
+	extension = {}
 	preview = {}
 	index = -1
 	mirror = -1
@@ -127,6 +141,7 @@ func _project(f: Dictionary, i: int) -> Vector2:
 func _draw() -> void:
 	if not visible or not toggle.button_pressed:
 		return
+	_draw_extension()
 	var edge := Color("58f3d9")
 	var hot := Color("ffd16e")
 	for i in frame.section.size():
@@ -217,6 +232,9 @@ func handle(event: InputEvent) -> bool:
 	if not left and index < 0:
 		return event is InputEventMouseMotion and event.button_mask == 0
 	if not left and not event is InputEventMouseMotion:
+		return true
+	if extrude.button_pressed:
+		_extension_event(event,left)
 		return true
 	var point: Variant = stage._point(event.position,0,frame.station*100.0)
 	if point == null or absf(stage.camera.project_ray_normal(event.position).x)<0.04:
@@ -321,3 +339,73 @@ func _reshape() -> void:
 		for field in widths:
 			field.value = 100
 		editor._status.text = "Ширина шпангоута изменена."
+
+# Торец остаётся поперечным сечением, общим для обшивки и гидростатики.
+func _extension_setup() -> void:
+	extrude.text = "Вылет"
+	extrude.toggle_mode = true
+	extrude.tooltip_text = "На носу или корме тяните точку наружу и по высоте. Процент задаёт размер нового торца."
+	tools.add_child(extrude)
+	reduction = _field(tools,"",25,1,100,1,"%")
+	reduction.custom_minimum_size.x = 96
+	reduction.hide()
+	extrude.toggled.connect(func(on):
+		cancel()
+		reduction.visible = on
+		influence.visible = not on
+		if on:
+			_focus_frame()
+		_refresh_help())
+	toggle.toggled.connect(func(on):
+		if not on:
+			extrude.button_pressed = false)
+
+func _extension_event(event: InputEvent, left: bool) -> void:
+	if left and event.pressed:
+		cancel()
+		_begin(event.position,Vector2.ZERO)
+		return
+	if index<0:
+		return
+	var anchor: Dictionary = frame.section[index]
+	var a: Variant = stage._point(start,1,anchor.x*100)
+	var b: Variant = stage._point(event.position,1,anchor.x*100)
+	if a==null or b==null or absf(stage.camera.project_ray_normal(event.position).z)<0.05:
+		cancel()
+		info.text = "Поверните вид к борту"
+		return
+	var dx := snappedf((b.x-a.x)*0.01,editor.snap_step)
+	var dz := snappedf((b.z-a.z)*0.01,editor.snap_step)
+	var direction := -1 if station==0 else 1
+	extension = {}
+	if dx*direction >= 0.05-1e-8:
+		var ratio := reduction.value/100.0
+		var section := []
+		for p in frame.section:
+			section.append({"x":p.x*ratio,"y":anchor.y+dz+(p.y-anchor.y)*ratio})
+		extension = {"station":frame.station+dx,"section":section}
+		info.text = " X %+.2f  Z %+.2f м" % [dx,dz]
+	else:
+		info.text = "Тяните наружу от 5 см"
+	if left:
+		var shape := extension
+		cancel()
+		if shape.is_empty() or not Rect2(Vector2.ZERO,size).has_point(event.position):
+			return
+		var count: int = editor.hull.frames.size()
+		editor._edit_plan({"kind":"local_station","frame":station,"station":shape.station,"end_section":shape.section})
+		if editor.hull.frames.size()==count+1:
+			editor.select_frame(0 if direction<0 else count)
+			editor._status.text = "Вылет %.2f м. Киль и блоки остались на месте." % absf(dx)
+
+func _draw_extension() -> void:
+	if extension.is_empty():
+		return
+	for i in frame.section.size():
+		var a := _project(frame,i)
+		var b := _project(extension,i)
+		var c := _project(extension,(i+1)%frame.section.size())
+		if b.is_finite() and c.is_finite():
+			draw_line(b,c,Color("ffd16e"),3,true)
+		if a.is_finite() and b.is_finite():
+			draw_line(a,b,Color("ffda85") if i==index else Color("ffda8599"),2 if i==index else 1,true)
