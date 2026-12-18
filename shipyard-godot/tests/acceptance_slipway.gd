@@ -114,6 +114,9 @@ func exercise() -> void:
 	check(trial.ship.tick()==0 and not trial.get_node("HUD").visible,"physical time frozen on the dry ramp")
 	check(slip.bounds.size.x>15.9 and slip.bounds.size.x<16.1 and slip.standing_ways.get_child_count()>12,
 		"actual shore and two wide wooden ways at the same scale")
+	check(slip.portal.paired_spans==2 and slip.portal.stairs_count==2 and slip.portal.tower_count>=15 and
+		slip.portal.member_count>200 and slip.portal.get_child_count()<=6,"two laced bays and stairs rendered in a few batches")
+	var portal_at: Transform3D=slip.portal.global_transform
 	var fixed: Transform3D=slip.standing_ways.get_child(0).global_transform
 	var sled_from: Vector3=slip.cradle.global_position
 	check(slip.keel_blocks.visible and slip.cradle.get_parent()==trial.hull,"temporary blocks, standing ways and sliding cradle are separate")
@@ -127,7 +130,8 @@ func exercise() -> void:
 	slip._process(slip.duration*0.31)
 	check(slip.phase==Slipway.Phase.SLIDING and trial.hull.global_position.x<from.origin.x and trial.ship.tick()==0,"slides stern first without advancing physics")
 	check(not slip.keel_blocks.visible and fixed==slip.standing_ways.get_child(0).global_transform and
-		slip.cradle.global_position.x<sled_from.x,"built-in ways stay ashore; only the cradle goes down with the hull")
+		slip.cradle.global_position.x<sled_from.x and slip.portal.global_transform==portal_at,
+		"ways and dockside gantry stay ashore; only cradle goes down with the hull")
 	key(trial,KEY_F11)
 	await tree.scene_changed
 	editor=tree.current_scene
@@ -161,7 +165,10 @@ func exercise() -> void:
 	slip=trial.slipway
 	check(slip.bounds.size.x>=269.0 and slip.travel_m>270.0 and TrialSession.blueprint==liner and
 		trial.ocean.mesh.size.x>2.0*slip.travel_m,"liner: proportioned yard, travel and sea match the hull")
+	check(slip.portal.tower_count==33 and slip.portal.bay_span>35.0 and slip.portal.paired_spans==2,
+		"liner: three rows of eleven towers frame the two bays")
 	var dry_liner: AABB=trial.hull.global_transform*slip.bounds
+	check(slip.portal.y_top>dry_liner.end.y,"overhead girder clears the full hull")
 	check(dry_liner.position.y>0.0 and trial.ship.tick()==0,"liner waits out of the water")
 	slip.start.pressed.emit()
 	slip._process(slip.duration-0.005)

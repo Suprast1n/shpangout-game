@@ -4,6 +4,7 @@ extends Node3D
 signal afloat
 signal back_requested
 
+const Gantry := preload("res://scripts/arrol_gantry.gd")
 const SLOPE := 0.075
 const INCLINE := atan(SLOPE)
 enum Phase { READY, SLIDING, AFLOAT }
@@ -21,6 +22,7 @@ var duration := 0.0
 var elapsed := 0.0
 var cradle := Node3D.new()
 var standing_ways := Node3D.new()
+var portal := Gantry.new()
 var keel_blocks := Node3D.new()
 var controls := CanvasLayer.new()
 var start := Button.new()
@@ -117,6 +119,8 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 	var yard_half := beam*0.8+1.4
 	var xmin := coast_x-(way_top+maxf(1.0,-rotated.position.y)+1.4)/SLOPE
 	var xmax := rotated.end.x+travel_m+maxf(8.0,length*0.18)
+	var span := Gantry.plan_span(length,beam)
+	var portal_start := rotated.position.x+travel_m+length*0.022
 	_strip(xmin,xmax,0,yard_half*2,8.0,0.0,concrete)
 	# За наклонным бетоном — плоская площадка материка, а не обрыв в море.
 	var inland := maxf(35.0,length*1.55)
@@ -127,7 +131,7 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 	_box(self,Vector3(xmax+inland*0.23,top-0.08,0),
 		Vector3(inland*0.46,0.36,yard_half*2.0),concrete)
 	for side in [-1,1]:
-		var bank_width := maxf(24,beam*2.35)
+		var bank_width := maxf(maxf(24,beam*2.35),1.63*span-yard_half+3.0) if side==1 else maxf(24,beam*2.35)
 		var bank_z: float = (yard_half+bank_width*0.5)*side
 		_strip(coast_x-2,xmax,bank_z,bank_width,12.0,0.3,earth)
 		_strip(coast_x-1,xmax,(yard_half+0.32)*side,0.6,1.6,0.28,stone)
@@ -152,6 +156,20 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 			var marker_z: float = (yard_half+1.3)*side
 			_box(self,Vector3(x,_grade(x)+0.58,marker_z),Vector3(0.31,0.78,0.31),iron)
 			_box(self,Vector3(x,_grade(x)+0.97,marker_z),Vector3(0.44,0.16,0.44),cap)
+
+	# Соседний пролёт читается как самостоятельное, пока пустое место
+	# постройки. Пользовательский корпус по-прежнему один.
+	_strip(coast_x-0.8,xmax,span,span*0.74,2.5,0.48,concrete)
+	var block_len := maxf(0.50,length*0.013)
+	var block_h := maxf(0.20,length*0.0024)
+	for j in 17:
+		var x := portal_start+length*lerpf(0.07,0.87,float(j)/16.0)
+		_box(self,Vector3(x,_grade(x)+0.48+block_h*0.5,span),
+			Vector3(block_len,block_h,block_len*0.53),oak,INCLINE)
+	portal.name="ArrolGantry"
+	add_child(portal)
+	var hull_top := _grade(rotated.end.x+travel_m)+way_top+bounds.size.y
+	portal.build(portal_start,length,beam,coast_x,SLOPE,hull_top)
 
 
 func far_edge_guide() -> float:

@@ -170,9 +170,9 @@ func _setup_slipway(design: Dictionary) -> void:
 	slipway.afloat.connect(_hand_off_slipway)
 	var camera := $Camera
 	camera.target_path=camera.get_path_to(hull)
-	camera.center_offset=box.get_center()
+	camera.center_offset=box.get_center()+Vector3(0,clampf(box.size.x*0.045,1.0,12.0),0)
 	camera.follow_local_offset=true
-	camera.distance=maxf(22.0,box.size.length()*1.14)
+	camera.distance=maxf(22.0,box.size.length()*1.23)
 	camera.max_distance=maxf(300.0,camera.distance*2.5)
 	camera.min_distance=10.0
 	camera.far=maxf(camera.far,camera.max_distance*2.5+slipway.travel_m)

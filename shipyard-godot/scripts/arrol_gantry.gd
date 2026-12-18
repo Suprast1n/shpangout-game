@@ -1,0 +1,196 @@
+extends Node3D
+## Два пролёта и три ряда решётчатых башен, по фотографии H1247.
+## Декорация стапеля: нет коллизий, механики кранов или нагрузки на судно.
+var bay_span := 0.0
+var tower_count := 0
+var paired_spans := 2
+var y_top := 0.0
+var deck_y := 0.0
+var member_count := 0
+var stairs_count := 0
+var _unit := 1.0
+var _beam := 0.42
+var _groups: Dictionary = {}
+const STEEL := Color("#3d4851")
+const BRACE := Color("#545a5d")
+const DECK := Color("#82745e")
+const STONE := Color("#777d7c")
+const BRIDGE := Color("#495561")
+
+
+static func plan_span(length: float, beam: float) -> float:
+	# На модели 270 м близко к 37 м между рядами исторического портала.
+	return maxf(beam*1.35+0.4,maxf(7.5,length*0.136))
+
+
+func build(x0: float, length: float, beam: float, coast_x: float, slope: float, hull_top: float) -> void:
+	bay_span=plan_span(length,beam)
+	var run := maxf(length*0.947,8.0)
+	var intervals := clampi(roundi(run/24.4),4,10)
+	tower_count=(intervals+1)*3
+	_unit=clampf(length/270.0,0.17,2.1)
+	_beam=0.56*_unit
+	var foot_end := _grade(x0+run,coast_x,slope)
+	y_top=maxf(foot_end+maxf(8.0,69.0*_unit-slope*run),hull_top+maxf(5.5,12.0*_unit))
+	deck_y=lerpf(foot_end,y_top,0.55)
+	var step := run/float(intervals)
+	for row in 3:
+		var z := (float(row)-0.5)*bay_span
+		for i in intervals+1:
+			var x := x0+step*i
+			_tower(Vector3(x,_grade(x,coast_x,slope)+0.29,z))
+			if i==intervals:
+				continue
+			_truss(Vector3(x,y_top-2.8*_unit,z),Vector3(x+step,y_top-2.8*_unit,z),3.7*_unit,4)
+			_truss(Vector3(x,deck_y-1.6*_unit,z),Vector3(x+step,deck_y-1.6*_unit,z),1.6*_unit,4)
+			_walkway(Vector3(x,deck_y,z),Vector3(x+step,deck_y,z),maxf(0.65,1.58*_unit))
+		if row==0 or row==2:
+			var x_stair := x0+step*1.35
+			_stairs(x_stair,z,_grade(x_stair,coast_x,slope),slope,maxf(0.78,1.76*_unit),-1 if row==0 else 1)
+	for i in intervals+1:
+		var x := x0+step*i
+		# Поперечные фермы соединяют наружный и общий ряд, без крыши.
+		for bay in 2:
+			var z := (float(bay)-0.5)*bay_span
+			_truss(Vector3(x,y_top-2.4*_unit,z),Vector3(x,y_top-2.4*_unit,z+bay_span),2.6*_unit,7)
+			if (i==2 and bay==0) or (i==intervals-2 and bay==1):
+				var crane_x := x+step*0.32
+				_truss(Vector3(crane_x,y_top-3.1*_unit,z),Vector3(crane_x,y_top-3.1*_unit,z+bay_span),2.3*_unit,7)
+				_bridge(crane_x,z+bay_span*0.50)
+	_flush()
+
+
+func _grade(x: float, coast_x: float, slope: float) -> float:
+	return slope*(x-coast_x)
+
+
+func _tower(ground: Vector3) -> void:
+	var bottom := maxf(0.53,2.30*_unit)
+	var head := bottom*0.58
+	var bottom_y := ground.y
+	var rise := y_top-bottom_y
+	var braces := clampi(ceili(rise/maxf(2.4,6.8*_unit)),4,12)
+	var corners := [Vector2(-1,-1),Vector2(-1,1),Vector2(1,1),Vector2(1,-1)]
+	_box(ground+Vector3.UP*0.10,Vector3(bottom*2.35,maxf(0.34,_unit*0.88),bottom*2.35),STONE)
+	for i in 4:
+		var a: Vector2=corners[i]
+		var b: Vector2=corners[(i+1)%4]
+		var p := Vector3(ground.x+a.x*bottom,bottom_y,ground.z+a.y*bottom)
+		var q := Vector3(ground.x+a.x*head,y_top,ground.z+a.y*head)
+		_bar(p,q,_beam,STEEL)
+		for j in braces:
+			var f0 := float(j)/float(braces)
+			var f1 := float(j+1)/float(braces)
+			var r0 := lerpf(bottom,head,f0)
+			var r1 := lerpf(bottom,head,f1)
+			var low := p.lerp(q,f0)
+			var high := p.lerp(q,f1)
+			var other_low := Vector3(ground.x+b.x*r0,low.y,ground.z+b.y*r0)
+			var other_high := Vector3(ground.x+b.x*r1,high.y,ground.z+b.y*r1)
+			_bar(low,other_low,_beam*0.50,BRACE)
+			_bar(low,other_high,_beam*0.37,BRACE)
+			_bar(other_low,high,_beam*0.37,BRACE)
+			if j==braces-1:
+				_bar(high,other_high,_beam*0.55,STEEL)
+
+
+func _truss(a: Vector3, b: Vector3, depth: float, cells: int) -> void:
+	var lift := Vector3.UP*depth
+	_bar(a,b,_beam*1.25,STEEL)
+	_bar(a+lift,b+lift,_beam*1.36,STEEL)
+	for j in cells:
+		var left := a.lerp(b,float(j)/cells)
+		var right := a.lerp(b,float(j+1)/cells)
+		_bar(left,left+lift,_beam*0.55,BRACE)
+		if j%2==0:
+			_bar(left,right+lift,_beam*0.58,BRACE)
+		else:
+			_bar(left+lift,right,_beam*0.58,BRACE)
+	_bar(b,b+lift,_beam*0.55,BRACE)
+
+
+func _walkway(a: Vector3,b: Vector3,width: float) -> void:
+	_box((a+b)*0.5,Vector3(b.x-a.x+0.02,maxf(0.08,_beam*0.45),width),DECK)
+	var rail := maxf(0.52,1.02*_unit)
+	for side in [-1,1]:
+		var edge := Vector3(0,0,width*0.5*side)
+		_bar(a+edge+Vector3.UP*rail,b+edge+Vector3.UP*rail,maxf(0.034,_beam*0.18),BRACE)
+		for i in range(0,7):
+			var post := a.lerp(b,float(i)/6.0)+edge
+			_bar(post,post+Vector3.UP*rail,maxf(0.034,_beam*0.17),BRACE)
+
+
+func _stairs(x: float, row_z: float, surface_y: float, slope: float, width: float, side: int) -> void:
+	var z := row_z+side*(width+maxf(0.8,_unit*1.8))
+	var rise := maxf(1.0,(deck_y-surface_y-0.36)/(1.0+slope*1.23))
+	var step_count := clampi(ceili(rise/maxf(0.19,_unit*0.29)),9,92)
+	var run := rise*1.23
+	var a := Vector3(x+run,surface_y+slope*run+0.36,z)
+	var b := Vector3(x,deck_y,z)
+	var rail := maxf(0.53,_unit)
+	for k in [-1,1]:
+		var edge := Vector3(0,0,0.5*width*k)
+		_bar(a+edge,b+edge,_beam*0.59,STEEL)
+		_bar(a+edge+Vector3.UP*rail,b+edge+Vector3.UP*rail,maxf(0.04,_beam*0.19),BRACE)
+		for i in 8:
+			var post := a.lerp(b,float(i)/7)+edge
+			_bar(post,post+Vector3.UP*rail,maxf(0.042,_beam*0.18),BRACE)
+	for i in step_count+1:
+		var step := a.lerp(b,float(i)/step_count)
+		_box(step,Vector3(run/step_count*1.07,maxf(0.05,_unit*0.08),width),DECK)
+	var platform := Vector3(x,deck_y,(z+row_z)*0.5)
+	_box(platform,Vector3(width,maxf(0.08,_beam*0.43),absf(z-row_z)+width),DECK)
+	for f in [0.24,0.53,0.81]:
+		var p := a.lerp(b,f)
+		_bar(Vector3(p.x,surface_y+slope*(p.x-x),p.z),p,_beam*0.65,STEEL)
+	stairs_count+=1
+
+
+func _bridge(x: float,z: float) -> void:
+	# Тележка и подвеска как силуэт, без интерактивного крана.
+	var p := Vector3(x,y_top-3.12*_unit,z)
+	_box(p,Vector3(2.7*_unit,1.5*_unit,3.8*_unit),BRIDGE)
+	_bar(p,p-Vector3.UP*4.0*_unit,maxf(0.034,0.12*_unit),BRACE)
+	_box(p-Vector3.UP*4.05*_unit,Vector3(0.58,0.40,0.55)*_unit,STEEL)
+
+
+func _box(center: Vector3, dims: Vector3,c: Color) -> void:
+	_add(c,Transform3D(Basis.from_scale(dims),center))
+
+
+func _bar(a: Vector3,b: Vector3, thickness: float,c: Color) -> void:
+	var along := b-a
+	if along.length_squared()<0.000001:
+		return
+	var unit := along.normalized()
+	var across := unit.cross(Vector3.UP if absf(unit.y)<0.92 else Vector3.RIGHT).normalized()
+	var back := across.cross(unit)
+	_add(c,Transform3D(Basis(across*thickness,along,back*thickness),(a+b)*0.5))
+
+
+func _add(c: Color, t: Transform3D) -> void:
+	if not _groups.has(c):
+		_groups[c]=[]
+	_groups[c].append(t)
+	member_count+=1
+
+
+func _flush() -> void:
+	for c in _groups:
+		var transforms: Array=_groups[c]
+		var multimesh := MultiMesh.new()
+		multimesh.transform_format=MultiMesh.TRANSFORM_3D
+		multimesh.mesh=BoxMesh.new()
+		multimesh.instance_count=transforms.size()
+		for i in transforms.size():
+			# Размер стандартного BoxMesh — 1 м.
+			multimesh.set_instance_transform(i,transforms[i])
+		var material := StandardMaterial3D.new()
+		material.albedo_color=c
+		material.roughness=0.79
+		material.metallic=0.24 if c!=DECK and c!=STONE else 0.0
+		var mesh := MultiMeshInstance3D.new()
+		mesh.multimesh=multimesh
+		mesh.material_override=material
+		add_child(mesh)
+	_groups.clear()
