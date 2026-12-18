@@ -1393,6 +1393,18 @@ impl ShipSim {
                 let Some(row)=edit["row"].as_u64().filter(|v|*v<11) else{return GString::new();};
                 let key=fi*11+row as usize;
                 if edit["outline"].is_null(){hull.outlines.remove(&key);}else if let Ok(o)=serde_json::from_value(edit["outline"].clone()){hull.outlines.insert(key,o);}else{self.last_error="Некорректный контур".into();return GString::new();}
+                if let Some(copies) = edit["copies"].as_array() {
+                    for copy in copies {
+                        let Some(frame) = copy["frame"].as_u64() else { return GString::new(); };
+                        let Ok(outline) = serde_json::from_value(copy["outline"].clone()) else { return GString::new(); };
+                        let dst = frame as usize * 11 + row as usize;
+                        if frame as usize >= hull.frames.len() || hull.outlines.contains_key(&dst) {
+                            self.last_error = "Ряд пересекает изменённый лист".into();
+                            return GString::new();
+                        }
+                        hull.outlines.insert(dst, outline);
+                    }
+                }
             }
             "steel_wear" => {
                 let Some(wear) = edit["percent"].as_u64().filter(|v| *v<=100) else {

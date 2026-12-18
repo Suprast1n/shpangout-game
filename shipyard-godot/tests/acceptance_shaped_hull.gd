@@ -244,6 +244,7 @@ func run() -> void:
 		"size":[200,130,10],"axes":[1,2,3]},true)
 	data.blocks.append(floor)
 	bench._commit(data)
+	var before_row: String=editor.current_json()
 	cutter.edit(Vector2i(4,7),handles)
 	cutter._preset("Целый")
 	for kind in [2,3]:
@@ -253,10 +254,44 @@ func run() -> void:
 		cutter.breadth.value=8
 		cutter.diameter.value=8
 		cutter._update()
+		if kind==2:
+			cutter._template("Арка")
+			ok = _check(cutter._valid() and cutter.profile.size()==15,"arched window") and ok
+		else:
+			cutter._template("По точкам")
+			await tree.process_frame
+			var click := InputEventMouseButton.new()
+			click.button_index=MOUSE_BUTTON_LEFT
+			click.pressed=true
+			click.shift_pressed=true
+			var path: PackedVector2Array=cutter.ring(cutter.cuts[1])
+			click.position=cutter._screen((path[0]+path[1])*0.5)
+			cutter._gui_input(click)
+			ok = _check(cutter.profile.size()==5,"add vertex on edge") and ok
+			var motion := InputEventMouseMotion.new()
+			motion.button_mask=MOUSE_BUTTON_MASK_LEFT
+			var start: Vector2=cutter.ring(cutter.cuts[1])[1]
+			motion.position=cutter._screen(start.lerp(cutter.center,0.01))
+			cutter._gui_input(motion)
+			ok = _check(cutter.profile[1][1]>-1 and cutter._valid(),"drag custom vertex") and ok
+			click.button_index=MOUSE_BUTTON_RIGHT
+			cutter._gui_input(click)
+			ok = _check(cutter.profile.size()==4,"remove custom vertex") and ok
+			cutter._template("Скруглить")
+			ok = _check(cutter._valid() and cutter.profile.size()==20,"rounded hatch") and ok
+	cutter._select(0)
+	cutter.repeat.value=2
 	cutter.dialog.hide()
 	cutter._apply()
-	ok = _check(bench.stage.fittings.leaves.size()==2,"two covers on one plate") and ok
+	ok = _check(bench.stage.fittings.leaves.size()==4,"copy arched windows across bays") and ok
+	ok = _check(editor.undo() and editor.current_json()==before_row and editor.redo(),"one undo restores row") and ok
 	var launched: String = editor.current_json()
+	cutter.edit(Vector2i(4,7),handles)
+	cutter.repeat.value=1
+	cutter._apply()
+	await tree.process_frame
+	cutter.dialog.hide()
+	ok = _check(editor.current_json()==launched and cutter.hint.text.contains("изменённый"),"protect neighbouring outlines") and ok
 	editor.find_child("LaunchAndWalk",true,false).pressed.emit()
 	if tree.current_scene==editor:
 		printerr(editor._status.text)
@@ -284,8 +319,8 @@ func run() -> void:
 	var dent: Vector4 = trial.skin_steel.get_shader_parameter("dent")
 	ok = _check(hit and dent.is_equal_approx(Vector4(0,2.5,1.5,1)),"last impact reaches plating in ship coordinates") and ok
 	var mounted: Array = JSON.parse_string(trial.ship.flooding_report()).openings.filter(
-		func(o): return o.name in ["Окно 51.0","Люк 51.1"])
-	ok = _check(mounted.size()==2,"both covers survive launch") and ok
+		func(o): return o.name in ["Окно 51.0","Люк 51.1","Окно 62.0","Окно 73.0"])
+	ok = _check(mounted.size()==4,"custom covers survive launch") and ok
 	for opened in [true,false]:
 		for o in mounted:
 			ok = _check(trial.ship.order_opening(int(o.index),opened,0.0),"operate cover") and ok

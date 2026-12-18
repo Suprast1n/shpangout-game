@@ -4,6 +4,10 @@ const FULL = [[0,0],[1,0],[1,1],[0,1]]
 var dialog := ConfirmationDialog.new()
 var cuts: Array = []
 var slot := 0
+var profile: Array = []
+var repeat := SpinBox.new()
+var handles_ref
+var vertex := -1
 var shape := OptionButton.new()
 var fitting := OptionButton.new()
 var thickness := SpinBox.new()
@@ -42,7 +46,7 @@ func setup(host,button: Button) -> void:
 	custom_minimum_size = Vector2(590,310)
 	var options := HBoxContainer.new()
 	column.add_child(options)
-	for text in ["Круг","Прямоугольник","Ромб"]:
+	for text in ["Круг","Прямоугольник","Ромб","Свой контур"]:
 		shape.add_item(text)
 	for text in ["Открыто","Решётка","Окно","Люк"]:
 		fitting.add_item(text)
@@ -58,8 +62,11 @@ func setup(host,button: Button) -> void:
 	remove.text="Удалить"
 	for node in [add,remove,shape,breadth,fitting,thickness]:
 		options.add_child(node)
-	for menu in [shape,fitting]:
-		menu.item_selected.connect(func(_v):_update())
+	shape.item_selected.connect(func(_v):
+		if not cuts.is_empty() and cuts[slot].shape==0:
+			breadth.set_value_no_signal(diameter.value)
+		_update())
+	fitting.item_selected.connect(func(_v):_update())
 	for field in [breadth,thickness]:
 		field.value_changed.connect(func(_v):_update())
 	add.pressed.connect(_add)
@@ -67,6 +74,19 @@ func setup(host,button: Button) -> void:
 		if cuts.size()>0:
 			cuts.remove_at(slot)
 			_select(0))
+	var tools := HBoxContainer.new()
+	column.add_child(tools)
+	for title in ["Арка","Скруглить","По точкам"]:
+		var tool := Button.new()
+		tool.text=title
+		tool.pressed.connect(_template.bind(title))
+		tools.add_child(tool)
+	repeat.prefix="Копии"
+	repeat.min_value=-999
+	repeat.max_value=999
+	repeat.custom_minimum_size.x=152
+	repeat.tooltip_text="Копировать выбранный проём по одному на лист. Плюс к носу, минус к корме."
+	tools.add_child(repeat)
 	column.add_child(self)
 	column.add_child(hint)
 	dialog.confirmed.connect(_apply)
@@ -87,6 +107,15 @@ func _preset(label: String) -> void:
 	cuts.clear()
 	_select(0)
 
+func _dimensions(cell: Vector2i) -> Vector2:
+	var hull: Dictionary=editor.hull
+	var stride := 1 << int(hull.get("lofted_refinements",0))
+	var span := Vector2(hull.frames[cell.x+1].station-hull.frames[cell.x].station,0)
+	for j in stride:
+		var q: PackedVector3Array = handles_ref._sheet_quad(cell.x,cell.y*stride+j)
+		span.y+=(q[0].distance_to(q[1])+q[2].distance_to(q[3]))*0.5
+	return span
+
 func edit(cell: Vector2i, handles) -> void:
 	var hull: Dictionary = editor.hull
 	var key := str(cell.x*11+cell.y)
@@ -94,11 +123,9 @@ func edit(cell: Vector2i, handles) -> void:
 		editor._status.text = "Сначала установите лист на этом участке."
 		return
 	selected=cell
-	var stride := 1 << int(hull.get("lofted_refinements",0))
-	dims=Vector2(hull.frames[cell.x+1].station-hull.frames[cell.x].station,0)
-	for j in stride:
-		var q: PackedVector3Array = handles._sheet_quad(cell.x,cell.y*stride+j)
-		dims.y+=(q[0].distance_to(q[1])+q[2].distance_to(q[3]))*0.5
+	handles_ref=handles
+	repeat.value=0
+	dims=_dimensions(cell)
 	if dims.y<=0:
 		return
 	active=-1
@@ -122,8 +149,10 @@ func _screen(uv: Vector2) -> Vector2:
 
 func _select(i: int) -> void:
 	slot=i
+	vertex=-1
 	var c: Dictionary=cuts[i] if i<cuts.size() else {"rect":[0.5,0.5,0,0],"shape":0,"fitting":0,"mm":6}
 	center=Vector2(c.rect[0],c.rect[1])
+	profile=c.get("profile",[]).duplicate(true)
 	shape.select(int(c.shape))
 	fitting.select(int(c.fitting))
 	thickness.set_value_no_signal(c.mm)
@@ -150,9 +179,47 @@ func _add() -> void:
 			cuts.pop_back()
 	hint.text="Не нашлось места. Уменьшите или сдвиньте соседние проёмы."
 
+func _template(title: String) -> void:
+	if cuts.is_empty():
+		_add()
+	if cuts.is_empty():
+		return
+	if shape.selected==0:
+		breadth.set_value_no_signal(diameter.value)
+	profile=[]
+	if title=="Арка":
+		profile=[[-1,1],[1,1]]
+		for i in 13:
+			var a := PI*i/12.0
+			profile.append([cos(a),-sin(a)])
+		if selected.y>=5:
+			profile.reverse()
+		else:
+			for v in profile:
+				v[1]=-v[1]
+	elif title=="Скруглить":
+		var size_cm := Vector2(diameter.value,breadth.value)
+		var radius := Vector2.ONE*0.45*minf(size_cm.x,size_cm.y)/size_cm
+		for i in 4:
+			var corner := [Vector2.ONE,Vector2(-1,1),-Vector2.ONE,Vector2(1,-1)][i] as Vector2
+			for k in 5:
+				var v := corner*(Vector2.ONE-radius)+radius*Vector2.from_angle(PI*(i+k/4.0)/2)
+				profile.append([v.x,v.y])
+	else:
+		var c: Dictionary=cuts[slot]
+		for v in ring(c):
+			var q := ((v-center)/Vector2(c.rect[2],c.rect[3])).clamp(-Vector2.ONE,Vector2.ONE)
+			profile.append([q.x,q.y])
+	shape.select(3)
+	_update()
+
 static func ring(c: Dictionary) -> PackedVector2Array:
 	var result := PackedVector2Array()
 	var r: Array=c.rect
+	if c.shape==3:
+		for v in c.profile:
+			result.append(Vector2(r[0]+v[0]*r[2],r[1]+v[1]*r[3]))
+		return result
 	var steps := 32 if c.shape==0 else 4
 	for j in steps:
 		var v := Vector2.from_angle(TAU*j/steps)
@@ -160,6 +227,19 @@ static func ring(c: Dictionary) -> PackedVector2Array:
 			v=[Vector2(-1,-1),Vector2(1,-1),Vector2.ONE,Vector2(-1,1)][j]
 		result.append(Vector2(r[0]+v.x*r[2],r[1]+v.y*r[3]))
 	return result
+
+func _convex(poly: Array) -> bool:
+	if poly.size()<3 or poly.size()>32:
+		return false
+	for i in poly.size():
+		var a := Vector2(poly[i-1][0],poly[i-1][1])
+		var edge := Vector2(poly[i][0],poly[i][1])-a
+		if edge.cross(-a)<=0.00001:
+			return false
+		for j in poly.size():
+			if j!=i and (j+1)%poly.size()!=i and edge.cross(Vector2(poly[j][0],poly[j][1])-a)<=0.00001:
+				return false
+	return true
 
 func _valid() -> bool:
 	for i in points.size():
@@ -172,6 +252,8 @@ func _valid() -> bool:
 				if edge.cross(v-a)<=0.000001:
 					return false
 	for i in cuts.size():
+		if cuts[i].shape==3 and not _convex(cuts[i].profile):
+			return false
 		var r: Array=cuts[i].rect
 		if r[2]<=0 or r[3]<=0:
 			return false
@@ -188,6 +270,12 @@ func _update() -> void:
 	if diameter.value>0:
 		var h := diameter.value if shape.selected==0 else breadth.value
 		var c := {"rect":[center.x,center.y,diameter.value/(200*dims.x),h/(200*dims.y)],"shape":shape.selected,"fitting":fitting.selected,"mm":thickness.value}
+		if shape.selected==3:
+			if profile.is_empty():
+				profile=[[-1,-1],[1,-1],[1,1],[-1,1]]
+			c.profile=profile.duplicate(true)
+		else:
+			profile=[]
 		if cuts.is_empty():
 			cuts.append(c)
 		else:
@@ -200,6 +288,9 @@ func _update() -> void:
 	dialog.get_ok_button().disabled=not _valid()
 	hint.text="Тяните углы листа или центры проёмов. Щелчок по центру выбирает проём." if _valid() else "Проверьте контур и оставьте зазор между проёмами и краями листа."
 	queue_redraw()
+
+	if shape.selected==3 and _valid():
+		hint.text="Тяните точки • Shift + ЛКМ на ребре добавляет точку • ПКМ удаляет"
 
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO,size),Color("0e1b29"))
@@ -225,11 +316,57 @@ func _draw() -> void:
 		for uv in ring(c):
 			loop.append(_screen(uv))
 		draw_colored_polygon(loop,[Color("091622"),Color("384452"),Color("3385a3"),Color("756858")][int(c.fitting)])
+		if i==slot and c.shape==3:
+			for v in loop:
+				draw_circle(v,4,Color("58ead1"))
 		loop.append(loop[0])
 		draw_polyline(loop,Color("ffce70") if i==slot else Color.WHITE,2,true)
 		draw_circle(_screen(Vector2(c.rect[0],c.rect[1])),6,Color("ffce70") if i==slot else Color.WHITE)
 
+func _edit_vertex(event: InputEventMouseButton) -> bool:
+	vertex=-1
+	if not event.pressed or cuts.is_empty() or shape.selected!=3:
+		return false
+	var path := ring(cuts[slot])
+	var best := 9.0
+	for i in path.size():
+		var distance := _screen(path[i]).distance_to(event.position)
+		if distance<best:
+			best=distance
+			vertex=i
+	if vertex>=0:
+		if event.button_index==MOUSE_BUTTON_RIGHT:
+			var candidate := profile.duplicate(true)
+			candidate.remove_at(vertex)
+			if _convex(candidate):
+				profile=candidate
+				_update()
+			vertex=-1
+		return true
+	if event.shift_pressed and event.button_index==MOUSE_BUTTON_LEFT and path.size()<32:
+		for i in path.size():
+			var a := _screen(path[i-1])
+			var b := _screen(path[i])
+			if Geometry2D.get_closest_point_to_segment(event.position,a,b).distance_to(event.position)<7:
+				var v := Vector2(profile[i-1][0],profile[i-1][1])
+				var w := Vector2(profile[i][0],profile[i][1])
+				var mid := (v+w)*0.5
+				var next := profile.duplicate(true)
+				next.insert(i,[mid.x,mid.y])
+				# Pull the new vertex outward. Inset the old edge if it touches the box.
+				for k in [i-1,i+1]:
+					next[k]=[next[k][0]*0.98,next[k][1]*0.98]
+				if _convex(next):
+					profile=next
+					vertex=i
+					_update()
+				return true
+	return false
+
 func _gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and _edit_vertex(event):
+		active=-1
+		return
 	if event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT:
 		active=-1
 		if event.pressed:
@@ -242,12 +379,19 @@ func _gui_input(event: InputEvent) -> void:
 					_select(i)
 					active=points.size()
 					break
-	elif event is InputEventMouseMotion and active>=0 and event.button_mask&MOUSE_BUTTON_MASK_LEFT:
+	elif event is InputEventMouseMotion and (active>=0 or vertex>=0) and event.button_mask&MOUSE_BUTTON_MASK_LEFT:
 		var box := _area()
 		var uv: Vector2 = ((event.position-box.position)/box.size).clamp(Vector2.ZERO,Vector2.ONE)
 		if selected.y<5:
 			uv.y=1-uv.y
-		if active==points.size():
+		if vertex>=0:
+			var r: Array=cuts[slot].rect
+			var v := ((uv-center)/Vector2(r[2],r[3])).clamp(-Vector2.ONE,Vector2.ONE)
+			var candidate := profile.duplicate(true)
+			candidate[vertex]=[v.x,v.y]
+			if _convex(candidate):
+				profile=candidate
+		elif active==points.size():
 			center=uv
 		else:
 			points[active]=uv
@@ -264,4 +408,27 @@ func _apply() -> void:
 		data.cuts=cuts
 	elif points==PackedVector2Array([Vector2.ZERO,Vector2.RIGHT,Vector2.ONE,Vector2.DOWN]):
 		data=null
-	editor._edit_plan({"kind":"outline","frame":selected.x,"row":selected.y,"outline":data})
+	var copies := []
+	var count := int(repeat.value)
+	var hull: Dictionary=editor.hull
+	if not cuts.is_empty():
+		for i in absi(count):
+			var cell := selected+Vector2i(signi(count)*(i+1),0)
+			var key := str(cell.x*11+cell.y)
+			if cell.x<0 or cell.x+1>=hull.frames.size() or hull.get("outlines",{}).has(key) or hull.get("sheets",{}).get(key,[1,1])[1]==0:
+				_retry("Ряд выходит за корпус или затрагивает изменённый либо снятый лист.")
+				return
+			var span := _dimensions(cell)
+			var copy: Dictionary=cuts[slot].duplicate(true)
+			var r: Array=copy.rect
+			if span.y<=0 or span.x<=0 or minf(r[0],1-r[0])*span.x<=r[2]*dims.x or minf(r[1],1-r[1])*span.y<=r[3]*dims.y:
+				_retry("Проём не помещается на листе у шпангоута %d." % cell.x)
+				return
+			r[2]*=dims.x/span.x
+			r[3]*=dims.y/span.y
+			copies.append({"frame":cell.x,"outline":{"corners":FULL,"cuts":[copy]}})
+	editor._edit_plan({"kind":"outline","frame":selected.x,"row":selected.y,"outline":data,"copies":copies})
+
+func _retry(message: String) -> void:
+	hint.text=message
+	dialog.popup_centered.call_deferred()

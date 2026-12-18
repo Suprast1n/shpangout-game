@@ -65,11 +65,24 @@ func rebuild(hull: Dictionary) -> void:
 				cover.append_array([center,v,u])
 			if c.fitting==1:
 				for k in range(-4,5):
-					var y := k*0.2
-					var w := 1.0 if c.shape==1 else (1.0-absf(y) if c.shape==2 else sqrt(1-y*y))
 					var bar := PackedVector3Array()
-					for offset in [Vector2(-w,y-0.034),Vector2(w,y-0.034),Vector2(w,y+0.034),Vector2(-w,y+0.034)]:
-						bar.append(_point(hull.frames,n,j,stride,uv+offset*Vector2(r[2],r[3])))
+					for offset in [-0.034,0.034]:
+						var y: float=uv.y+(k*0.2+offset)*r[3]
+						var xs := PackedFloat32Array()
+						for edge in ring.size():
+							var a := ring[edge-1]
+							var b := ring[edge]
+							if (a.y<=y)!=(b.y<=y):
+								xs.append(lerpf(a.x,b.x,(y-a.y)/(b.y-a.y)))
+						if xs.size()!=2:
+							break
+						xs.sort()
+						if offset>0:
+							xs.reverse()
+						for x in xs:
+							bar.append(_point(hull.frames,n,j,stride,Vector2(x,y)))
+					if bar.size()!=4:
+						continue
 					rim.append_array([bar[0],bar[2],bar[1],bar[0],bar[3],bar[2]])
 			else:
 				var name_key := ("Окно " if c.fitting==2 else "Люк ")+str(key)+"."+str(i)

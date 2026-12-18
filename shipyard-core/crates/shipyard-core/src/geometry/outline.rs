@@ -6,14 +6,37 @@ type UV = [f64; 2];
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Cut {
     pub rect: [f64; 4], // centre and radii on the developed panel
-    pub shape: u8,      // ellipse, rectangle, diamond
-    pub fitting: u8,    // open, grille, window, hatch
+    pub shape: u8,      // ellipse, rectangle, diamond, custom
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profile: Vec<UV>,
+    pub fitting: u8, // open, grille, window, hatch
     pub mm: f64,
 }
 impl Cut {
+    // Both clipping and the cover fan require a convex ring around the pivot.
+    fn valid_profile(&self) -> bool {
+        if self.shape != 3 {
+            return self.shape < 3 && self.profile.is_empty();
+        }
+        let p = &self.profile;
+        let n = p.len();
+        (3..=32).contains(&n)
+            && p.iter().flatten().all(|v| (-1.0..=1.0).contains(v))
+            && (0..n).all(|i| {
+                let j = (i + 1) % n;
+                side(p[i], p[j], [0., 0.]) > 1e-6
+                    && (0..n).all(|k| k == i || k == j || side(p[i], p[j], p[k]) > 1e-6)
+            })
+    }
+
     fn ring(&self) -> Vec<UV> {
         let [x, y, w, h] = self.rect;
         match self.shape {
+            3 => self
+                .profile
+                .iter()
+                .map(|[a, b]| [x + w * a, y + h * b])
+                .collect(),
             1 => vec![
                 [x - w, y - h],
                 [x + w, y - h],
@@ -61,7 +84,7 @@ impl Outline {
             && self.cuts.iter().enumerate().all(|(i, c)| {
                 let [x, y, w, h] = c.rect;
                 c.fitting <= 3
-                    && c.shape <= 2
+                    && c.valid_profile()
                     && (1.0..=50.).contains(&c.mm)
                     && w > 0.
                     && h > 0.
@@ -268,6 +291,7 @@ mod tests {
                     corners: vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]],
                     port: None,
                     cuts: vec![Cut {
+                        profile: vec![],
                         shape: 1,
                         fitting: kind,
                         rect: [0.5, 0.5, 0.15, 0.15],
@@ -306,12 +330,23 @@ mod tests {
         assert!(flows[0] > 0. && flows[1] > 0.);
         let o = h.outlines.get_mut(&33).unwrap();
         o.cuts.push(Cut {
+            profile: vec![],
             shape: 2,
             fitting: 2,
             rect: [0.85, 0.5, 0.08, 0.1],
             mm: 10.,
         });
         assert!(o.valid());
+        o.cuts[1].shape = 3;
+        o.cuts[1].profile = vec![[-1., -1.], [1., -1.], [1., 0.], [0., 1.], [-1., 0.]];
+        assert!(o.valid());
+        let json = serde_json::to_string(o).unwrap();
+        assert_eq!(&serde_json::from_str::<Outline>(&json).unwrap(), o);
+        let mut bad = o.clone();
+        bad.cuts[1].profile[3] = [0., -0.1];
+        assert!(!bad.valid());
+        bad.cuts[1].profile[3] = [0., 1.1];
+        assert!(!bad.valid());
         assert_eq!(h.fixtures().unwrap().len(), 2);
         h.outlines.get_mut(&33).unwrap().cuts[1].rect[0] = 0.5;
         assert!(h.validate().is_err());
