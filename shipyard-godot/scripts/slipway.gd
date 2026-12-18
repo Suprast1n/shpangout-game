@@ -4,9 +4,11 @@ extends Node3D
 signal afloat
 signal back_requested
 signal river_view_requested(enabled: bool)
+signal walk_requested
 
 const Gantry := preload("res://scripts/arrol_gantry.gd")
 const Stock := preload("res://scripts/shipyard_stock.gd")
+const YardWalk := preload("res://scripts/yard_walk.gd")
 const Ground := preload("res://scripts/yard_ground.gd")
 const YardDetail := preload("res://scripts/yard_detail.gd")
 const Riverbank := preload("res://scripts/shipyard_riverbank.gd")
@@ -33,6 +35,7 @@ var effects := LaunchEffects.new()
 var portal := Gantry.new()
 var stock := Stock.new()
 var riverbank := Riverbank.new()
+var walk := YardWalk.new()
 var yard_detail := YardDetail.new()
 var earth_banks: Array[Node3D] = []
 var foundations := Node3D.new()
@@ -83,6 +86,8 @@ func rig(model: Node3D, box: AABB, frames: Array) -> void:
 	coast_x=rotated.end.x+maxf(length*0.16,(way_top+0.65-rotated.position.y)/SLOPE)
 	travel_m=coast_x-rotated.position.x+maxf(3.0,length*0.16)
 	duration=clampf(6.5+length*0.025,7.0,13.5)
+	walk.name="YardWalk"
+	add_child(walk)
 	_build_shore(length,beam,rotated)
 	_build_cradle(length,beam)
 	_build_controls()
@@ -148,6 +153,10 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 	var subgrade_depth := maxf(8.0,_grade(xmax)+5.0)
 	_strip(xmin,xmax,0,floor_width,subgrade_depth,0.0,concrete)
 	_strip(coast_x-0.8,xmax,span,floor_width,subgrade_depth,0.28,concrete)
+	# Рабочая полоса с корпусом закрыта, соседний пустой спуск доступен с тыла.
+	var dry_start := coast_x+1.5
+	walk.add_floor(Rect2(Vector2(dry_start,span-floor_width*0.5),
+		Vector2(xmax-dry_start,floor_width)),coast_x,0.28,SLOPE)
 	foundations.name="LevelTowerFoundations"
 	add_child(foundations)
 	for row in 3:
@@ -167,6 +176,10 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 		Vector3(inland*1.02,top+4.0,bank_span*1.2),earth)
 	_box(self,Vector3(xmax+inland*0.23,top-0.08,0),
 		Vector3(inland*0.46,0.36,yard_half*2.0),concrete)
+	walk.add_floor(Rect2(Vector2(xmax-inland*0.02,-bank_span*0.60),
+		Vector2(inland*1.02,bank_span*1.20)),0.0,top-0.08)
+	walk.add_floor(Rect2(Vector2(xmax,-yard_half),
+		Vector2(inland*0.46,yard_half*2.0)),0.0,top+0.10)
 	var shoulders := PackedVector3Array()
 	var soils: Array[ShaderMaterial] = []
 	for side in [-1,1]:
@@ -177,6 +190,8 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 		shoulders.append(Vector3(inner_wall,bank_width,side))
 		soils.append(soil)
 		_strip(coast_x-2,xmax,bank_z,bank_width,maxf(12.0,subgrade_depth),0.3,soil)
+		walk.add_floor(Rect2(Vector2(dry_start,bank_z-bank_width*0.5),
+			Vector2(xmax-dry_start,bank_width)),coast_x,0.30,SLOPE)
 		var way_z: float=way_offset*side
 		# Сплошная широкая плоскость скольжения. Стыки идут вдоль каждой
 		# дорожки, опоры не соединяют её с соседней поперечными шпалами.
@@ -207,6 +222,8 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 		var x := portal_start+length*lerpf(0.07,0.87,float(j)/16.0)
 		_box(self,Vector3(x,_grade(x)+0.28+block_h*0.5,span),
 			Vector3(block_len,block_h,block_len*0.53),oak,INCLINE)
+		var footprint := Vector2(block_len,block_len*0.53)
+		walk.blockers.append(Rect2(Vector2(x,span)-footprint*0.5,footprint))
 	portal.name="ArrolGantry"
 	add_child(portal)
 	var hull_top := _grade(rotated.end.x+travel_m)+way_top+bounds.size.y
@@ -223,6 +240,17 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 	add_child(yard_detail)
 	yard_detail.build(portal.stair_feet,coast_x,SLOPE,xmax,stock.service_lanes,stock.pads)
 	_grow_berms(xmax,shoulders,soils)
+	for arm in riverbank.walk_shore:
+		walk.add_quay(arm.edges,arm.end)
+	walk.blockers.append_array(riverbank.buildings)
+	walk.blockers.append_array(riverbank.gate_stock)
+	walk.blockers.append_array(stock.prop_footprints)
+	for sign_position in yard_detail.sign_centers:
+		walk.blockers.append(Rect2(Vector2(sign_position.x-0.85,sign_position.z-1.42),Vector2(1.7,2.84)))
+	for foot in portal.stair_feet:
+		walk.blockers.append(Rect2(Vector2(foot.x-0.7,foot.z-0.78),Vector2(1.30,1.56)))
+	var sign_left := yard_detail.sign_centers[0]
+	walk.setup(Vector2(sign_left.x+2.35,sign_left.z-3.20),maxf(1300.0,length*7.0))
 
 
 func _grow_berms(xmax: float, shoulders: PackedVector3Array, soils: Array[ShaderMaterial]) -> void:
@@ -334,6 +362,12 @@ func _build_controls() -> void:
 	river_view.tooltip_text="Низкая камера сбоку от кормы. Нажмите ещё раз для свободного осмотра."
 	river_view.toggled.connect(func(on: bool): river_view_requested.emit(on))
 	row.add_child(river_view)
+	var stroll := Button.new()
+	stroll.name="WalkYard"
+	stroll.text="Прогулка по верфи · G"
+	stroll.focus_mode=Control.FOCUS_NONE
+	stroll.pressed.connect(func():walk_requested.emit())
+	row.add_child(stroll)
 	back.text="В редактор"
 	back.pressed.connect(func(): back_requested.emit())
 	row.add_child(back)

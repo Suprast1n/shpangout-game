@@ -5,6 +5,8 @@ var channel_gap := 0.0
 var workshop_drives: Array[Rect2] = []
 var gate_lanes: Array[Rect2] = []
 var gate_stock: Array[Rect2] = []
+var buildings: Array[Rect2] = []
+var walk_shore: Array[Dictionary] = []
 var gate_centers := PackedVector3Array()
 var quay_plants: Array[Node3D] = []
 const Ground := preload("res://scripts/yard_ground.gd")
@@ -47,6 +49,7 @@ func _arm(coast: float, inner: float, side: int, reach: float, depth: float, len
 		var z := lerpf(z_start,z_end,f)
 		var water_edge := coast+lerpf(3.0,depth*0.16,f*f)+sin(f*3.9)*depth*0.08
 		edge_nodes.append(Vector3(water_edge,height,z))
+	walk_shore.append({"edges":PackedVector3Array(edge_nodes),"end":land_x})
 	var top := SurfaceTool.new()
 	var wall := SurfaceTool.new()
 	var wet := SurfaceTool.new()
@@ -85,7 +88,9 @@ func _arm(coast: float, inner: float, side: int, reach: float, depth: float, len
 		var base := Vector3(p.x+12.0+4.0*(i%2),height,p.z)
 		_shed(base,z_width,deep)
 		var limits := Vector2(deep,z_width)
-		sheds.append(Rect2(Vector2(base.x,base.z)-limits*0.5,limits))
+		var footprint := Rect2(Vector2(base.x,base.z)-limits*0.5,limits)
+		sheds.append(footprint)
+		buildings.append(footprint)
 		_workshop_approach(base-Vector3.RIGHT*deep*0.5,i,side)
 	_grow_quay(soil,edge_nodes,sheds,height,side,land_x)
 

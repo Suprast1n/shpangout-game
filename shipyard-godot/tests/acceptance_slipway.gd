@@ -169,6 +169,12 @@ func vegetation_clear(slip: Node3D) -> bool:
 	return true
 
 
+func walk_to(walk: Node3D,target: Vector2) -> bool:
+	var start: Vector3=walk.feet
+	walk.advance(target-Vector2(start.x,start.z))
+	return Vector2(walk.feet.x,walk.feet.z).distance_to(target)<0.10
+
+
 func exercise() -> void:
 	var tree := get_tree()
 	tree.root.size=Vector2i(1600,900)
@@ -213,6 +219,25 @@ func exercise() -> void:
 	slip.river_view.button_pressed=true
 	check(river.current and not orbit.current and river.position.y<3.0 and
 		world_before==trial.hull.global_transform and trial.ship.tick()==0,"low river shot does not move the hull or start the clock")
+	var walk_button: Button=slip.controls.find_child("WalkYard",true,false)
+	walk_button.pressed.emit()
+	var land_walk: Node3D=slip.walk
+	check(land_walk.active and land_walk.view.current and not slip.controls.visible and not trial.onboard.active,
+		"yard button enters a separate first-person camera from the river view")
+	var walked_from: Vector3=land_walk.feet
+	Input.action_press("walk_forward")
+	await ticks(55)
+	Input.action_release("walk_forward")
+	check(land_walk.feet.distance_to(walked_from)>0.9 and trial.ship.tick()==0 and world_before==trial.hull.global_transform,
+		"actual WASD input walks uphill or downhill without changing hull or simulation time")
+	var before_mouse: Vector3=land_walk.view.rotation
+	var motion := InputEventMouseMotion.new()
+	motion.screen_relative=Vector2(45,-25)
+	trial._unhandled_input(motion)
+	check(before_mouse.distance_to(land_walk.view.rotation)>0.08,"mouse changes first-person look")
+	key(trial,KEY_ESCAPE)
+	check(not land_walk.active and river.current and slip.controls.visible,
+		"Escape leaves yard walk and restores river camera, not editor")
 	slip.river_view.button_pressed=false
 	check(orbit.current,"switch back to the orbit camera before release")
 	var floors_sloped: bool=slip._grade(slip.coast_x+18.0)>slip._grade(slip.coast_x)+1.0
@@ -300,6 +325,26 @@ func exercise() -> void:
 	check(tower_footings_are_seated(slip),"liner: 132 separate pedestals meet the steel and level concrete strips")
 	check(not slip.has_node("RemovableScaffolding"),"shipbuilding scaffold is already cleared before launch preview")
 	check(dry_liner.position.y>0.0 and trial.ship.tick()==0,"liner waits out of the water")
+	key(trial,KEY_G)
+	land_walk=slip.walk
+	var workshop: Vector3=slip.riverbank.gate_centers[0]
+	var join: float= slip.coast_x+(workshop.y-0.30)/slip.SLOPE
+	var land_to_quay := walk_to(land_walk,Vector2(join,land_walk.feet.z))
+	land_to_quay=walk_to(land_walk,Vector2(join,workshop.z+12.6)) and land_to_quay
+	land_to_quay=walk_to(land_walk,Vector2(workshop.x-4.2,workshop.z+12.6)) and land_to_quay
+	land_to_quay=walk_to(land_walk,Vector2(workshop.x-4.2,workshop.z)) and land_to_quay
+	check(land_to_quay and trial.ship.tick()==0,"walk continuously from the slipway to the workshop gate")
+	land_walk.advance(Vector2(15.0,0))
+	check(land_walk.feet.x<workshop.x-0.24 and land_walk.feet.x>workshop.x-1.0,
+		"workshop wall stops the walker while the gate area is reachable")
+	land_walk.advance(Vector2(-35.0,0))
+	check(is_finite(land_walk.ground(Vector2(land_walk.feet.x,land_walk.feet.z))) and
+		not is_finite(land_walk.ground(Vector2(land_walk.feet.x-0.8,land_walk.feet.z))),
+		"walker stops on land at the quay edge")
+	var saved_feet: Vector3=land_walk.feet
+	key(trial,KEY_G)
+	check(not land_walk.active and trial.river_camera.current,"G restores previous camera before launch")
+
 	slip.start.pressed.emit()
 	var hit_at := -1.0
 	for i in 180:
@@ -321,6 +366,13 @@ func exercise() -> void:
 	check(trial.get_node("Camera").current,"afloat button restores orbit")
 	await ticks(8)
 	check(trial.ship.tick()>0 and trial.hull.transform==slip.rest_local and not slip.cradle.visible,"skipping cinematically hands off to the same physics")
+	trial.yard_trial_walk.pressed.emit()
+	check(land_walk.active and land_walk.feet==saved_feet and land_walk.view.current and not trial.get_node("HUD").visible,
+		"after launch the walking button resumes the same shore position")
+	key(trial,KEY_ESCAPE)
+	check(trial.get_node("HUD").visible and trial.get_node("Camera").current and not land_walk.active,
+		"leaving shore walk restores the afloat HUD and orbit camera")
+	key(trial,KEY_G)
 	key(trial,KEY_F11)
 	await tree.scene_changed
 	editor=tree.current_scene

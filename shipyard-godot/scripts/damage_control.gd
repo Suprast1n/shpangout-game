@@ -24,6 +24,7 @@ const Slipway := preload("res://scripts/slipway.gd")
 var slipway: Slipway
 var river_camera: Camera3D
 var river_trial_view := CheckButton.new()
+var yard_trial_walk := Button.new()
 var onboard := preload("res://scripts/onboard_walk.gd").new()
 var walk_button := Button.new()
 var comparison: VBoxContainer
@@ -194,6 +195,8 @@ func _setup_slipway(design: Dictionary) -> void:
 	river_camera.position=Vector3(base.x-maxf(13.0,length*0.63),
 		clampf(length*0.011,1.65,2.85),base.z-maxf(10.0,length*0.49))
 	slipway.river_view_requested.connect(_set_river_view)
+	slipway.walk_requested.connect(_toggle_yard_walk)
+	slipway.walk.changed.connect(_yard_walk_visibility)
 	river_trial_view.toggled.connect(_set_river_view)
 	inside.button.toggled.connect(func(on: bool):
 		if on and inside.button.button_pressed:
@@ -212,7 +215,7 @@ func _aim_river_camera() -> void:
 
 
 func _set_river_view(on: bool) -> void:
-	if not river_camera or onboard.active:
+	if not river_camera or onboard.active or (slipway and slipway.walk.active):
 		return
 	river_trial_view.set_pressed_no_signal(on)
 	slipway.river_view.set_pressed_no_signal(on)
@@ -226,6 +229,7 @@ func _set_river_view(on: bool) -> void:
 
 
 func _back_from_slipway() -> void:
+	slipway.walk.stop()
 	get_tree().change_scene_to_file(TrialSession.EDITOR)
 
 
@@ -234,11 +238,29 @@ func _hand_off_slipway() -> void:
 	if river_camera.current:
 		_aim_river_camera()
 	river_trial_view.show()
-	$HUD.show()
+	yard_trial_walk.show()
+	$HUD.visible=not slipway.walk.active
 	trial_notice.text="Судно на плаву · F11 — обратно в редактор"
 	trial_notice.show()
 	ship.process_mode=Node.PROCESS_MODE_INHERIT
 	_update_hud()
+
+
+func _toggle_yard_walk() -> void:
+	if not slipway or onboard.active:
+		return
+	if slipway.walk.active:
+		slipway.walk.stop()
+	elif not slipway.walk.start():
+		slipway.status.text="Сейчас нет свободного места для прогулки."
+
+
+func _yard_walk_visibility(walking: bool) -> void:
+	var afloat := slipway.phase==Slipway.Phase.AFLOAT
+	if walking and inside.button.button_pressed:
+		inside.button.button_pressed=false
+	$HUD.visible=afloat and not walking
+	slipway.controls.visible=not afloat and not walking
 
 
 func _start_new() -> bool:
@@ -324,15 +346,16 @@ func _process(delta: float) -> void:
 func _physics_process(_delta: float) -> void:
 	if not ship.can_process():
 		return
+	var helm_keys := not onboard.active and not (slipway and slipway.walk.active)
 	var thrust := 0.0
-	if not onboard.active and Input.is_physical_key_pressed(KEY_W):
+	if helm_keys and Input.is_physical_key_pressed(KEY_W):
 		thrust = 20000.0
-	elif not onboard.active and Input.is_physical_key_pressed(KEY_S) and not Input.is_key_pressed(KEY_CTRL):
+	elif helm_keys and Input.is_physical_key_pressed(KEY_S) and not Input.is_key_pressed(KEY_CTRL):
 		thrust = -10000.0
 	var rudder := 0.0
-	if not onboard.active and Input.is_physical_key_pressed(KEY_A):
+	if helm_keys and Input.is_physical_key_pressed(KEY_A):
 		rudder = -0.35
-	elif not onboard.active and Input.is_physical_key_pressed(KEY_D):
+	elif helm_keys and Input.is_physical_key_pressed(KEY_D):
 		rudder = 0.35
 	ship.set_controls(thrust, rudder)
 	if _debris_built:
@@ -354,6 +377,24 @@ func _walk_toggle() -> void:
 		onboard.request_start()
 
 func _unhandled_input(event: InputEvent) -> void:
+	if slipway:
+		if event is InputEventKey and event.pressed and not event.echo:
+			if event.physical_keycode==KEY_G or event.keycode==KEY_G:
+				_toggle_yard_walk()
+				get_viewport().set_input_as_handled()
+				return
+			if slipway.walk.active and event.keycode in [KEY_ESCAPE,KEY_F11]:
+				get_viewport().set_input_as_handled()
+				if event.keycode==KEY_F11:
+					_back_from_slipway()
+				else:
+					slipway.walk.stop()
+				return
+		if slipway.walk.active:
+			if event is InputEventMouseMotion:
+				slipway.walk.look(event.screen_relative)
+			get_viewport().set_input_as_handled()
+			return
 	if slipway and slipway.phase!=Slipway.Phase.AFLOAT:
 		if event is InputEventKey and event.pressed and not event.echo and event.keycode in [KEY_F11,KEY_ESCAPE]:
 			get_viewport().set_input_as_handled()
@@ -491,6 +532,11 @@ func _build_trial_controls() -> void:
 	river_trial_view.text="Вид с воды"
 	river_trial_view.hide()
 	column.add_child(river_trial_view)
+	yard_trial_walk.text="Прогулка по верфи · G"
+	yard_trial_walk.focus_mode=Control.FOCUS_NONE
+	yard_trial_walk.pressed.connect(_toggle_yard_walk)
+	yard_trial_walk.hide()
+	column.add_child(yard_trial_walk)
 	column.add_child(weather_label)
 	trial_notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	trial_notice.add_theme_color_override("font_color", Color("#7AEDD1"))
