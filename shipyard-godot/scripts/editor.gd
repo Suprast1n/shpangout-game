@@ -33,6 +33,7 @@ const UNDO_CAP := 100
 var ship = null                    ## ShipSim: статические отчёты + «Проба» (вне дерева)
 var hull: Dictionary = {}          ## разобранный канонический JSON (для рисования)
 var canonical: String = ""         ## канонический JSON (Hull::to_json) текущего состояния
+var project_path := ""
 var undo_stack: Array = []
 var redo_stack: Array = []
 var selected_frame: int = 0
@@ -91,7 +92,8 @@ func _ready() -> void:
 	if TrialSession.blueprint.is_empty():
 		load_preset("Баржа")
 	else:
-		load_json(TrialSession.blueprint)
+		if load_json(TrialSession.blueprint):
+			project_path=TrialSession.project_path
 		if not TrialSession.section_image.is_empty():
 			underlay.restore(TrialSession.section_image)
 	_set_mode(4)
@@ -153,7 +155,8 @@ func _build_ui() -> void:
 	bar.add_child(VSeparator.new())
 	var file_menu := MenuButton.new()
 	file_menu.text = "Проект  ▾"
-	file_menu.get_popup().add_item("Сохранить…",0)
+	file_menu.get_popup().add_item("Сохранить    Ctrl+S",0)
+	file_menu.get_popup().add_item("Сохранить как…",3)
 	file_menu.get_popup().add_item("Открыть…",1)
 	file_menu.get_popup().add_separator()
 	file_menu.get_popup().add_item("Проба 60 с",2)
@@ -344,7 +347,12 @@ func _lbl(text: String) -> Label:
 
 func _project_action(id: int) -> void:
 	match id:
-		0: _save_dialog()
+		0:
+			if project_path.is_empty():
+				_save_dialog()
+			else:
+				_save_project(project_path)
+		3: _save_dialog()
 		1: _load_dialog()
 		2: run_probe(60.0)
 
@@ -468,6 +476,7 @@ func load_json(json: String) -> bool:
 		_status.text = "Чертёж: " + ship.last_error()
 		return false
 	hull = JSON.parse_string(canonical)
+	project_path=""
 	underlay.clear()
 	bench.stage.handles.toggle.button_pressed = false
 	deck_panel.applying_new=false
@@ -534,6 +543,14 @@ func _record_edit(previous: String) -> void:
 	if undo_stack.size()>UNDO_CAP:
 		undo_stack.pop_front()
 	redo_stack.clear()
+
+func _shortcut_input(event: InputEvent) -> void:
+	if not event is InputEventKey or not event.pressed or event.echo:
+		return
+	var code: int = event.physical_keycode if event.physical_keycode else event.keycode
+	if code==KEY_S and event.ctrl_pressed and not event.shift_pressed and not event.alt_pressed and not event.meta_pressed:
+		get_viewport().set_input_as_handled()
+		_project_action(0)
 
 func _unhandled_key_input(event: InputEvent) -> void:
 	if not event is InputEventKey or not event.pressed or event.echo or not event.ctrl_pressed or event.alt_pressed:
@@ -838,6 +855,7 @@ func save_to(path: String) -> bool:
 	if not success:
 		_status.text="Ошибка записи проекта"
 		return false
+	project_path=path
 	_status.text = "Сохранено: %s (%d байт)" % [path, payload.to_utf8_buffer().size()]
 	return true
 
@@ -846,7 +864,17 @@ func load_from(path: String) -> bool:
 	if not FileAccess.file_exists(path):
 		_status.text = "Файл не найден: %s" % path
 		return false
-	return load_json(FileAccess.get_file_as_string(path))
+	if not load_json(FileAccess.get_file_as_string(path)):
+		return false
+	project_path=path
+	return true
+
+func _save_project(path: String) -> void:
+	if save_to(path) and bench.visible and DisplayServer.get_name()!="headless":
+		await RenderingServer.frame_post_draw
+		var picture := bench.stage.viewport.get_texture().get_image()
+		if picture and picture.save_png(path.get_basename()+".preview.png")!=OK:
+			_status.text="Чертёж сохранён, ошибка записи превью"
 
 
 func _save_dialog() -> void:
@@ -854,13 +882,10 @@ func _save_dialog() -> void:
 	d.file_mode = FileDialog.FILE_MODE_SAVE_FILE
 	d.access = FileDialog.ACCESS_FILESYSTEM
 	d.filters = PackedStringArray(["*.json ; Чертежи JSON"])
-	d.current_path = "user://blueprint.json"
+	d.title="Сохранить как"
+	d.current_path=ProjectSettings.globalize_path(project_path if project_path!="" else "user://blueprint.json")
 	d.file_selected.connect(func(path: String):
-		if save_to(path) and bench.visible and DisplayServer.get_name()!="headless":
-			await RenderingServer.frame_post_draw
-			var picture := bench.stage.viewport.get_texture().get_image()
-			if picture and picture.save_png(path.get_basename()+".preview.png")!=OK:
-				_status.text="Чертёж сохранён, ошибка записи превью"
+		_save_project(path)
 		d.queue_free())
 	d.canceled.connect(func(): d.queue_free())
 	add_child(d)
@@ -920,6 +945,7 @@ func handoff_to_simulation(walk := false) -> void:
 	var result := TrialSession.launch(canonical, walk,deck_panel.index if not deck_panel.applying_new else -1)
 	if result == OK:
 		TrialSession.section_image=image
+		TrialSession.project_path=project_path
 	else:
 		_status.text = error_string(result)
 

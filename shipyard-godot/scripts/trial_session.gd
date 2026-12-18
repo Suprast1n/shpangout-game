@@ -4,6 +4,7 @@ const TRIAL := "res://scenes/damage_control.tscn"
 const MENU := "res://scenes/main_menu.tscn"
 const MAX_BYTES := 64 * 1024 * 1024
 var save_path := "user://trial.save"
+var project_path := ""
 var section_image := {}
 var blueprint := ""
 var pending := ""
@@ -15,6 +16,7 @@ var comparison_jammed := false
 var comparison_results := {}
 
 func reset() -> void:
+	project_path=""
 	section_image.clear()
 	blueprint = ""
 	pending = ""
@@ -26,6 +28,7 @@ func reset() -> void:
 func launch(json: String, walk := false, deck := -1) -> Error:
 	var result := get_tree().change_scene_to_file(TRIAL)
 	if result == OK:
+		project_path=""
 		section_image.clear()
 		blueprint = json
 		mode = "editor"
@@ -79,6 +82,7 @@ func resume_trial() -> Error:
 		return ERR_FILE_CORRUPT
 	var result := get_tree().change_scene_to_file(TRIAL)
 	if result == OK:
+		project_path=""
 		section_image.clear()
 		mode = data[1]
 		start_onboard = false
