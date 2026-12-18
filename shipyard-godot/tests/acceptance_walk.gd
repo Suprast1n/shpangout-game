@@ -64,6 +64,27 @@ func run() -> void:
 		"launch takes player to the exact workshop hull")
 	ok = _expect(walker.actor.position.y > 2.0 and trial.blocks.meshes.has("stairs200"),
 		"upper deck is derived from the edited layout") and ok
+	await _ticks(14)
+	var deck_height: float=walker.actor.position.y
+	var jump_key := InputEventKey.new()
+	jump_key.keycode=KEY_SPACE
+	jump_key.physical_keycode=KEY_SPACE
+	jump_key.pressed=true
+	trial._unhandled_input(jump_key)
+	await _ticks(40)
+	ok = _expect(walker.actor.position.y>deck_height+0.55 and not walker.actor.is_on_floor(),
+		"Space jumps from the real deck") and ok
+	await _ticks(89)
+	ok = _expect(absf(walker.actor.position.y-deck_height)<0.11 and walker.actor.is_on_floor(),
+		"land on the same deck after jumping") and ok
+	Input.action_press("walk_sneak")
+	await _ticks(35)
+	ok = _expect(walker.crouching and walker.capsule.height<1.50 and walker.view.position.y<1.50,
+		"Shift visibly crouches and shortens the boarding capsule") and ok
+	Input.action_release("walk_sneak")
+	await _ticks(32)
+	ok = _expect(not walker.crouching and walker.capsule.height>1.72 and walker.view.position.y>1.56,
+		"release Shift and stand again on the same deck") and ok
 	# Ведём игрока к лестнице с нижней палубы, не меняя саму физику.
 	walker.actor.position = Vector3(-8.8,0.12,2.02)
 	walker.actor.rotation.y = -PI/2.

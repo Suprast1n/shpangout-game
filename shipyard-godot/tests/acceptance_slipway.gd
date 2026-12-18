@@ -69,6 +69,7 @@ func click(local: Vector2) -> void:
 func key(trial: Node, code: Key) -> void:
 	var event := InputEventKey.new()
 	event.keycode=code
+	event.physical_keycode=code
 	event.pressed=true
 	trial._unhandled_input(event)
 
@@ -230,6 +231,37 @@ func exercise() -> void:
 	Input.action_release("walk_forward")
 	check(land_walk.feet.distance_to(walked_from)>0.9 and trial.ship.tick()==0 and world_before==trial.hull.global_transform,
 		"actual WASD input walks uphill or downhill without changing hull or simulation time")
+	key(trial,KEY_SPACE)
+	await ticks(37)
+	check(land_walk.air_height>0.60 and land_walk.view.global_position.y>land_walk.feet.y+2.10,
+		"Space produces a visible jump without moving the ship")
+	key(trial,KEY_SPACE)
+	await ticks(95)
+	check(is_zero_approx(land_walk.air_height) and is_zero_approx(land_walk.air_velocity),
+		"cannot double-jump and lands on the same terrain")
+	var normal_walk: Vector3=land_walk.feet
+	Input.action_press("walk_sneak")
+	Input.action_press("walk_forward")
+	await ticks(54)
+	Input.action_release("walk_forward")
+	var crouch_walk: Vector3=land_walk.feet
+	check(land_walk.sneak and crouch_walk.distance_to(normal_walk)<0.80 and crouch_walk.distance_to(normal_walk)>0.42
+		and land_walk.view.global_position.y-land_walk.feet.y<1.46,
+		"Shift slows walking and lowers the eye")
+	Input.action_release("walk_sneak")
+	await ticks(44)
+	check(not land_walk.sneak and land_walk.view.global_position.y-land_walk.feet.y>1.55,
+		"releasing Shift smoothly restores standing height")
+	var compact: Dictionary=slip.portal.stair_routes[0]
+	var small_place: Vector3=land_walk.feet
+	var small_stair := walk_to(land_walk,Vector2(compact.foot.x+2.0,small_place.z))
+	small_stair=walk_to(land_walk,Vector2(compact.foot.x+2.0,compact.foot.z)) and small_stair
+	small_stair=walk_to(land_walk,Vector2(compact.head.x,compact.head.z)) and small_stair
+	check(small_stair and absf(land_walk.feet.y-compact.deck_y)<0.12,
+		"small yard also has a reachable gantry landing")
+	small_stair=walk_to(land_walk,Vector2(compact.foot.x+2.0,compact.foot.z))
+	small_stair=walk_to(land_walk,Vector2(compact.foot.x+2.0,small_place.z)) and small_stair
+	check(small_stair,"the small gantry stair is also walkable in reverse")
 	var before_mouse: Vector3=land_walk.view.rotation
 	var motion := InputEventMouseMotion.new()
 	motion.screen_relative=Vector2(45,-25)
@@ -327,6 +359,29 @@ func exercise() -> void:
 	check(dry_liner.position.y>0.0 and trial.ship.tick()==0,"liner waits out of the water")
 	key(trial,KEY_G)
 	land_walk=slip.walk
+	var route: Dictionary=slip.portal.stair_routes[0]
+	var bottom: Vector3=route.foot
+	var top: Vector3=route.head
+	var far_z: float=land_walk.feet.z
+	var access := walk_to(land_walk,Vector2(bottom.x+2.2,far_z))
+	access=walk_to(land_walk,Vector2(bottom.x+2.2,bottom.z)) and access
+	access=walk_to(land_walk,Vector2(top.x,top.z)) and access
+	check(access and absf(land_walk.feet.y-route.deck_y)<0.16 and land_walk.feet.y>bottom.y+10.0,
+		"climb the actual gantry stair to the upper landing")
+	var rail: Rect2=route.catwalk
+	var center_z := rail.get_center().y
+	access=walk_to(land_walk,Vector2(top.x,center_z)) and access
+	access=walk_to(land_walk,Vector2(top.x+2.3,center_z)) and access
+	land_walk.advance(Vector2(0,8.0))
+	check(access and rail.has_point(Vector2(land_walk.feet.x,land_walk.feet.z))
+		and absf(land_walk.feet.y-route.deck_y)<0.08,
+		"cross the landing, walk the upper gantry and do not pass its railing")
+	access=walk_to(land_walk,Vector2(top.x,center_z))
+	access=walk_to(land_walk,Vector2(top.x,top.z)) and access
+	access=walk_to(land_walk,Vector2(bottom.x+2.2,bottom.z)) and access
+	access=walk_to(land_walk,Vector2(bottom.x+2.2,far_z)) and access
+	check(access and land_walk.feet.y<bottom.y+0.40 and trial.ship.tick()==0,
+		"descend to the yard without changing the launch")
 	var workshop: Vector3=slip.riverbank.gate_centers[0]
 	var join: float= slip.coast_x+(workshop.y-0.30)/slip.SLOPE
 	var land_to_quay := walk_to(land_walk,Vector2(join,land_walk.feet.z))

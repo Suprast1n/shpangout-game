@@ -185,13 +185,16 @@ func _ready() -> void:
 		cladding.tooltip_text = "Автоматическая раскладка на стальном корпусе по шпангоутам. Вид обшивки, не отдельные игровые детали."
 	_button(view,"Вписать",_fit)
 	var camera_mode := OptionButton.new()
+	camera_mode.name="CameraMode"
 	camera_mode.tooltip_text="Дрон: WASD, Q / E, Shift для ускорения. Колесо — вперёд и назад, Ctrl — медленно. Орбита: ПКМ вращает вид вокруг цели."
 	camera_mode.add_item("Дрон")
 	camera_mode.add_item("Орбита")
+	camera_mode.select(1)
 	camera_mode.item_selected.connect(func(i):
 		stage.orbit=i==1
 		if stage.orbit:
-			_fit())
+			_fit()
+		_update_help())
 	view.add_child(camera_mode)
 	view.add_child(coords)
 	stage.measured.connect(func(d):coords.text="%.2f × %.2f × %.2f м" % [d.x*0.01,d.y*0.01,d.z*0.01])
@@ -448,15 +451,20 @@ func choose(i: int) -> void:
 		groups["Деталь и материал"].folded = false
 	modes[i].button_pressed=true
 	stage.building = mode in [0,1,7]
-	help.text = "ЛКМ — растянуть   ·   Shift — квадрат   ·   ПКМ — обзор   ·   WASD — полёт   ·   Q / E — высота   ·   Esc — отмена"
+	_update_help()
+	_brush()
+	_update()
+
+func _update_help() -> void:
+	help.text = ("ЛКМ — растянуть   ·   Shift — квадрат   ·   ПКМ — орбита   ·   колесо — масштаб   ·   Esc — отмена" if stage.orbit else
+		"ЛКМ — растянуть   ·   Shift — квадрат   ·   ПКМ — обзор   ·   WASD — полёт   ·   Q / E — высота   ·   Esc — отмена")
 	if mode==6:
 		help.text = "Выберите блок, затем Shift + ЛКМ на втором углу объёма. Поворот и отражение работают с выделением."
 	elif mode==5:
 		help.text = "Выберите слой и два узла. Повторное соединение удаляет связь."
 	elif mode==1:
 		help.text = "Клик по грани вырезает объём по размерам кисти внутрь блока."
-	_brush()
-	_update()
+
 
 func _brush() -> void:
 	if dimensions.size()!=3:

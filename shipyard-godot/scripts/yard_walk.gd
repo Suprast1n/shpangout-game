@@ -6,13 +6,22 @@ signal changed(walking: bool)
 const EYE := 1.65
 const RADIUS := 0.26
 const PACE := 3.25
-const RUN := 6.30
+const Motion := preload("res://scripts/walk_motion.gd")
+const Arm := preload("res://scripts/player_sleeves.gd")
+const STEP_UP := 0.42
+const STEP_DOWN := 0.49
 
 var active := false
 var feet := Vector3.ZERO
 var view := Camera3D.new()
 var floors: Array[Dictionary] = []
 var quays: Array[Dictionary] = []
+var upper: Array[Dictionary] = []
+var sneak := false
+var air_height := 0.0
+var air_velocity := 0.0
+var pose := Motion.new()
+var arm := Arm.new()
 var blockers: Array[Rect2] = []
 var _started := false
 var _spawn := Vector2.ZERO
@@ -32,10 +41,10 @@ func setup(spawn: Vector2, camera_far: float) -> void:
 	add_child(view)
 	_ribbon.layer=3
 	add_child(_ribbon)
-	_ribbon.add_child(preload("res://scripts/player_sleeves.gd").new())
+	_ribbon.add_child(arm)
 	var hint := Label.new()
 	hint.mouse_filter=Control.MOUSE_FILTER_IGNORE
-	hint.text="ВЕРФЬ   ·   WASD — ходьба   ·   Shift — бег   ·   мышь — обзор   ·   G / Esc — выйти из прогулки"
+	hint.text="ВЕРФЬ   ·   WASD — ходьба   ·   Пробел — прыжок   ·   Shift — красться   ·   мышь — обзор   ·   G / Esc — выйти из прогулки"
 	hint.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	hint.add_theme_color_override("font_shadow_color",Color("#111d25"))
 	hint.add_theme_constant_override("shadow_offset_x",2)
@@ -54,6 +63,24 @@ func add_floor(area: Rect2, x_origin: float, base_y: float, slope := 0.0) -> voi
 
 func add_quay(edges: PackedVector3Array, end_x: float) -> void:
 	quays.append({"edges":edges,"xmax":end_x})
+
+
+func add_stair(route: Dictionary) -> void:
+	var a: Vector3=route.foot
+	var b: Vector3=route.head
+	upper.append({"area":route.flight,"x":a.x,"y":a.y,"slope":(b.y-a.y)/(b.x-a.x)})
+	for area in [route.landing,route.threshold,route.catwalk]:
+		upper.append({"area":area,"x":0.0,"y":route.deck_y,"slope":0.0})
+
+
+func support(point: Vector2, around_y: float) -> float:
+	var best := ground(point)
+	for deck in upper:
+		if deck.area.has_point(point):
+			var y: float=deck.y+(point.x-deck.x)*deck.slope
+			if y<=around_y+STEP_UP and y>best:
+				best=y
+	return best
 
 
 func ground(point: Vector2) -> float:
@@ -90,6 +117,7 @@ func start() -> bool:
 	_from=get_viewport().get_camera_3d()
 	_previous_mouse=Input.mouse_mode
 	active=true
+	pose.reset()
 	view.global_position=feet+Vector3.UP*EYE
 	view.rotation=Vector3(_pitch,_yaw,0)
 	view.make_current()
@@ -104,6 +132,9 @@ func stop() -> void:
 	if not active:
 		return
 	active=false
+	air_height=0.0
+	air_velocity=0.0
+	sneak=false
 	Input.mouse_mode=_previous_mouse
 	if is_instance_valid(_from):
 		_from.make_current()
@@ -123,13 +154,30 @@ func look(relative: Vector2) -> void:
 	view.rotation=Vector3(_pitch,_yaw,0)
 
 
+func jump() -> void:
+	if active and is_zero_approx(air_height) and is_zero_approx(air_velocity):
+		air_velocity=Motion.JUMP_SPEED
+
+
 func _physics_process(delta: float) -> void:
 	var command := Input.get_vector("walk_left","walk_right","walk_forward","walk_back")
-	var speed := RUN if Input.is_physical_key_pressed(KEY_SHIFT) else PACE
+	sneak=Input.is_action_pressed("walk_sneak")
+	var speed := PACE*Motion.SNEAK_FACTOR if sneak else PACE
 	var heading := Basis(Vector3.UP,_yaw)*Vector3(command.x,0,command.y)
+	var from := feet
 	advance(Vector2(heading.x,heading.z)*speed*delta)
-	view.global_position=Vector3(feet.x,lerpf(view.global_position.y,feet.y+EYE,minf(delta*20.0,1.0)),feet.z)
-
+	if air_velocity!=0.0 or air_height>0.0:
+		air_velocity-=Motion.GRAVITY*delta
+		air_height+=air_velocity*delta
+		if air_height<=0.0:
+			air_height=0.0
+			air_velocity=0.0
+			pose.touchdown()
+	var moved := clampf(Vector2(feet.x-from.x,feet.z-from.z).length()/maxf(speed*delta,0.0001),0.0,1.0)
+	var bob := pose.step(delta,moved,sneak,air_height>0.0)
+	arm.set_pose(pose.gait,pose.pace,pose.crouch_blend,air_height,pose.landing)
+	var eye := feet.y+EYE-Motion.SNEAK_DEPTH*pose.crouch_blend+bob+air_height
+	view.global_position=Vector3(feet.x,lerpf(view.global_position.y,eye,minf(delta*Motion.EYE_RATE,1.0)),feet.z)
 
 func advance(delta: Vector2) -> void:
 	if not active or delta.is_zero_approx():
@@ -144,6 +192,9 @@ func advance(delta: Vector2) -> void:
 
 
 func _blocked(p: Vector2) -> bool:
+	var y := ground(p)
+	if not is_finite(y) or feet.y>y+1.10:
+		return false
 	return blockers.any(func(item: Rect2): return item.grow(RADIUS).has_point(p))
 
 
@@ -153,12 +204,12 @@ func _attempt(step: Vector2) -> bool:
 	var point := Vector2(feet.x,feet.z)+step
 	if _blocked(point):
 		return false
-	var y := ground(point)
-	if not is_finite(y) or y-feet.y>0.42 or feet.y-y>0.49:
+	var y := support(point,feet.y)
+	if not is_finite(y) or y-feet.y>STEP_UP or feet.y-y>STEP_DOWN:
 		return false
 	# У кромки воды — невидимая граница шириной в радиус персонажа.
 	var edge := point+step.normalized()*RADIUS
-	var ahead := ground(edge)
+	var ahead := support(edge,y)
 	if not is_finite(ahead) or y-ahead>0.57:
 		return false
 	feet=Vector3(point.x,y,point.y)

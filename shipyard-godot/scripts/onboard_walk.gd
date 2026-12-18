@@ -11,6 +11,17 @@ const RADIUS := 0.25
 const EYE := 1.62
 const SPEED := 3.1
 const REACH := 2.5
+const Motion := preload("res://scripts/walk_motion.gd")
+const Arm := preload("res://scripts/player_sleeves.gd")
+const SNEAK_HEIGHT := HEIGHT-Motion.SNEAK_DEPTH
+var pose := Motion.new()
+var arm := Arm.new()
+var reduced := false
+var jump_pending := false
+var crouching := false
+var body_shape := CollisionShape3D.new()
+var standing_shape := CapsuleShape3D.new()
+
 const SURFACES := ["block","solid","decor","window","beam","keel","girder","webframe","pillar",
 	"battery","pump","motor","valve","display","sensor","switch","light","shaft"]
 
@@ -44,7 +55,7 @@ func setup(vessel: Node3D, orbit_camera: Camera3D, model: Node3D, parts: Array, 
 	drawing = model
 	overlay.layer = 2
 	add_child(overlay)
-	overlay.add_child(preload("res://scripts/player_sleeves.gd").new())
+	overlay.add_child(arm)
 	var cross := Label.new()
 	overlay.add_child(cross)
 	cross.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -56,7 +67,7 @@ func setup(vessel: Node3D, orbit_camera: Camera3D, model: Node3D, parts: Array, 
 	ribbon.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
 	ribbon.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	ribbon.offset_top = -50
-	ribbon.text = "WASD — ходьба · мышь — обзор · E — дверь или люк · F / Esc — обратно"
+	ribbon.text = "WASD — ходьба · Пробел — прыжок · Shift — красться · E — дверь или люк · F / Esc — обратно"
 	overlay.add_child(hint)
 	hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hint.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
@@ -67,6 +78,8 @@ func setup(vessel: Node3D, orbit_camera: Camera3D, model: Node3D, parts: Array, 
 
 	capsule.height = HEIGHT
 	capsule.radius = RADIUS
+	standing_shape.height=HEIGHT
+	standing_shape.radius=RADIUS
 	actor.collision_layer = 0
 	actor.collision_mask = WALK_LAYER
 	actor.platform_floor_layers = 0 # ShipSim уже несёт игрока своим трансформом.
@@ -75,7 +88,6 @@ func setup(vessel: Node3D, orbit_camera: Camera3D, model: Node3D, parts: Array, 
 	actor.floor_snap_length = 0.19
 	actor.floor_constant_speed = true
 	add_child(actor)
-	var body_shape := CollisionShape3D.new()
 	body_shape.shape = capsule
 	body_shape.position.y = HEIGHT / 2.
 	actor.add_child(body_shape)
@@ -231,10 +243,16 @@ func request_start() -> void:
 		return
 	if not _built:
 		_build()
+	_set_capsule(false)
+	pose.reset()
+	view.position.y=EYE
+	crouching=false
+	jump_pending=false
 	start_ticks = 2
 
 func stop() -> void:
 	start_ticks = 0
+	jump_pending=false
 	if not active:
 		return
 	active = false
@@ -305,6 +323,27 @@ func look(relative: Vector2) -> void:
 	actor.rotate_y(-relative.x * 0.0025)
 	view.rotation.x = clampf(view.rotation.x - relative.y * 0.0025,-1.48,1.48)
 
+func jump() -> void:
+	if active:
+		jump_pending=true
+
+
+func _set_capsule(low: bool) -> void:
+	reduced=low
+	capsule.height=SNEAK_HEIGHT if low else HEIGHT
+	body_shape.position.y=capsule.height*0.5
+
+
+func _space_to_stand() -> bool:
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.collision_mask=WALK_LAYER
+	query.shape=standing_shape
+	# Пол уже держит ноги: малый отступ не принимает его за низкий потолок.
+	query.transform=Transform3D(actor.global_basis.orthonormalized(),actor.to_global(Vector3.UP*(HEIGHT*0.5+0.026)))
+	query.exclude=[actor.get_rid()]
+	return get_world_3d().direct_space_state.intersect_shape(query,1).is_empty()
+
+
 func _physics_process(delta: float) -> void:
 	if start_ticks > 0:
 		start_ticks -= 1
@@ -315,11 +354,31 @@ func _physics_process(delta: float) -> void:
 		return
 	var movement := Input.get_vector("walk_left","walk_right","walk_forward","walk_back")
 	var basis := actor.global_basis.orthonormalized()
-	actor.up_direction = basis.y
-	fall_speed = -0.5 if actor.is_on_floor() else maxf(-22., fall_speed-9.81*delta)
-	var plane := basis.x * movement.x + basis.z * movement.y
-	actor.velocity = plane*SPEED + basis.y*fall_speed
+	actor.up_direction=basis.y
+	var floor_before := actor.is_on_floor()
+	var wants_low := Input.is_action_pressed("walk_sneak")
+	crouching=wants_low or (reduced and not _space_to_stand())
+	if reduced!=crouching:
+		_set_capsule(crouching)
+	if jump_pending and floor_before:
+		fall_speed=Motion.JUMP_SPEED
+	else:
+		fall_speed=-0.5 if floor_before else maxf(-22.0,fall_speed-Motion.GRAVITY*delta)
+	jump_pending=false
+	var plane := basis.x*movement.x+basis.z*movement.y
+	actor.velocity=plane*SPEED*(Motion.SNEAK_FACTOR if crouching else 1.0)+basis.y*fall_speed
+	var from := actor.global_position
 	actor.move_and_slide()
+	if actor.is_on_ceiling() and fall_speed>0.0:
+		fall_speed=0.0
+	var airtime := not actor.is_on_floor()
+	if not airtime and not floor_before and fall_speed<-1.0:
+		pose.touchdown()
+	var moved := clampf((actor.global_position-from).slide(basis.y).length()/maxf(delta*SPEED*
+		(Motion.SNEAK_FACTOR if crouching else 1.0),0.0001),0.0,1.0)
+	var bob := pose.step(delta,moved,crouching,airtime)
+	view.position.y=EYE-Motion.SNEAK_DEPTH*pose.crouch_blend+bob
+	arm.set_pose(pose.gait,pose.pace,pose.crouch_blend,0.5 if airtime else 0.0,pose.landing)
 	if actor.position.y < deck_low-2.0:
 		stop()
 		notice.emit("Вы за бортом. F — снова выйти на палубу.")

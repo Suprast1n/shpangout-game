@@ -391,6 +391,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					slipway.walk.stop()
 				return
 		if slipway.walk.active:
+			if event is InputEventKey and event.pressed and not event.echo and event.is_action_pressed("walk_jump"):
+				slipway.walk.jump()
 			if event is InputEventMouseMotion:
 				slipway.walk.look(event.screen_relative)
 			get_viewport().set_input_as_handled()
@@ -413,7 +415,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 		if onboard.active:
-			if event.is_action_pressed("walk_interact"):
+			if event.is_action_pressed("walk_jump"):
+				onboard.jump()
+			elif event.is_action_pressed("walk_interact"):
 				onboard.interact()
 			elif event.keycode == KEY_ESCAPE:
 				onboard.stop()

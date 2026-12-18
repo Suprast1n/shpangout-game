@@ -1,9 +1,13 @@
 extends Control
-## Небольшие рукава от первого лица, вне геометрии мира и коллизий.
+## Простой вид от первого лица: один рукав; шаг, присед и прыжок
+## сдвигают руку в перспективе, но не поворачивают камеру.
 const Appearance := preload("res://scripts/player_appearance.gd")
 var kit: Dictionary
-var _phase := 0.0
-var _motion := 0.0
+var gait := 0.0
+var pace := 0.0
+var crouch := 0.0
+var lift := 0.0
+var landing := 0.0
 
 
 func _ready() -> void:
@@ -11,35 +15,46 @@ func _ready() -> void:
 	mouse_filter=Control.MOUSE_FILTER_IGNORE
 	kit=Appearance.KITS[Appearance.current()]
 	visibility_changed.connect(_refresh)
-	_refresh()
 
 
 func _refresh() -> void:
-	set_process(is_visible_in_tree())
 	if is_visible_in_tree():
 		kit=Appearance.KITS[Appearance.current()]
 		queue_redraw()
 
 
-func _process(delta: float) -> void:
-	var pace := Input.get_vector("walk_left","walk_right","walk_forward","walk_back").length()
-	_motion=lerpf(_motion,pace,minf(delta*8.0,1.0))
-	_phase=fposmod(_phase+delta*(4.4+pace*3.1),TAU)
+func set_pose(step: float, movement: float, sneaking: float, airborne: float, impact: float) -> void:
+	gait=step
+	pace=movement
+	crouch=sneaking
+	lift=airborne
+	landing=impact
 	queue_redraw()
 
 
 func _draw() -> void:
 	if kit.is_empty():
 		return
-	var unit := clampf(size.y/720.0,0.7,1.7)
-	for side: float in [-1.0,1.0]:
-		var bob := sin(_phase+PI*0.5*side)*_motion
-		var point := Vector2(size.x*(0.17 if side<0.0 else 0.83),size.y+7.0*unit + bob*10.0*unit)
-		draw_set_transform(point,0.0,Vector2(unit*side,unit))
-		draw_colored_polygon(PackedVector2Array([Vector2(-58,28),Vector2(-26,-25),Vector2(-3,-48),
-			Vector2(26,-42),Vector2(39,-24),Vector2(55,30)]),Color(kit.coat).darkened(0.22))
-		draw_colored_polygon(PackedVector2Array([Vector2(-25,-26),Vector2(-4,-49),Vector2(27,-43),
-			Vector2(28,-34),Vector2(-16,-19)]),Color(kit.trim).darkened(0.23))
-		draw_colored_polygon(PackedVector2Array([Vector2(-4,-50),Vector2(2,-63),Vector2(15,-67),
-			Vector2(29,-59),Vector2(33,-48),Vector2(25,-42)]),Color(kit.hands).darkened(0.14))
+	var unit := clampf(size.y/720.0,0.65,2.1)
+	var push := sin(gait)*pace
+	var down := minf(lift,1.0)*11.0+landing*140.0
+	var point := Vector2(size.x-minf(82.0*unit,size.x*0.15),size.y+10.0*unit)
+	point+=Vector2(-push*18.0,-push*15.0+crouch*8.5+down)*unit
+	var lens := unit*(1.0-push*0.105)
+	draw_set_transform(point,0,Vector2(lens,lens))
+	var cloth := Color(kit.coat)
+	var cuff := Color(kit.trim)
+	var hand := Color(kit.hands)
+	# Верхняя и боковая грани дают руке глубину без второго персонажа в сцене.
+	_face([Vector2(-9,33),Vector2(-65,-45),Vector2(-42,-58),Vector2(39,7),Vector2(47,33)],cloth)
+	_face([Vector2(-65,-45),Vector2(-74,-28),Vector2(-19,39),Vector2(-9,33)],cloth.darkened(0.39))
+	_face([Vector2(-65,-45),Vector2(-73,-55),Vector2(-51,-68),Vector2(-42,-58)],cuff)
+	_face([Vector2(-74,-28),Vector2(-82,-38),Vector2(-73,-55),Vector2(-65,-45)],cuff.darkened(0.34))
+	_face([Vector2(-73,-55),Vector2(-88,-70),Vector2(-67,-81),Vector2(-51,-68)],hand.lightened(0.14))
+	_face([Vector2(-82,-38),Vector2(-96,-55),Vector2(-88,-70),Vector2(-73,-55)],hand.darkened(0.32))
+	_face([Vector2(-96,-55),Vector2(-92,-68),Vector2(-88,-70)],hand.darkened(0.44))
 	draw_set_transform(Vector2.ZERO)
+
+
+func _face(points: Array[Vector2], color: Color) -> void:
+	draw_colored_polygon(PackedVector2Array(points),color)

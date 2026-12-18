@@ -610,7 +610,12 @@ func _exercise_tools(editor) -> bool:
 	await get_tree().process_frame
 	b._fit()
 	var blank: String=editor.current_json()
-	var ok: bool=not stage.orbit and stage.camera.projection==Camera3D.PROJECTION_PERSPECTIVE
+	var camera_mode := b.find_child("CameraMode",true,false) as OptionButton
+	var ok: bool=stage.orbit and camera_mode.get_item_text(camera_mode.selected)=="Орбита"
+	print("P6: workbench opens in orbit: ",ok)
+	camera_mode.select(0)
+	camera_mode.item_selected.emit(0)
+	ok=ok and not stage.orbit and stage.camera.projection==Camera3D.PROJECTION_PERSPECTIVE
 	var eye: Vector3=stage.camera.position
 	var focus: Vector3=stage.target
 	var zoom := InputEventMouseButton.new()

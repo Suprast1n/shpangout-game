@@ -247,8 +247,8 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 	walk.blockers.append_array(stock.prop_footprints)
 	for sign_position in yard_detail.sign_centers:
 		walk.blockers.append(Rect2(Vector2(sign_position.x-0.85,sign_position.z-1.42),Vector2(1.7,2.84)))
-	for foot in portal.stair_feet:
-		walk.blockers.append(Rect2(Vector2(foot.x-0.7,foot.z-0.78),Vector2(1.30,1.56)))
+	for route in portal.stair_routes:
+		walk.add_stair(route)
 	var sign_left := yard_detail.sign_centers[0]
 	walk.setup(Vector2(sign_left.x+2.35,sign_left.z-3.20),maxf(1300.0,length*7.0))
 

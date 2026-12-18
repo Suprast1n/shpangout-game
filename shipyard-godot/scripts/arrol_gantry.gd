@@ -14,6 +14,7 @@ var base_plate_transforms: Array[Transform3D] = []
 var member_count := 0
 var stairs_count := 0
 var stair_feet := PackedVector3Array()
+var stair_routes: Array[Dictionary] = []
 var _unit := 1.0
 var _beam := 0.42
 var _groups: Dictionary = {}
@@ -45,6 +46,10 @@ func build(x0: float, length: float, beam: float, coast_x: float, slope: float, 
 	var step := run/float(intervals)
 	for row in 3:
 		var z := (float(row)-0.5)*bay_span
+		var outside := -1 if row==0 else (1 if row==2 else 0)
+		var walk_width := maxf(0.65,1.58*_unit)
+		var stair_width := maxf(0.78,1.76*_unit)
+		var stair_at := x0+step*1.35
 		for i in intervals+1:
 			var x := x0+step*i
 			_tower(Vector3(x,foundation_top,z),foundation_width)
@@ -52,10 +57,10 @@ func build(x0: float, length: float, beam: float, coast_x: float, slope: float, 
 				continue
 			_truss(Vector3(x,y_top-2.8*_unit,z),Vector3(x+step,y_top-2.8*_unit,z),3.7*_unit,4)
 			_truss(Vector3(x,deck_y-lower_girder_depth,z),Vector3(x+step,deck_y-lower_girder_depth,z),lower_girder_depth,5,true)
-			_walkway(Vector3(x,deck_y,z),Vector3(x+step,deck_y,z),maxf(0.65,1.58*_unit))
-		if row==0 or row==2:
-			var x_stair := x0+step*1.35
-			_stairs(x_stair,z,_grade(x_stair,coast_x,slope),slope,maxf(0.78,1.76*_unit),-1 if row==0 else 1)
+			_walkway(Vector3(x,deck_y,z),Vector3(x+step,deck_y,z),walk_width,stair_at,outside,stair_width)
+		if outside!=0:
+			_stairs(stair_at,z,_grade(stair_at,coast_x,slope),slope,stair_width,outside,
+				Rect2(x0,z-walk_width*0.5,run,walk_width))
 	for i in intervals+1:
 		var x := x0+step*i
 		# Поперечные фермы соединяют наружный и общий ряд, без крыши.
@@ -128,18 +133,33 @@ func _truss(a: Vector3, b: Vector3, depth: float, cells: int, double_lace := fal
 	_bar(b,b+lift,_beam*0.55,BRACE)
 
 
-func _walkway(a: Vector3,b: Vector3,width: float) -> void:
+func _walkway(a: Vector3,b: Vector3,width: float,stair_x: float,side: int,stair_width: float) -> void:
 	_box((a+b)*0.5,Vector3(b.x-a.x+0.02,maxf(0.08,_beam*0.45),width),DECK)
 	var rail := maxf(0.52,1.02*_unit)
-	for side in [-1,1]:
-		var edge := Vector3(0,0,width*0.5*side)
-		_bar(a+edge+Vector3.UP*rail,b+edge+Vector3.UP*rail,maxf(0.034,_beam*0.18),BRACE)
-		for i in range(0,7):
-			var post := a.lerp(b,float(i)/6.0)+edge
-			_bar(post,post+Vector3.UP*rail,maxf(0.034,_beam*0.17),BRACE)
+	for edge_side in [-1,1]:
+		var edge := Vector3(0,0,width*0.5*edge_side)
+		var lo := stair_x-stair_width*0.5
+		var hi := stair_x+stair_width*0.5
+		var bottom := a+edge
+		var end := b+edge
+		var split: bool=edge_side==side and lo>a.x and hi<b.x
+		var top := Vector3.UP*rail
+		var gauge := maxf(0.034,_beam*0.18)
+		if split:
+			var rail_end := Vector3(lo,a.y,bottom.z)
+			var rail_start := Vector3(hi,a.y,bottom.z)
+			_bar(bottom+top,rail_end+top,gauge,BRACE)
+			_bar(rail_start+top,end+top,gauge,BRACE)
+			_bar(rail_end,rail_end+top,gauge,BRACE)
+			_bar(rail_start,rail_start+top,gauge,BRACE)
+		else:
+			_bar(bottom+top,end+top,gauge,BRACE)
+		for i in 7:
+			var post := bottom.lerp(end,float(i)/6.0)
+			if not split or post.x<lo or post.x>hi:
+				_bar(post,post+top,gauge,BRACE)
 
-
-func _stairs(x: float, row_z: float, surface_y: float, slope: float, width: float, side: int) -> void:
+func _stairs(x: float, row_z: float, surface_y: float, slope: float, width: float, side: int, catwalk: Rect2) -> void:
 	var z := row_z+side*(width+maxf(0.8,_unit*1.8))
 	var rise := maxf(1.0,(deck_y-surface_y-0.36)/(1.0+slope*1.23))
 	var step_count := clampi(ceili(rise/maxf(0.19,_unit*0.29)),9,92)
@@ -157,11 +177,27 @@ func _stairs(x: float, row_z: float, surface_y: float, slope: float, width: floa
 	for i in step_count+1:
 		var step := a.lerp(b,float(i)/step_count)
 		_box(step,Vector3(run/step_count*1.07,maxf(0.05,_unit*0.08),width),DECK)
-	var platform := Vector3(x,deck_y,(z+row_z)*0.5)
-	_box(platform,Vector3(width,maxf(0.08,_beam*0.43),absf(z-row_z)+width),DECK)
+	# Мостик подходит к боку верхней ступени. Не накрываем им марш:
+	# иначе при спуске у края появляется ступень почти в метр.
+	var landing_z0 := minf(row_z,z-side*width*0.39)
+	var landing_z1 := maxf(row_z,z-side*width*0.39)
+	var platform := Vector3(x,deck_y,(landing_z0+landing_z1)*0.5)
+	_box(platform,Vector3(width,maxf(0.08,_beam*0.43),landing_z1-landing_z0+0.12),DECK)
+	_box(Vector3(x-width*0.23,deck_y,z),Vector3(width*0.58,maxf(0.08,_beam*0.43),width),DECK)
 	for f in [0.24,0.53,0.81]:
 		var p := a.lerp(b,f)
 		_bar(Vector3(p.x,surface_y+slope*(p.x-x),p.z),p,_beam*0.65,STEEL)
+	# Принимаем ноги игрока на верхней грани настила, не под ступенями.
+	var deck_face := deck_y+maxf(0.08,_beam*0.43)*0.5
+	var tread_lift := maxf(0.05,_unit*0.08)*0.5
+	var e := 0.035
+	stair_routes.append({
+		"foot":a+Vector3.UP*tread_lift,"head":b+Vector3.UP*tread_lift,
+		"flight":Rect2(x-e,z-width*0.5,run+e*2.0,width),
+		"landing":Rect2(x-width*0.5,landing_z0-0.06,width,landing_z1-landing_z0+0.12),
+		"threshold":Rect2(x-width*0.52,z-width*0.5,width*0.58,width),
+		"catwalk":catwalk,"deck_y":deck_face
+	})
 	stair_feet.append(a)
 	stairs_count+=1
 

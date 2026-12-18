@@ -23,7 +23,7 @@ var marks := Node3D.new()
 var handles: Control
 var manual
 var spans := preload("res://scripts/bench/span_mesh.gd").new()
-var orbit := false
+var orbit := true
 var drag := {}
 var stretch_axis := -1 # −2 отключено, −1 плоскость, 0…2 ось профиля
 var square := false
