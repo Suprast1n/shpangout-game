@@ -1401,6 +1401,26 @@ impl ShipSim {
                 };
                 hull.parts.remove(i as usize);
             }
+            "section_drag" => {
+                // All positions come from the preview. Validate the entire hull once below.
+                let Some(points) = edit["points"].as_array() else {
+                    self.last_error = "Не заданы точки сечения".into();
+                    return GString::new();
+                };
+                for point in points {
+                    let parsed = serde_json::from_value::<(usize, usize, f64, f64)>(point.clone());
+                    let Ok((station, index, x, y)) = parsed else {
+                        self.last_error = "Некорректная точка сечения".into();
+                        return GString::new();
+                    };
+                    let Some(slot) = hull.frames.get_mut(station)
+                        .and_then(|frame| frame.section.get_mut(index)) else {
+                        self.last_error = "Точка вне сечения".into();
+                        return GString::new();
+                    };
+                    *slot = Point2D::new(x, y);
+                }
+            }
             "point" => {
                 let pi = edit.get("point").and_then(|v| v.as_i64()).unwrap_or(-1);
                 if pi < 0 || pi as usize >= hull.frames[fi].section.len() {

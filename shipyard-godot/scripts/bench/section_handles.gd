@@ -14,6 +14,8 @@ var start := Vector2.ZERO
 var offset := Vector2.ZERO
 var desired := Vector2.ZERO
 var frame: Dictionary
+var influence := SpinBox.new()
+var preview := {}
 var station := 0
 var saved_help := ""
 
@@ -41,7 +43,14 @@ func setup(owner_editor, viewport_stage) -> void:
 	next.pressed.connect(func(): _step(1))
 	focus_station.tooltip_text = "Приблизить выбранный шпангоут"
 	focus_station.pressed.connect(_focus_frame)
-	for item in [previous,focus_station,next,info]:
+	influence.custom_minimum_size.x = 164
+	influence.prefix = "Радиус"
+	influence.suffix = "м"
+	influence.step = 0.1
+	influence.max_value = 1000
+	influence.allow_greater = true
+	influence.tooltip_text = "Влияние вдоль корпуса. 0 м — только выбранный шпангоут."
+	for item in [previous,focus_station,next,influence,info]:
 		tools.add_child(item)
 	info.add_theme_color_override("font_color",Color("ffda85"))
 	visibility_changed.connect(func():
@@ -92,6 +101,7 @@ func _focus_frame() -> void:
 	stage.update_grid()
 
 func cancel() -> void:
+	preview = {}
 	index = -1
 	mirror = -1
 	info.text = ""
@@ -104,11 +114,8 @@ func _process(_dt: float) -> void:
 func _project(f: Dictionary, i: int) -> Vector2:
 	var p: Dictionary = f.section[i]
 	var v := Vector2(p.x,p.y)
-	if f.station == frame.station:
-		if i == index:
-			v = desired
-		elif i == mirror:
-			v = Vector2(-desired.x,desired.y)
+	if preview.has(f.station):
+		v = preview[f.station].get(i,v)
 	var world := Vector3(f.station,v.y,-v.x)
 	if stage.camera.is_position_behind(world):
 		return Vector2.INF
@@ -127,11 +134,22 @@ func _draw() -> void:
 		if b.is_finite():
 			draw_line(a,b,edge,2.4,true)
 		if i == index or i == mirror:
-			for n in [station-1,station+1]:
-				if n >= 0 and n < editor.hull.frames.size() and i < editor.hull.frames[n].section.size():
-					var end := _project(editor.hull.frames[n],i)
-					if end.is_finite():
-						draw_line(a,end,hot,2,true)
+			for direction in [-1,1]:
+				var last := a
+				var n: int = station+direction
+				while n >= 0 and n < editor.hull.frames.size():
+					var neighbor: Dictionary = editor.hull.frames[n]
+					if i >= neighbor.section.size():
+						break
+					var end := _project(neighbor,i)
+					if not end.is_finite():
+						break
+					draw_line(last,end,hot,2,true)
+					if not preview.get(neighbor.station,{}).has(i):
+						break
+					draw_circle(end,4,hot)
+					last = end
+					n += direction
 	for i in frame.section.size():
 		var a := _project(frame,i)
 		if a.is_finite():
@@ -158,6 +176,34 @@ func _begin(pixel: Vector2, hit: Vector2) -> void:
 				mirror = j
 				break
 
+func _spread() -> Array:
+	preview.clear()
+	var points := []
+	var origin: Dictionary = frame.section[index]
+	var delta := desired-Vector2(origin.x,origin.y)
+	for n in editor.hull.frames.size():
+		var f: Dictionary = editor.hull.frames[n]
+		var distance := absf(f.station-frame.station)
+		if n != station and distance >= influence.value:
+			continue
+		if f.section.size() != frame.section.size():
+			continue
+		var weight := 1.0 if n == station else 1.0-smoothstep(0.0,influence.value,distance)
+		var p: Dictionary = f.section[index]
+		var v := Vector2(p.x,p.y)+delta*weight if n != station else desired
+		if editor.symmetry:
+			v.x = 0.0 if absf(p.x)<1e-9 else signf(p.x)*maxf(0,signf(p.x)*v.x)
+		preview[f.station] = {index:v}
+		points.append([n,index,v.x,v.y])
+		if editor.symmetry and absf(p.x)>1e-9:
+			for j in f.section.size():
+				var q: Dictionary = f.section[j]
+				if j!=index and absf(q.x+p.x)<1e-6 and absf(q.y-p.y)<1e-6:
+					preview[f.station][j] = Vector2(-v.x,v.y)
+					points.append([n,j,-v.x,v.y])
+					break
+	return points
+
 func handle(event: InputEvent) -> bool:
 	if not visible or not toggle.button_pressed:
 		return false
@@ -183,11 +229,11 @@ func handle(event: InputEvent) -> bool:
 		desired = (hit+offset).snapped(Vector2.ONE*editor.snap_step)
 		if editor.symmetry:
 			desired.x = 0.0 if absf(old.x)<1e-9 else signf(old.x)*maxf(0,signf(old.x)*desired.x)
+		var points := _spread()
 		info.text = " Y %.2f   Z %.2f м" % [desired.x,desired.y]
 		if left:
 			var commit := Rect2(Vector2.ZERO,size).has_point(event.position) and start.distance_to(event.position)>2.0
-			var i := index
 			cancel()
 			if commit and not desired.is_equal_approx(Vector2(old.x,old.y)):
-				editor._edit_plan({"kind":"point","frame":station,"point":i,"x":desired.x,"y":desired.y,"symmetry":editor.symmetry})
+				editor._edit_plan({"kind":"section_drag","frame":station,"points":points})
 	return true

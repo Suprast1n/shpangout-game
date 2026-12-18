@@ -180,7 +180,10 @@ func _drag_section(editor, bow: int) -> bool:
 	var handles = stage.handles
 	handles.toggle.button_pressed = true
 	var ok := true
-	for fi in [editor.selected_frame,bow]:
+	var mid: int = editor.selected_frame
+	for fi in [mid,bow,mid]:
+		var neighbor: Dictionary = editor.hull.frames[fi-1]
+		var boundary: Dictionary = editor.hull.frames[fi-2]
 		editor.select_frame(fi)
 		handles.focus_station.pressed.emit()
 		var before: String = editor.current_json()
@@ -214,6 +217,12 @@ func _drag_section(editor, bow: int) -> bool:
 		ok = _check(absf(section[4].x-p.x-0.2)<0.00001 and absf(section[7].x+section[4].x)<0.00001
 			and editor.undo_stack.size()==count+1 and editor.bench.data.blocks.size()==1,
 			"drag in station plane moves both sides once without placing blocks") and ok
+		var moved: Dictionary = editor.hull.frames[fi-1].section[4]
+		var expected := 0.1 if handles.influence.value>0 else 0.0
+		ok = _check(absf(moved.x-neighbor.section[4].x-expected)<0.00001
+			and editor.hull.frames[fi-2]==boundary and absf(editor.hull.frames[fi-1].section[7].x+moved.x)<0.00001,
+			"radius respects half distance, symmetry and boundary") and ok
 		ok = _check(editor.undo() and editor.current_json()==before,"one undo restores exact hull") and ok
+		handles.influence.value = 2*(f.station-neighbor.station)
 	handles.toggle.button_pressed = false
 	return ok
