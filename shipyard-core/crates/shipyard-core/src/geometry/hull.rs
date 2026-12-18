@@ -74,6 +74,8 @@ pub struct Hull {
     pub lofted_shell: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lofted_stringers: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub profiled_keel: bool,
     /// Число делений сетки контура пополам; сечения сохраняют соответствие.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lofted_refinements: Option<u8>,
@@ -95,6 +97,7 @@ impl Hull {
             block_hull: false,
             lofted_shell: None,
             lofted_stringers: false,
+            profiled_keel: false,
             lofted_refinements: None,
             shell_paint: None,
             decks: Vec::new(),

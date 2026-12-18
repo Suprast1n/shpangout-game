@@ -91,6 +91,25 @@ impl Hull {
         self.validate()
     }
 
+    /// Raise the floor at each station while keeping the deck edge fixed.
+    pub fn profile_keel(&mut self, rise: &[f64]) -> Result<()> {
+        if self.lofted_shell != Some(false)
+            || rise.len() != self.frames.len()
+            || rise.iter().any(|v| !(0.0..=0.95).contains(v))
+            || self.frames.iter().any(|f| f.section.len() != 11)
+        {
+            return Err(CoreError::Invalid("проверьте профиль киля"));
+        }
+        for (f, &k) in self.frames.iter_mut().zip(rise) {
+            let top = f.section[5].y;
+            for p in &mut f.section {
+                p.y += (top - p.y) * k;
+            }
+        }
+        self.profiled_keel = true;
+        self.validate()
+    }
+
     pub fn even_frame_spacing(&mut self) -> Result<()> {
         if self.lofted_shell.is_none() || self.frames.len() < 3 {
             return Err(CoreError::Invalid(
@@ -261,6 +280,24 @@ impl Hull {
                     pt(f.section[(j + 1) % f.section.len()]),
                     0.04,
                 );
+            }
+            if self.profiled_keel {
+                let bottom = pt(f.section[0]);
+                if i > 0 {
+                    let aft = &self.frames[i - 1];
+                    let p = aft.section[0];
+                    segment([aft.station, p.x, p.y], bottom, 0.10);
+                }
+                if i == 0 || i + 1 == self.frames.len() {
+                    let j = 5 << self.lofted_refinements.unwrap_or(0);
+                    if let (Some(a), Some(b)) = (
+                        f.section.get(j),
+                        f.section
+                            .get(j + (1 << self.lofted_refinements.unwrap_or(0))),
+                    ) {
+                        segment(bottom, pt(a.lerp(*b, 0.5)), 0.10);
+                    }
+                }
             }
             if self.lofted_stringers && i > 0 {
                 let aft = &self.frames[i - 1];
@@ -455,6 +492,39 @@ mod tests {
             assert!((h.enclosed_volume() - original_volume).abs() < 1e-8);
         }
         assert!(h.refine_lofted_sections().is_err());
+    }
+
+    #[test]
+    fn keel_follows_stations_without_moving_deck() {
+        let mut h = Hull::from_json(include_str!(
+            "../../../../../shipyard-godot/blueprints/empty.json"
+        ))
+        .unwrap();
+        h.shape_shell(ShellSeed {
+            x0: -15.,
+            length: 30.,
+            z: 0.3,
+            height: 2.5,
+            stern: 0.8,
+            beam: 5.,
+            bow: 1.2,
+            count: 21,
+        })
+        .unwrap();
+        let old = h.clone();
+        let mut rise = vec![0.; 21];
+        rise[20] = 0.8;
+        assert!(h.profile_keel(&rise[..20]).is_err());
+        h.profile_keel(&rise).unwrap();
+        assert_eq!(h.frames[20].section[5], old.frames[20].section[5]);
+        assert!((h.frames[20].section[0].y - 2.3).abs() < 1e-8);
+        assert!(h.enclosed_volume() < old.enclosed_volume());
+        assert!(h.lofted_member_load().0 > old.lofted_member_load().0);
+        assert!(
+            Hull::from_json(&h.to_json().unwrap())
+                .unwrap()
+                .profiled_keel
+        );
     }
 
     #[test]

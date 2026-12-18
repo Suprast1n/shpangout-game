@@ -10,6 +10,9 @@ var deck := CheckBox.new()
 var info := Label.new()
 var build := Button.new()
 var shape := Button.new()
+var keel_button := Button.new()
+var curve := preload("res://scripts/bench/keel_curve.gd").new()
+var dialog := ConfirmationDialog.new()
 var seed := {}
 var seed_workbench := {}
 var preview := MeshInstance3D.new()
@@ -64,6 +67,20 @@ func setup(owner_bench, group: FoldableContainer) -> void:
 	shape.tooltip_text="Откроет редактируемые сечения цельного корпуса. Существующие киль и профили останутся."
 	add_child(shape)
 	shape.pressed.connect(_apply_shape)
+	keel_button.text="Линия киля и штевни…"
+	add_child(keel_button)
+	move_child(keel_button,0)
+	bench.add_child(dialog)
+	dialog.title="Проведите линию днища левой кнопкой мыши"
+	dialog.ok_button_text="Построить каркас"
+	dialog.cancel_button_text="Отмена"
+	dialog.add_button("Выпрямить",true,"reset")
+	dialog.custom_action.connect(func(_action):curve.reset())
+	dialog.add_child(curve)
+	keel_button.pressed.connect(func():
+		curve.configure(seed)
+		dialog.popup_centered())
+	dialog.confirmed.connect(_apply_curve)
 	formed_hint.text="Нажмите «Форма в 3D» и тяните точки шпангоута. Шаг и симметрия задаются в «Сечении»."
 	formed_hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	add_child(formed_hint)
@@ -89,6 +106,7 @@ func refresh() -> void:
 	preview.mesh=null
 	parts.clear()
 	shape.disabled=true
+	keel_button.disabled=true
 	seed.clear()
 	if bench != null:
 		var formed: bool = bench.preview_hull.has("lofted_shell")
@@ -150,6 +168,8 @@ func refresh() -> void:
 		if not existing:
 			Select.paste(seed_workbench,{"blocks":[parts[0]],"links":[]},start)
 		shape.disabled=false
+		keel_button.disabled=existing
+		keel_button.tooltip_text="Начните без прямого киля" if existing else "Нарисовать профиль до установки шпангоутов"
 		shape.tooltip_text="Откроет редактируемые сечения цельного корпуса. Существующий киль останется."
 	else:
 		shape.tooltip_text="Нужен киль на диаметральной плоскости и стапель без блочных стенок."
@@ -174,6 +194,7 @@ func refresh() -> void:
 	var limit := AABB(Vector3(-floorf(dock.x/2),-floorf(dock.y/2),0),dock)
 	if not limit.has_point(bounds.position) or bounds.end.max(limit.end)!=limit.end:
 		shape.disabled=true
+		keel_button.disabled=true
 		info.text="Каркас выходит за габариты верфи."
 		return
 	info.text=("Рамы: %d  ·  Детали: %d  ·  " % [count,parts.size()])+("на киле" if existing else "с килем")
@@ -200,3 +221,8 @@ func _apply_shape() -> void:
 	refresh()
 	if not shape.disabled:
 		bench.edit_requested.emit({"kind":"shell_seed","seed":seed,"workbench":seed_workbench})
+
+func _apply_curve() -> void:
+	refresh()
+	if not keel_button.disabled and seed.count==curve.rise.size():
+		bench.edit_requested.emit({"kind":"shell_seed","seed":seed,"workbench":bench.data,"keel_rise":curve.rise})

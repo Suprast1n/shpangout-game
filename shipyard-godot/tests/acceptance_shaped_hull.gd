@@ -30,6 +30,27 @@ func run() -> void:
 	var frames = bench.frames
 	frames.fold.folded=false
 	frames.refresh()
+	frames.keel_button.pressed.emit()
+	await tree.process_frame
+	var curve = frames.curve
+	var press := InputEventMouseButton.new()
+	press.button_index = MOUSE_BUTTON_LEFT
+	press.pressed = true
+	press.position = Vector2(curve.size.x-24,36+(curve.size.y-78)*0.25)
+	curve._gui_input(press)
+	frames.dialog.hide()
+	frames.dialog.confirmed.emit()
+	if not _check(editor.hull.get("profiled_keel",false) and bench.data.blocks.is_empty()
+			and editor.hull.frames[-1].section[0].y>editor.hull.frames[0].section[0].y
+			and bench.stage.frame_profiles.get_child_count()==2,"draw keel before building frames without duplicate straight block"):
+		printerr(editor._status.text)
+		tree.quit(1)
+		return
+	editor.plate_button.pressed.emit()
+	ok = _check(not editor.refresh_panel().is_empty() and editor.undo() and editor.undo(),"plate curved frame and undo to empty slipway") and ok
+	editor._set_mode(4)
+	frames.fold.folded=false
+	frames.refresh()
 	frames.shape.pressed.emit()
 	if not _check(editor.hull.get("lofted_shell")==false and editor.hull.frames.size()>4 and
 			bench.data.blocks.size()==1 and bench.data.blocks[0].kind=="keel","one keel and editable stations"):

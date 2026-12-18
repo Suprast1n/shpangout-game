@@ -36,11 +36,19 @@ func rebuild(hull: Dictionary) -> void:
 		child.queue_free()
 	if not hull.has("lofted_shell"):
 		return
+	var keel: Array[Transform3D] = []
 	var ribs: Array[Transform3D] = []
 	var stringers: Array[Transform3D] = []
 	var frames: Array = hull.frames
 	for i in frames.size():
 		var f: Dictionary = frames[i]
+		if hull.get("profiled_keel",false):
+			if i>0:
+				keel.append(_segment(point(frames[i-1],0),point(f,0),0.10))
+			if i==0 or i==frames.size()-1:
+				var stride := 1 << int(hull.get("lofted_refinements",0))
+				if f.section.size()>6*stride:
+					keel.append(_segment(point(f,0),point(f,5*stride).lerp(point(f,6*stride),0.5),0.10))
 		for j in f.section.size():
 			ribs.append(_segment(point(f,j),point(f,(j+1)%f.section.size()),0.04))
 		if i>0 and hull.get("lofted_stringers",false):
@@ -48,5 +56,6 @@ func rebuild(hull: Dictionary) -> void:
 				var j: int = row << int(hull.get("lofted_refinements",0))
 				if j<f.section.size():
 					stringers.append(_segment(point(frames[i-1],j),point(f,j),0.035))
+	_batch(keel,Color("ed993e"))
 	_batch(ribs,Color("3b728d"))
 	_batch(stringers,Color("8da5a2"))

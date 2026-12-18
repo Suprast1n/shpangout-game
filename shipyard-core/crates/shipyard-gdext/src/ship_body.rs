@@ -1317,6 +1317,16 @@ impl ShipSim {
                     self.last_error = e.to_string();
                     return GString::new();
                 }
+                if let Some(profile) = edit.get("keel_rise") {
+                    let Ok(rise) = serde_json::from_value::<Vec<f64>>(profile.clone()) else {
+                        self.last_error = "Некорректная линия киля".into();
+                        return GString::new();
+                    };
+                    if let Err(e) = hull.profile_keel(&rise) {
+                        self.last_error = e.to_string();
+                        return GString::new();
+                    }
+                }
             }
             "deck_set" => {
                 let Some(i)=edit["index"].as_u64().map(|n| n as usize).filter(|&i| i<=hull.decks.len() && i<8) else {
