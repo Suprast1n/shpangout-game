@@ -5,7 +5,7 @@ render_mode unshaded, cull_disabled, fog_disabled;
 #include "res://shaders/loft_volume.gdshaderinc"
 
 uniform float sim_time = 0.0;
-uniform bool onboard = false;
+uniform bool surface_only = true;
 varying vec3 local;
 varying float roof;
 
@@ -49,8 +49,8 @@ void fragment() {
 		ALBEDO = mix(vec3(0.006,0.23,0.42),vec3(0.028,0.49,0.65),waves)
 			+ vec3(0.16,0.25,0.26)*shine;
 	} else {
-		// В осмотре нужны боковые грани объёма, при прогулке это не поверхность воды.
-		if (onboard) { discard; }
+		// В осмотре нужны боковые грани объёма, в обычном виде и при прогулке это не поверхность воды.
+		if (surface_only) { discard; }
 		// У заполненной до потолка ячейки нет свободной кромки на потолке.
 		float depth = mix(max(0.0,UV.x),0.18,roof);
 		float rim = 1.0 - smoothstep(0.0,max(0.035,fwidth(depth)*1.5),depth);

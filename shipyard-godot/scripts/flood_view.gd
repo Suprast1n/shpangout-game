@@ -16,6 +16,8 @@ var painted := ShaderMaterial.new()
 var original: Material
 var last_tick := -1
 var strength_visible := false
+var _onboard := false
+var _outside_surface := false
 var trial
 
 func setup(scene, panels: Array) -> void:
@@ -77,16 +79,27 @@ func controls(container: VBoxContainer) -> void:
 	container.add_child(balance)
 
 func show_onboard(on: bool) -> void:
-	water.set_shader_parameter("onboard",on)
-	# Изнутри оставляем саму воду, но не включаем рентген обшивки и разрез.
-	visible = (on or button.button_pressed) and trial.ship.has_flooding() and not trial.ship.is_broken()
+	_onboard=on
+	_sync_mode()
+
+func show_outside_surface(on: bool) -> void:
+	_outside_surface=on
+	_sync_mode()
+
+func _sync_mode() -> void:
+	# Этот режим оставляет только зеркало воды и струи, без стенок
+	# расчётных ячеек. Обычная непрозрачная обшивка скрывает их от камеры.
+	var inspect := button.button_pressed
+	water.set_shader_parameter("surface_only",not inspect)
+	visible=(_onboard or _outside_surface or inspect) and trial.ship.has_flooding() and not trial.ship.is_broken()
 	if not visible:
-		mesh = null
-		last_tick = -1
+		mesh=null
+		last_tick=-1
 	else:
 		refresh(true)
 
 func clear_view() -> void:
+	_outside_surface=false
 	button.button_pressed=false
 	button.disabled=true
 	show_onboard(false)
@@ -95,7 +108,6 @@ func _toggle(on: bool) -> void:
 	if on and (not trial.ship.has_flooding() or trial.ship.is_broken()):
 		button.set_pressed_no_signal(false)
 		return
-	visible=on
 	pause.visible=on
 	gauge.visible=on
 	section.hide()
@@ -109,24 +121,29 @@ func _toggle(on: bool) -> void:
 	trial.strength_panel.visible=false if on else strength_visible
 	trial.get_node("HUD/Panel").visible=not on
 	panel.position.x=16 if on else 394
+	_sync_mode()
 	if on:
 		trial._update_hud()
-	else:
-		mesh=null
-		last_tick=-1
 
 func refresh(force := false) -> void:
 	if not visible:
+		return
+	if trial.ship.is_broken():
+		_sync_mode()
 		return
 	pause.text="Пауза" if trial.ship.can_process() else "Пуск"
 	var tick: int = trial.ship.tick()
 	var seconds: float = trial.ship.simulation_time()
 	water.set_shader_parameter("sim_time",seconds)
-	# Обновление по модельным тикам. На паузе меш сохраняется.
-	if not force and tick-last_tick<4 and tick>=last_tick:
+	# Обычному дальнему виду достаточно 10 обновлений в секунду модели.
+	# При прогулке и осмотре сохраняем прежний темп. Сухой меш не строим.
+	var interval := 4 if _onboard or button.button_pressed else 12
+	if not force and tick-last_tick<interval and tick>=last_tick:
 		return
-	if tick!=last_tick:
-		mesh=trial.ship.flood_mesh()
-		last_tick=tick
-	var volume: float = trial.ship.flood_volume_m3()
-	gauge.text="%02d:%04.1f    ·    %.3f м³" % [floori(seconds/60.0),fmod(seconds,60.0),volume]
+	if tick!=last_tick or button.button_pressed:
+		var volume: float = trial.ship.flood_volume_m3()
+		if tick!=last_tick:
+			mesh=trial.ship.flood_mesh() if volume>0.00000001 else null
+			last_tick=tick
+		if button.button_pressed:
+			gauge.text="%02d:%04.1f    ·    %.3f м³" % [floori(seconds/60.0),fmod(seconds,60.0),volume]

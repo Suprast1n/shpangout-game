@@ -81,5 +81,24 @@ func run() -> void:
 	ok = _expect(first>=0 and trial.ship.flood_volume_m3()>1.0 and
 		trial.inside.mesh!=null and _delta(dry,flooded)>0.1,
 		"a real breach shows water over the previously dry floor") and ok
+	# Обычная камера, без прогулки и прозрачной обшивки. Смотрим
+	# на то же зеркало воды, как через открытый участок сверху.
+	walker.stop()
+	var orbit: Camera3D = trial.get_node("Camera")
+	orbit.set_process(false)
+	orbit.global_transform=view.global_transform
+	orbit.global_position=trial.hull.to_global(Vector3(-17.,4.0,0.8))
+	orbit.make_current()
+	var exterior: Color = await _pixel()
+	var exterior_visible: bool = trial.inside.visible
+	trial.inside.hide()
+	var unrendered: Color = await _pixel()
+	trial.inside.visible=exterior_visible
+	print("WATER RENDER: exterior/without mesh ",exterior," / ",unrendered,
+		"; visible: ",exterior_visible,"; original material: ",trial.hull.material_override==trial.inside.original)
+	ok = _expect(not trial.inside.button.button_pressed and not walker.active and
+		trial.inside.visible and trial.hull.material_override==trial.inside.original and
+		_delta(unrendered,exterior)>0.1,
+		"normal camera sees flood water without x-ray or walking") and ok
 	print("ACCEPTANCE WATER RENDER: ","PASS" if ok else "FAIL")
 	tree.quit(0 if ok else 1)

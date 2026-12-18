@@ -95,6 +95,7 @@ func _ready() -> void:
 	if not design.is_empty():
 		sea_mask.build(ship.flood_render_boxes())
 		_sync_sea_mask(true)
+	inside.show_outside_surface(design.get("lofted_shell",false) or design.get("block_hull",false))
 	if design.has("workbench"):
 		var spans := preload("res://scripts/bench/span_mesh.gd").new()
 		hull.add_child(spans)
