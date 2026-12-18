@@ -29,6 +29,9 @@ var symmetry: bool = true
 
 var _scale: float = 20.0                  ## px/м
 var _origin: Vector2 = Vector2.ZERO       ## экранные координаты мирового (0,0)
+var neighbors := false
+var section_scale := 0.0
+var section_center := Vector2.ZERO
 var _dragging := false
 var _drag_point: int = -1
 
@@ -40,6 +43,7 @@ var deck_tools := false
 var _deck_handle := -1
 
 func _ready() -> void:
+	focus_mode = Control.FOCUS_CLICK
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	custom_minimum_size = Vector2(320, 240)
 
@@ -51,7 +55,11 @@ func _draw() -> void:
 		draw_string(ThemeDB.fallback_font, Vector2(16, 32), "Чертёж не загружен",
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 14, INK)
 		return
-	_fit(frames)
+	if mode==Mode.BODY and section_scale>0.0:
+		_scale=section_scale
+		_origin=size*0.5-Vector2(section_center.x,-section_center.y)*_scale
+	else:
+		_fit(frames)
 	_draw_grid()
 	match mode:
 		Mode.BODY:
@@ -64,8 +72,11 @@ func _draw() -> void:
 	var titles := ["Сечение (корпусной план)", "Бок (профиль)", "Полуширота"]
 	draw_string(ThemeDB.fallback_font, Vector2(12, 20), titles[mode],
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 14, INK)
+	var hint := "ЛКМ — выбрать шпангоут, тянуть точку"
+	if mode==Mode.BODY and neighbors:
+		hint="Тяните точки шпангоута №%d · соседи для сравнения" % selected_frame
 	draw_string(ThemeDB.fallback_font, Vector2(12, size.y - 10),
-		"ЛКМ: выбрать шпангоут, тянуть точку · снап %s м · сетка в метрах" % String.num(snap_step,2),
+		"%s · снап %s м · сетка в метрах" % [hint,String.num(snap_step,2)],
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 11, INK)
 
 
@@ -120,7 +131,7 @@ func _to_world(s: Vector2) -> Vector2:
 func _draw_grid() -> void:
 	# Миллиметровка: мелкий шаг подбирается так, чтобы клетка была ≥ 8 px.
 	var minor := 0.1
-	for s in [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0]:
+	for s in [0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0]:
 		minor = s
 		if s * _scale >= 8.0:
 			break
@@ -181,11 +192,51 @@ func _dashed_world(a: Vector2, b: Vector2, color: Color) -> void:
 		t = t2 + 6.0
 
 
-func _draw_body(frames: Array) -> void:
-	for i in range(frames.size()):
-		if i == selected_frame:
+func fit_section() -> void:
+	section_scale=0.0
+	queue_redraw()
+
+func _zoom(cursor: Vector2, factor: float, frames: Array) -> void:
+	var anchor := _to_world(cursor)
+	var previous := _scale
+	_fit(frames)
+	section_scale=clampf(previous*factor,_scale*0.5,_scale*128.0)
+	_scale=section_scale
+	_origin=cursor-Vector2(anchor.x,-anchor.y)*_scale
+	section_center=_to_world(size*0.5)
+	queue_redraw()
+
+func _draw_neighbors(frames: Array) -> void:
+	for offset in [-1,1]:
+		var index: int=selected_frame+offset
+		if index<0 or index>=frames.size():
 			continue
-		_polyline_world(frames[i].section, FRAME_FAINT, 1.0, true)
+		var previous: bool=offset<0
+		var ink := Color("23578a") if previous else Color("006b52")
+		var points: Array=frames[index].section
+		for i in points.size():
+			var a := _to_screen(_v2(points[i]))
+			var b := _to_screen(_v2(points[(i+1)%points.size()]))
+			if previous:
+				draw_dashed_line(a,b,Color(ink,0.55),2.0,7.0)
+			else:
+				draw_line(a,b,Color(ink,0.55),2.0)
+		var y := 40.0 if previous else 62.0
+		draw_rect(Rect2(8,y-11,182,21),Color(BG,0.9))
+		if previous:
+			draw_dashed_line(Vector2(14,y),Vector2(45,y),ink,2.0,6.0)
+		else:
+			draw_line(Vector2(14,y),Vector2(45,y),ink,2.0)
+		var label := "Предыдущий" if previous else "Следующий"
+		draw_string(ThemeDB.fallback_font,Vector2(52,y+5),"%s №%d" % [label,index],HORIZONTAL_ALIGNMENT_LEFT,-1,13,ink)
+
+func _draw_body(frames: Array) -> void:
+	if neighbors:
+		_draw_neighbors(frames)
+	else:
+		for i in range(frames.size()):
+			if i != selected_frame:
+				_polyline_world(frames[i].section, FRAME_FAINT, 1.0, true)
 	var f: Dictionary = frames[clampi(selected_frame, 0, frames.size() - 1)]
 	_polyline_world(f.section, FRAME_COLOR, 1.5, true)
 	# Ручки точек: при симметрии редактируется правая половина (x ≥ 0).
@@ -298,6 +349,11 @@ func _gui_input(event: InputEvent) -> void:
 	var frames: Array = hull.get("frames", [])
 	if frames.is_empty():
 		return
+	if mode==Mode.BODY and event is InputEventMouseButton and event.button_index in [MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN]:
+		if event.pressed and not _dragging and _deck_handle<0:
+			_zoom(event.position,1.25 if event.button_index==MOUSE_BUTTON_WHEEL_UP else 0.8,frames)
+		accept_event()
+		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
 			_press(event.position, frames)
@@ -325,15 +381,22 @@ func _press(pos: Vector2, frames: Array) -> void:
 				return
 	if mode == Mode.BODY:
 		var f: Dictionary = frames[clampi(selected_frame, 0, frames.size() - 1)]
+		var nearest := 8.0
+		_drag_point=-1
 		for pi in range(f.section.size()):
 			var p: Dictionary = f.section[pi]
 			if symmetry and p.x < -1e-9:
 				continue
-			if _to_screen(_v2(p)).distance_to(pos) <= 8.0:
-				_dragging = true
-				_drag_point = pi
-				edit_started.emit()
-				return
+			var distance := _to_screen(_v2(p)).distance_to(pos)
+			if distance<=nearest:
+				nearest=distance
+				_drag_point=pi
+		if _drag_point>=0:
+			_dragging=true
+			edit_started.emit()
+			return
+		if neighbors:
+			return
 	# Клик мимо ручки — выбор ближайшего шпангоута.
 	var best := -1
 	var best_d := 24.0

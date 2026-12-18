@@ -12,6 +12,10 @@ const ViewScript := preload("res://scripts/blueprint_view.gd")
 var deck_panel := preload("res://scripts/deck_editor.gd").new()
 var deck_button := Button.new()
 var bench := preload("res://scripts/bench/workbench.gd").new()
+var section_tools := HBoxContainer.new()
+var neighbors := CheckButton.new()
+var fit_section := Button.new()
+var drag_before := ""
 var view_choice := OptionButton.new()
 var plate_button := Button.new()
 var shape_view_button := Button.new()
@@ -250,6 +254,16 @@ func _build_ui() -> void:
 	del_b.pressed.connect(remove_frame)
 	frow.add_child(del_b)
 
+	root.add_child(section_tools)
+	fit_section.text="Вписать"
+	fit_section.pressed.connect(func(): _view.fit_section())
+	section_tools.add_child(fit_section)
+	neighbors.text="Выбранный и два соседних"
+	neighbors.toggled.connect(func(on: bool):
+		_view.neighbors=on
+		_view.queue_redraw())
+	section_tools.add_child(neighbors)
+	section_tools.add_child(_lbl("Колесо — масштаб у курсора   ·   Ctrl+Z — отмена   ·   Ctrl+Y — повтор"))
 	var split := HSplitContainer.new()
 	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	split.split_offset = 700
@@ -259,6 +273,7 @@ func _build_ui() -> void:
 	_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_view.edit_started.connect(begin_edit)
+	_view.edit_finished.connect(end_edit)
 	_view.point_dragged.connect(func(fi: int, pi: int, pos: Vector2): move_point(fi, pi, pos, false))
 	_view.frame_clicked.connect(select_frame)
 	_view.deck_height_dragged.connect(_deck_drag)
@@ -395,6 +410,7 @@ func _edit_plan(edit: Dictionary) -> void:
 
 
 func _set_mode(m: int) -> void:
+	section_tools.visible=m==0
 	view_choice.select(m)
 	for control in hull_controls:
 		control.visible = m < 3
@@ -441,6 +457,8 @@ func load_json(json: String) -> bool:
 	hull = JSON.parse_string(canonical)
 	bench.stage.handles.toggle.button_pressed = false
 	deck_panel.applying_new=false
+	_view.fit_section()
+	drag_before=""
 	undo_stack.clear()
 	redo_stack.clear()
 	selected_frame = hull.frames.size() >> 1
@@ -486,12 +504,37 @@ func set_snap(step: float) -> void:
 
 
 func begin_edit() -> void:
-	_push_undo()
+	drag_before=canonical
+
+func end_edit() -> void:
+	if drag_before!="" and drag_before!=canonical:
+		_record_edit(drag_before)
+	drag_before=""
+
+func _record_edit(previous: String) -> void:
+	undo_stack.append(previous)
+	if undo_stack.size()>UNDO_CAP:
+		undo_stack.pop_front()
+	redo_stack.clear()
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if not event is InputEventKey or not event.pressed or event.echo or not event.ctrl_pressed or event.alt_pressed:
+		return
+	if get_viewport().gui_get_focus_owner() is LineEdit or drag_before!="":
+		return
+	var code: int=event.physical_keycode if event.physical_keycode else event.keycode
+	if code==KEY_Z and not event.shift_pressed:
+		undo()
+	elif code==KEY_Y or (code==KEY_Z and event.shift_pressed):
+		redo()
+	else:
+		return
+	get_viewport().set_input_as_handled()
 
 
 ## Правка точки сечения: снап к сетке (UI), симметрия — зеркальная пара
 ## (семантика mirror_starboard_half ядра). push_snapshot=false — непрерывное
-## перетаскивание (снимок undo уже сделан в begin_edit).
+## перетаскивание (история записывается в end_edit).
 func move_point(fi: int, pi: int, pos: Vector2, push_snapshot: bool = true) -> bool:
 	if ship == null:
 		return false
@@ -508,13 +551,15 @@ func move_point(fi: int, pi: int, pos: Vector2, push_snapshot: bool = true) -> b
 			np.x = 0.0   # точка на ДП движется только вертикально
 		else:
 			np.x = maxf(np.x, 0.0)
-	if push_snapshot:
-		_push_undo()
+	var previous := canonical
 	var edit := {
 		"kind": "point", "frame": fi, "point": pi,
 		"x": np.x, "y": np.y, "symmetry": symmetry,
 	}
-	return _apply_edit(edit)
+	var applied := _apply_edit(edit)
+	if applied and push_snapshot and previous!=canonical:
+		_record_edit(previous)
+	return applied
 
 
 func _on_station(v: float) -> void:
@@ -652,10 +697,7 @@ func _sync_frame_ui() -> void:
 # ---------------- undo/redo (снимки канонического JSON) ----------------
 
 func _push_undo() -> void:
-	undo_stack.append(canonical)
-	if undo_stack.size() > UNDO_CAP:
-		undo_stack.pop_front()
-	redo_stack.clear()
+	_record_edit(canonical)
 
 
 func undo() -> bool:
