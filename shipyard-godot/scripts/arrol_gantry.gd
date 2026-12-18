@@ -13,6 +13,7 @@ var pedestal_transforms: Array[Transform3D] = []
 var base_plate_transforms: Array[Transform3D] = []
 var member_count := 0
 var stairs_count := 0
+var stair_feet := PackedVector3Array()
 var _unit := 1.0
 var _beam := 0.42
 var _groups: Dictionary = {}
@@ -161,6 +162,7 @@ func _stairs(x: float, row_z: float, surface_y: float, slope: float, width: floa
 	for f in [0.24,0.53,0.81]:
 		var p := a.lerp(b,f)
 		_bar(Vector3(p.x,surface_y+slope*(p.x-x),p.z),p,_beam*0.65,STEEL)
+	stair_feet.append(a)
 	stairs_count+=1
 
 

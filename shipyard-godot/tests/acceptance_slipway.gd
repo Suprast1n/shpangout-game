@@ -126,6 +126,31 @@ func clear_stock(stock: Node) -> bool:
 	return true
 
 
+func yard_details_clear(slip: Node3D, workshops: int) -> bool:
+	var details: Node3D=slip.yard_detail
+	var shore: Node3D=slip.riverbank
+	if details.signs.size()!=2 or details.landing_drives.size()!=2:
+		return false
+	if shore.gate_stock.size()!=workshops*2 or shore.workshop_drives.size()!=workshops:
+		return false
+	for i in 2:
+		var label: Label3D=details.signs[i]
+		var sign_at: Vector3=details.sign_centers[i]
+		if label.text!="СТАПЕЛЬ № %d" % (i+2) or sign_at.distance_to(slip.portal.stair_feet[i])>4.1:
+			return false
+		for corridor: Rect2 in slip.stock.service_lanes:
+			if corridor.has_point(Vector2(sign_at.x,sign_at.z)) or corridor.intersects(details.landing_drives[i]):
+				return false
+	for pile: Rect2 in shore.gate_stock:
+		for approach: Rect2 in shore.gate_lanes:
+			if pile.intersects(approach):
+				return false
+		for corridor: Rect2 in slip.stock.service_lanes:
+			if pile.intersects(corridor):
+				return false
+	return true
+
+
 func exercise() -> void:
 	var tree := get_tree()
 	tree.root.size=Vector2i(1600,900)
@@ -158,6 +183,7 @@ func exercise() -> void:
 		slip.portal.member_count>200 and slip.portal.get_child_count()<=6,"two laced bays and stairs rendered in a few batches")
 	small_reserve=slip.yard_reserve
 	check(small_reserve.x>slip.bounds.size.x and small_reserve.y>slip.bounds.size.z,"small hull gets room to prepare around it")
+	check(yard_details_clear(slip,4),"4 workshop gates and 2 stair signs on clear approaches")
 	check(slip.stock.plate_stacks>=4 and slip.stock.beam_bundles==2 and slip.stock.trolley_count==2
 		and clear_stock(slip.stock),"material stock sits on two pads outside both slips")
 	check(slip.riverbank.arms.size()==2 and slip.riverbank.channel_gap>slip.bounds.size.z,
@@ -239,6 +265,7 @@ func exercise() -> void:
 		"liner: three rows of eleven towers frame the two bays")
 	check(slip.yard_reserve.x>=slip.bounds.size.x+8.0 and slip.yard_reserve.y>small_reserve.y
 		and slip.yard_reserve.x>small_reserve.x and clear_stock(slip.stock),"liner automatically gets roomier yard without blocking either span")
+	check(yard_details_clear(slip,8),"8 full-yard workshop drives and sheet piles leave both launch lanes clear")
 	check(slip.stock.plate_stacks>=18 and slip.stock.beam_bundles>=6 and slip.stock.trolley_count>=4
 		and slip.stock.pads[0].size.x>=65.0,"liner yard has a full-length steel yard, not a few scattered props")
 	check(slip.stock.timber_stacks>=4 and slip.stock.plate_types.size()==3 and slip.stock.profile_types.size()==3,

@@ -2,6 +2,11 @@ extends Node3D
 ## Два продолжения берега за краями верфи. Русло и спусковые полосы пусты.
 var arms: Array[Rect2] = []
 var channel_gap := 0.0
+var workshop_drives: Array[Rect2] = []
+var gate_lanes: Array[Rect2] = []
+var gate_stock: Array[Rect2] = []
+var gate_centers := PackedVector3Array()
+const YardDetail := preload("res://scripts/yard_detail.gd")
 const STONE := Color("#6a6b63")
 const TOP := Color("#838278")
 const DAMP := Color("#464c43")
@@ -10,6 +15,10 @@ const WOOD := Color("#54473a")
 const BRICK := Color("#825f4c")
 const ROOF := Color("#435459")
 const DOOR := Color("#58605c")
+const SHEET := Color("#4c5a5d")
+const SHEET_DARK := Color("#3d4c50")
+const SHEET_EDGE := Color("#755947")
+const SKID_WOOD := Color("#887055")
 const WINDOW := Color("#b2b1a1")
 var _groups: Dictionary = {}
 
@@ -68,7 +77,10 @@ func _arm(coast: float, inner: float, side: int, reach: float, depth: float, len
 		var fraction := 0.24+float(i)*(0.16 if length>=100.0 else 0.34)
 		var p := edge_nodes[roundi(fraction*segments)]
 		var z_width := minf(21.0,reach*0.12)
-		_shed(Vector3(p.x+12.0+4.0*(i%2),height,p.z),z_width,7.0+float(i%2)*2.7)
+		var deep := 7.0+float(i%2)*2.7
+		var base := Vector3(p.x+12.0+4.0*(i%2),height,p.z)
+		_shed(base,z_width,deep)
+		_workshop_approach(base-Vector3.RIGHT*deep*0.5,i,side)
 
 
 func _shed(base: Vector3, wide: float, deep: float) -> void:
@@ -87,6 +99,37 @@ func _shed(base: Vector3, wide: float, deep: float) -> void:
 			_box(base+Vector3(-deep*0.5-0.025,2.6,z),Vector3(0.06,0.92,1.18),DOOR)
 			_box(base+Vector3(-deep*0.5-0.071,2.62,z),Vector3(0.04,0.68,0.91),WINDOW)
 			_box(base+Vector3(-deep*0.5-0.10,2.63,z),Vector3(0.05,0.70,0.08),DOOR)
+
+
+func _workshop_approach(gate: Vector3,index: int,side: int) -> void:
+	gate_centers.append(gate)
+	var dimension := Vector2(7.1+float(index%2)*0.65,7.2)
+	var center := Vector2(gate.x-dimension.x*0.5-0.035,gate.z)
+	var drive := YardDetail.make_drive(dimension,float((index+side+1)%2))
+	drive.name="WorkshopDrive%d" % gate_centers.size()
+	drive.position=Vector3(center.x,gate.y+0.025,center.y)
+	add_child(drive)
+	workshop_drives.append(Rect2(center-dimension*0.5,dimension))
+	# Запас для тележки и открывания ворот, без металла в створе.
+	gate_lanes.append(Rect2(Vector2(gate.x-dimension.x,gate.z-1.42),Vector2(dimension.x,2.84)))
+	for end in [-1,1]:
+		var place := Vector3(gate.x-1.45-0.18*index,gate.y,gate.z+float(end)*4.10)
+		_gate_sheets(place,Vector2(2.25+float(index%3)*0.38,3.32+0.24*float(index%2)),
+			8+(index+end+3)%5, float(side*end))
+
+
+func _gate_sheets(base: Vector3,size: Vector2,count: int,turn: float) -> void:
+	gate_stock.append(Rect2(Vector2(base.x,base.z)-size*0.5-Vector2(0.25,0.30),size+Vector2(0.50,0.60)))
+	for skid in [-1.0,1.0]:
+		_box(base+Vector3(skid*size.x*0.32,0.075,0),Vector3(0.22,0.15,size.y*1.08),SKID_WOOD)
+	for i in count:
+		var step := float(i)
+		var wobble := sin(step*2.15)*0.105
+		var p := base+Vector3(wobble,0.179+step*0.054,cos(step*2.18)*0.091)
+		var color := SHEET if i%3==0 else SHEET_DARK
+		_box(p,Vector3(size.x,0.052,size.y-step*0.015),color,turn*0.032)
+		if i%2==0:
+			_box(p+Vector3(-size.x*0.498,0.008,0),Vector3(0.028,0.022,size.y*0.92),SHEET_EDGE,turn*0.032)
 
 
 func _quad(tool: SurfaceTool,a: Vector3,b: Vector3,c: Vector3,d: Vector3,n: Vector3) -> void:

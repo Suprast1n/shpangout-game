@@ -7,6 +7,7 @@ signal river_view_requested(enabled: bool)
 
 const Gantry := preload("res://scripts/arrol_gantry.gd")
 const Stock := preload("res://scripts/shipyard_stock.gd")
+const YardDetail := preload("res://scripts/yard_detail.gd")
 const Riverbank := preload("res://scripts/shipyard_riverbank.gd")
 const LaunchEffects := preload("res://scripts/slipway_effects.gd")
 const YardConcrete := preload("res://shaders/yard_concrete.gdshader")
@@ -31,6 +32,7 @@ var effects := LaunchEffects.new()
 var portal := Gantry.new()
 var stock := Stock.new()
 var riverbank := Riverbank.new()
+var yard_detail := YardDetail.new()
 var foundations := Node3D.new()
 var foundation_y := 0.0
 var river_view := CheckButton.new()
@@ -210,6 +212,9 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 	riverbank.name="Riverbank"
 	add_child(riverbank)
 	riverbank.build(coast_x,outer_left,outer_right,length)
+	yard_detail.name="YardDetails"
+	add_child(yard_detail)
+	yard_detail.build(portal.stair_feet,coast_x,SLOPE,xmax,stock.service_lanes,stock.pads)
 
 
 func far_edge_guide() -> float:
