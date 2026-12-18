@@ -181,6 +181,10 @@ pub struct OpeningDto {
     #[serde(default)]
     pub cracked: bool,
     #[serde(default)]
+    pub operable: bool,
+    #[serde(default)]
+    pub shattered: bool,
+    #[serde(default)]
     pub door_status: Option<String>,
     #[serde(default)]
     pub door_gap_mm: f64,
@@ -630,6 +634,8 @@ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> Floodi
                 effective_area_m2: o.effective_area(),
                 flow_m3s: o.moved,
                 cracked: o.cracked,
+                operable: o.operable,
+                shattered: o.shattered,
                 door_status: o.door_seal.map(|s| {
                     (if o.open {
                         "open"

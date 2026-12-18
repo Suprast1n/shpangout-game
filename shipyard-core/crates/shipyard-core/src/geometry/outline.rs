@@ -4,7 +4,36 @@ use crate::hydrostatics::Vec3;
 use serde::{Deserialize, Serialize};
 type UV = [f64; 2];
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Cut {
+    pub rect: [f64; 4], // centre and radii on the developed panel
+    pub shape: u8,      // ellipse, rectangle, diamond
+    pub fitting: u8,    // open, grille, window, hatch
+    pub mm: f64,
+}
+impl Cut {
+    fn ring(&self) -> Vec<UV> {
+        let [x, y, w, h] = self.rect;
+        match self.shape {
+            1 => vec![
+                [x - w, y - h],
+                [x + w, y - h],
+                [x + w, y + h],
+                [x - w, y + h],
+            ],
+            2 => vec![[x, y - h], [x + w, y], [x, y + h], [x - w, y]],
+            _ => (0..32)
+                .map(|i| {
+                    let a = f64::from(i) * std::f64::consts::TAU / 32.;
+                    [x + w * a.cos(), y + h * a.sin()]
+                })
+                .collect(),
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Outline {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cuts: Vec<Cut>,
     pub corners: Vec<UV>,
     pub port: Option<[f64; 4]>,
 }
@@ -26,6 +55,23 @@ impl Outline {
                     self.corners[(i + 1) % n],
                     self.corners[(i + 2) % n],
                 ) > 1e-6
+            })
+            && self.cuts.len() <= 8
+            && (self.port.is_none() || self.cuts.is_empty())
+            && self.cuts.iter().enumerate().all(|(i, c)| {
+                let [x, y, w, h] = c.rect;
+                c.fitting <= 3
+                    && c.shape <= 2
+                    && (1.0..=50.).contains(&c.mm)
+                    && w > 0.
+                    && h > 0.
+                    && c.ring().iter().all(|&p| {
+                        (0..n).all(|j| side(self.corners[j], self.corners[(j + 1) % n], p) > 1e-8)
+                    })
+                    && self.cuts[..i].iter().all(|q| {
+                        let [a, b, u, v] = q.rect;
+                        (a - x).abs() > w + u || (b - y).abs() > h + v
+                    })
             })
             && self.port.map_or(true, |[x, y, w, h]| {
                 w > 0.
@@ -77,8 +123,31 @@ fn clip(mut poly: Vec<V>, edges: &[UV]) -> (Vec<V>, Vec<Vec<V>>) {
     }
     (poly, outside)
 }
+#[derive(Default)]
+pub(crate) struct Fixture {
+    pub area: f64,
+    pub moment: Vec3,
+    pub kind: u8,
+    pub mm: f64,
+}
+type Fixtures = std::collections::BTreeMap<(usize, usize), Fixture>;
 impl Hull {
-    pub(super) fn trimmed(&self, mut mesh: LoftMesh, holes: bool) -> LoftMesh {
+    pub(crate) fn fixtures(&self) -> crate::Result<Fixtures> {
+        let mut items = Fixtures::new();
+        if self
+            .outlines
+            .values()
+            .any(|o| o.cuts.iter().any(|c| c.fitting != 0))
+        {
+            self.cut_mesh(super::loft::full_skin(self, 24)?, true, &mut items);
+        }
+        Ok(items)
+    }
+
+    pub(super) fn trimmed(&self, mesh: LoftMesh, holes: bool) -> LoftMesh {
+        self.cut_mesh(mesh, holes, &mut Fixtures::new())
+    }
+    fn cut_mesh(&self, mut mesh: LoftMesh, holes: bool, items: &mut Fixtures) -> LoftMesh {
         let n = self.frames[0].section.len();
         let stride = 1usize << self.lofted_refinements.unwrap_or(0);
         let original = std::mem::take(&mut mesh.indices);
@@ -100,7 +169,7 @@ impl Hull {
                     }
                 });
                 let (inside, mut removed) = clip(tri.to_vec(), &shape.corners);
-                let kept = if let Some([x, y, w, h]) = shape.port {
+                let mut kept = if let Some([x, y, w, h]) = shape.port {
                     let ring: Vec<_> = (0..32)
                         .map(|i| {
                             let angle = f64::from(i) * std::f64::consts::TAU / 32.;
@@ -113,6 +182,40 @@ impl Hull {
                 } else {
                     vec![inside]
                 };
+                for (id, cut) in shape.cuts.iter().enumerate() {
+                    let ring = cut.ring();
+                    let [x, y, w, h] = cut.rect;
+                    let mut next = Vec::new();
+                    for poly in kept {
+                        if (0..2).any(|axis| {
+                            let c = [x, y][axis];
+                            let r = [w, h][axis];
+                            poly.iter().all(|v| v.uv[axis] <= c - r)
+                                || poly.iter().all(|v| v.uv[axis] >= c + r)
+                        }) {
+                            next.push(poly);
+                            continue;
+                        }
+                        let (inside, out) = clip(poly, &ring);
+                        next.extend(out);
+                        if cut.fitting == 0 {
+                            removed.push(inside);
+                        } else if holes {
+                            for j in 2..inside.len() {
+                                let (a, b, c) = (inside[0].p, inside[j - 1].p, inside[j].p);
+                                let area = (b - a).cross(&(c - a)).norm() * 0.5;
+                                if area > 1e-10 {
+                                    let f = items.entry((key, id)).or_default();
+                                    f.area += area;
+                                    f.moment += (a + b + c) * (area / 3.);
+                                    f.kind = cut.fitting;
+                                    f.mm = cut.mm;
+                                }
+                            }
+                        }
+                    }
+                    kept = next;
+                }
                 for poly in if holes { removed } else { kept } {
                     for j in 2..poly.len() {
                         let [u, v, w] = [poly[0].p, poly[j - 1].p, poly[j].p];
@@ -140,6 +243,80 @@ mod tests {
     use super::*;
     use crate::{flooding::FloodingNetwork, geometry::loft_skin};
     #[test]
+    fn fixtures_share_pressure_and_preserve_the_opening_area() {
+        let mut h = Hull::from_json(include_str!(
+            "../../../../../shipyard-godot/blueprints/empty.json"
+        ))
+        .unwrap();
+        h.shape_shell(crate::geometry::ShellSeed {
+            x0: -6.,
+            length: 12.,
+            z: 0.3,
+            height: 2.5,
+            stern: 2.,
+            beam: 5.,
+            bow: 1.,
+            count: 9,
+        })
+        .unwrap();
+        h.lofted_shell = Some(true);
+        let mut flows = Vec::new();
+        for kind in 0..4 {
+            h.outlines.insert(
+                33,
+                Outline {
+                    corners: vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]],
+                    port: None,
+                    cuts: vec![Cut {
+                        shape: 1,
+                        fitting: kind,
+                        rect: [0.5, 0.5, 0.15, 0.15],
+                        mm: 6.,
+                    }],
+                },
+            );
+            let mut net = FloodingNetwork::from_design(&h, 0.7).unwrap();
+            net.step(1. / 120.);
+            flows.push(net.total_water());
+            if kind >= 2 {
+                assert_eq!(net.total_water(), 0.);
+                let idx = net
+                    .openings
+                    .iter()
+                    .position(|o| o.name.ends_with("33.0"))
+                    .unwrap();
+                net.openings[idx].open = true;
+                net.step(1. / 120.);
+                assert!(net.total_water() > 0.);
+            }
+            if kind == 2 {
+                let mut medium = FloodingNetwork::from_design(&h, 1.3).unwrap();
+                medium.step(1. / 120.);
+                assert!(medium.openings.iter().any(|o| o.cracked && !o.open));
+                let mut deep = FloodingNetwork::from_design(&h, 2.4).unwrap();
+                deep.step(1. / 120.);
+                assert!(deep.openings.iter().any(|o| o.shattered && o.open));
+                h.outlines.get_mut(&33).unwrap().cuts[0].mm = 12.;
+                let mut thick = FloodingNetwork::from_design(&h, 2.4).unwrap();
+                thick.step(1. / 120.);
+                assert!(!thick.openings.iter().any(|o| o.cracked));
+            }
+        }
+        println!("flow per tick {flows:?}");
+        assert!(flows[0] > 0. && flows[1] > 0.);
+        let o = h.outlines.get_mut(&33).unwrap();
+        o.cuts.push(Cut {
+            shape: 2,
+            fitting: 2,
+            rect: [0.85, 0.5, 0.08, 0.1],
+            mm: 10.,
+        });
+        assert!(o.valid());
+        assert_eq!(h.fixtures().unwrap().len(), 2);
+        h.outlines.get_mut(&33).unwrap().cuts[1].rect[0] = 0.5;
+        assert!(h.validate().is_err());
+    }
+    #[test]
     fn cut_and_metal_partition_the_same_curved_surface() {
         let mut h = Hull::from_json(include_str!(
             "../../../../../shipyard-godot/blueprints/empty.json"
@@ -165,6 +342,7 @@ mod tests {
             vec![[0., 0.], [1., 0.], [0.8, 1.], [0.2, 1.]],
         ] {
             let shape = Outline {
+                cuts: vec![],
                 corners,
                 port: Some([0.3, 0.25, 0.08, 0.1]),
             };

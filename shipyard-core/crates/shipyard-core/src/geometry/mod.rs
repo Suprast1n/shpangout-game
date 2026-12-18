@@ -14,7 +14,7 @@ pub use workbench::{Block, Channel, Component, Link, Workbench, GRID};
 mod loft;
 mod outline;
 mod plating;
-pub use outline::Outline;
+pub use outline::{Cut, Outline};
 mod shell;
 pub use shell::ShellSeed;
 mod part;

@@ -68,6 +68,7 @@ func _ready() -> void:
 	ocean.mesh = ocean.mesh.duplicate()
 	ocean.mesh.material = ocean.mesh.material.duplicate()
 	hull.add_child(blocks)
+	hull.add_child(fittings)
 	legacy_hull_skin=hull.material_override
 	var design: Dictionary = {} if TrialSession.blueprint.is_empty() else JSON.parse_string(TrialSession.blueprint)
 	if not design.get("block_hull",false):
@@ -83,6 +84,7 @@ func _ready() -> void:
 		hull.add_child(profiles)
 		profiles.name="LoftMembers"
 		profiles.rebuild(design)
+		fittings.rebuild(design)
 	if design.has("workbench"):
 		flood_plan.panels=design.workbench.blocks.filter(func(b):return b.kind in ["solid","block"])
 	hull.add_child(inside)
@@ -172,6 +174,7 @@ func _sync_sea_mask(bind: bool = false) -> void:
 	if sea_mask.count > 0:
 		mat.set_shader_parameter("ship_world_to_local",hull.global_transform.affine_inverse())
 
+var fittings := preload("res://scripts/bench/fixtures.gd").new()
 var skin_steel: ShaderMaterial
 var initial_wear := 0.0
 var last_hit_json := ""
@@ -475,7 +478,7 @@ func _rebuild_opening_rows(openings: Array) -> void:
 			row.add_child(name_l)
 			row.add_child(st)
 			row.add_child(patch)
-		elif kind in ["door", "hatch", "valve", "vent"]:
+		elif kind in ["door", "hatch", "valve", "vent"] or o.get("operable",false):
 			btn = Button.new()
 			btn.pressed.connect(_on_opening.bind(idx, kind, bool(o.get("open", false))))
 			row.add_child(name_l)
@@ -600,6 +603,7 @@ func _update_dcc(s: Dictionary) -> void:
 		if c.get("bulkhead_load", 0.0) > 0.0:
 			row["info"].text += " · ПБ %.0f%%" % (c.bulkhead_load * 100.0)
 
+	fittings.sync(f.get("openings",[]))
 	blocks.update_joints(f.get("openings",[]))
 	onboard.set_openings(f.get("openings",[]))
 	var openings: Array = f.get("openings", []).filter(func(o): return o.kind not in ["passage", "gunwale"])
@@ -615,7 +619,7 @@ func _update_dcc(s: Dictionary) -> void:
 			row["state"].text = "заделана" if pf <= 0.0 else ("×%.2f" % pf if pf < 1.0 else "открыта")
 			row["patch"].text = "Снять пластырь" if pf < 1.0 else "Пластырь ×0.3"
 			_rebind(row["patch"].pressed, _on_patch.bind(idx, pf))
-		elif row["kind"] in ["door", "hatch", "valve", "vent"]:
+		elif row["kind"] in ["door", "hatch", "valve", "vent"] or o.get("operable",false):
 			row["state"].text = "открыта" if is_open else "закрыта"
 			match o.get("door_status"):
 				"cabin":
@@ -625,6 +629,9 @@ func _update_dcc(s: Dictionary) -> void:
 				"jammed":
 					row["state"].text = "перекос · %.0f мм" % o.door_gap_mm
 			row["button"].text = "Закрыть" if is_open else "Открыть"
+			if o.get("operable",false):
+				row["button"].disabled=o.get("shattered",false)
+				row["state"].text="выбито" if o.get("shattered",false) else ("открыто" if is_open else ("трещина" if o.cracked else "закрыто"))
 			_rebind(row["button"].pressed, _on_opening.bind(idx, row["kind"], is_open))
 		elif row["kind"] == "window":
 			row["state"].text = "выбито" if is_open else ("трещина" if o.get("cracked", false) else "целое")

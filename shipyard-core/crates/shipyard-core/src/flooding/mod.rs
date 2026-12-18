@@ -294,6 +294,10 @@ pub struct Opening {
     #[serde(default)]
     pub cracked: bool,
     #[serde(default)]
+    pub operable: bool,
+    #[serde(default)]
+    pub shattered: bool,
+    #[serde(default)]
     pub component_id: Option<u32>,
     #[serde(skip)]
     pub wave: f64,
@@ -332,6 +336,8 @@ impl Opening {
             glazing_pa: None,
             door_seal: None,
             cracked: false,
+            operable: false,
+            shattered: false,
             component_id: None,
             wave: 0.,
             moved: 0.,

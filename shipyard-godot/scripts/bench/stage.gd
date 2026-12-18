@@ -12,6 +12,7 @@ var skin := ShaderMaterial.new()
 var opaque := ShaderMaterial.new()
 var guides := MeshInstance3D.new()
 var decks := preload("res://scripts/deck_surface.gd").new()
+var fittings := preload("res://scripts/bench/fixtures.gd").new()
 var frame_profiles := preload("res://scripts/bench/loft_members.gd").new()
 var grid := MeshInstance3D.new()
 var ghost := MeshInstance3D.new()
@@ -67,7 +68,7 @@ func _ready() -> void:
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-48,-34,0)
 	sun.light_energy = 1.24
-	for node in [camera,sun,shell,model,grid,guides,decks,frame_profiles,ghost,selected,links,dots,marks]:
+	for node in [camera,sun,shell,model,grid,guides,decks,fittings,frame_profiles,ghost,selected,links,dots,marks]:
 		viewport.add_child(node)
 	var shader := Shader.new()
 	shader.code = """
@@ -224,6 +225,7 @@ func set_cladding_visible(visible_in_editor: bool) -> void:
 func geometry(hull: Dictionary, mesh: ArrayMesh) -> void:
 	shell.mesh = mesh
 	frame_profiles.rebuild(hull)
+	fittings.rebuild(hull)
 	is_shell_preview = hull.has("lofted_shell") and not hull.lofted_shell
 	has_steel_shell = not is_shell_preview and mesh != null and not hull.frames.is_empty() and hull.frames.all(
 		func(f): return f.get("material",{}).get("name","") == "Сталь")

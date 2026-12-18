@@ -38,6 +38,9 @@ impl Order {
         match self {
             Order::SetOpening { index, open } => {
                 let o = net.openings.get_mut(*index)?;
+                if o.shattered {
+                    return None;
+                }
                 o.open = *open;
                 let name = o.name.clone();
                 if let Some(id) = o.component_id {

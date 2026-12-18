@@ -145,6 +145,7 @@ impl FloodingNetwork {
                         pressure * 0.001
                     ),
                 ));
+                self.openings[k].shattered = true;
                 self.openings[k].open = true;
             }
         }

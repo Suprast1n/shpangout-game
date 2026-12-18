@@ -403,7 +403,12 @@ impl FloodingNetwork {
                 }
             }
         }
-        for ([x, y, z], area) in hull.sheet_holes()? {
+        let fittings = hull.fixtures()?;
+        let holes = hull.sheet_holes()?.into_iter().map(|(p, a)| (p, a, None));
+        let mounted = fittings
+            .iter()
+            .map(|(id, f)| ((f.moment / f.area).into(), f.area, Some((id, f))));
+        for ([x, y, z], area, item) in holes.chain(mounted) {
             let distance = |c: &Compartment| {
                 let dx = (x - x.clamp(c.x_start, c.x_start + c.length)).abs();
                 let dy = ((y - c.y_center).abs() - c.breadth * 0.5).max(0.);
@@ -416,7 +421,30 @@ impl FloodingNetwork {
                 .enumerate()
                 .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))
             {
-                let k = net.breach(id, area, z);
+                let k = if let Some((key, f)) = item {
+                    let (name, kind) = match f.kind {
+                        2 => ("Окно", Kind::Window),
+                        3 => ("Люк", Kind::Hatch),
+                        _ => ("Решётка", Kind::Passage),
+                    };
+                    let mut o = Opening::new(
+                        format!("{name} {}.{}", key.0, key.1),
+                        Port::Sea,
+                        Port::Compartment(id),
+                        area,
+                        z,
+                        kind,
+                    );
+                    o.open = f.kind == 1;
+                    if f.kind == 2 {
+                        let scale = (f.mm / 6.).powi(2);
+                        o.glazing_pa = Some([6500. * scale, 18000. * scale]);
+                        o.operable = true;
+                    }
+                    net.add_opening(o)
+                } else {
+                    net.breach(id, area, z)
+                };
                 net.openings[k].xy = Some([x, y]);
             }
         }

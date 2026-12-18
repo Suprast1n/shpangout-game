@@ -368,6 +368,20 @@ impl Hull {
                 *sum += m * p / 3.;
             }
         }
+        if let Ok(items) = self.fixtures() {
+            for f in items.values() {
+                let density = match f.kind {
+                    2 => 2500.,
+                    3 => 7850.,
+                    _ => 0.,
+                } * f.mm
+                    * 0.001;
+                mass += density * f.area;
+                for (sum, m) in moment.iter_mut().zip(f.moment.iter()) {
+                    *sum += density * m;
+                }
+            }
+        }
         // Тонкостенная оболочка; при различной толщине соседних станций
         // треугольник получает среднюю поверхностную плотность.
         (mass, moment)

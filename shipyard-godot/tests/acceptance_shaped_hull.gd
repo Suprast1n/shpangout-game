@@ -244,6 +244,18 @@ func run() -> void:
 		"size":[200,130,10],"axes":[1,2,3]},true)
 	data.blocks.append(floor)
 	bench._commit(data)
+	cutter.edit(Vector2i(4,7),handles)
+	cutter._preset("Целый")
+	for kind in [2,3]:
+		cutter._add()
+		cutter.fitting.select(kind)
+		cutter.shape.select(kind-2)
+		cutter.breadth.value=8
+		cutter.diameter.value=8
+		cutter._update()
+	cutter.dialog.hide()
+	cutter._apply()
+	ok = _check(bench.stage.fittings.leaves.size()==2,"two covers on one plate") and ok
 	var launched: String = editor.current_json()
 	editor.find_child("LaunchAndWalk",true,false).pressed.emit()
 	if tree.current_scene==editor:
@@ -271,6 +283,16 @@ func run() -> void:
 	trial._steel_state()
 	var dent: Vector4 = trial.skin_steel.get_shader_parameter("dent")
 	ok = _check(hit and dent.is_equal_approx(Vector4(0,2.5,1.5,1)),"last impact reaches plating in ship coordinates") and ok
+	var mounted: Array = JSON.parse_string(trial.ship.flooding_report()).openings.filter(
+		func(o): return o.name in ["Окно 51.0","Люк 51.1"])
+	ok = _check(mounted.size()==2,"both covers survive launch") and ok
+	for opened in [true,false]:
+		for o in mounted:
+			ok = _check(trial.ship.order_opening(int(o.index),opened,0.0),"operate cover") and ok
+		trial.ship.advance_ticks(2)
+		trial._update_hud()
+		for o in mounted:
+			ok = _check(trial.fittings.leaves[o.name].visible!=opened,"visible cover follows order") and ok
 	print("ACCEPTANCE SHAPED HULL: ","PASS" if ok else "FAIL")
 	tree.quit(0 if ok else 1)
 

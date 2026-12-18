@@ -519,10 +519,8 @@ impl ShipWorld {
         match order {
             Order::SetOpening { index, .. } => {
                 if net.openings.get(index).is_some_and(|o| {
-                    matches!(
-                        o.kind,
-                        OpeningKind::Window | OpeningKind::Gunwale | OpeningKind::Passage
-                    )
+                    matches!(o.kind, OpeningKind::Gunwale | OpeningKind::Passage)
+                        || (o.kind == OpeningKind::Window && (!o.operable || o.shattered))
                 }) {
                     return Err(CoreError::Invalid("у проёма нет управляемой створки"));
                 }
