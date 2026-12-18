@@ -7,6 +7,7 @@ var joints := {}
 var cache := {}
 var material := ShaderMaterial.new()
 var rebuilt := 0
+var glass := ShaderMaterial.new()
 var translucent := ShaderMaterial.new()
 
 static func xyz(v: Array) -> Vector3i:
@@ -61,9 +62,14 @@ void fragment() {
 	var see_through := Shader.new()
 	see_through.code = shader.code.replace("ROUGHNESS = 0.63;", "ROUGHNESS = 0.63; ALPHA = 0.2;")
 	translucent.shader = see_through
+	var pane := Shader.new()
+	pane.code = shader.code.replace("ROUGHNESS = 0.63;", "ROUGHNESS = 0.15; ALPHA = 0.28;")
+	glass.shader = pane
 
 func xray(on: bool) -> void:
 	for key in meshes:
+		if str(key).begins_with("glass"):
+			continue
 		meshes[key].material_override = translucent if on and (key is Vector3i or str(key).begins_with("large")) else material
 
 func inspect_shell(layer: Material) -> void:
@@ -81,6 +87,9 @@ func sync(blocks: Array, cut: Vector3i, shell_ids := {}) -> void:
 			continue
 		if b.kind in ["door","hatch"]:
 			moving[int(b.id)] = [b,low,high]
+			continue
+		if b.kind=="window":
+			buckets["glass%d" % int(b.id)] = [[low,high,b.colors,b.glow,low,high]]
 			continue
 		if b.kind=="stairs":
 			buckets["stairs%d" % int(b.id)] = _stairs(b,low,high)
@@ -127,7 +136,7 @@ func sync(blocks: Array, cut: Vector3i, shell_ids := {}) -> void:
 			continue
 		if not meshes.has(key):
 			var instance := MeshInstance3D.new()
-			instance.material_override = material
+			instance.material_override = glass if str(key).begins_with("glass") else material
 			add_child(instance)
 			if key is String and key.begins_with("profile"):
 				instance.scale = Vector3.ONE*0.05

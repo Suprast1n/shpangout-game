@@ -63,6 +63,7 @@ var sidebar: VBoxContainer
 var groups := {}
 const FrameTool := preload("res://scripts/bench/frames.gd")
 var frames: FrameTool
+var house
 
 func _section(caption: String, opened := false) -> void:
 	var tab := FoldableContainer.new()
@@ -254,6 +255,10 @@ func _ready() -> void:
 		sidebar.add_child(frames)
 		frames.setup(self,groups["Каркас и шпангоуты"])
 		frames.visibility_changed.connect(_toggle_frames)
+		_section("Надстройки и галереи")
+		house=preload("res://scripts/bench/deckhouse.gd").new()
+		sidebar.add_child(house)
+		house.setup(self,groups["Надстройки и галереи"])
 	_section("Покраска")
 	row = _row()
 	palette.color = Color("e49544")
@@ -423,6 +428,7 @@ func choose(i: int) -> void:
 	stage.cancel_drag()
 	if not special:
 		groups["Каркас и шпангоуты"].folded=true
+		house.fold.folded=true
 		frames.preview.mesh=null
 	mode=i
 	var context: String = {4:"Покраска",5:"Свойства и связи",6:"Выделение и сборки",7:"Выделение и сборки"}.get(i,"Деталь и материал")
@@ -563,6 +569,8 @@ func _update() -> void:
 	if data.is_empty() or cuts.size()!=3:
 		return
 	stage.cut = Vector3i(cuts[0].value,cuts[1].value,cuts[2].value)
+	if house and not house.fold.folded:
+		house.refresh()
 	stage.pick_inside = mode==5 or (stage.xray and mode in [3,6])
 	stage.update_model(data,ids,CHANNELS[channel.selected] if mode==5 else "")
 	stage.shell.visible = not special and not preview_hull.get("block_hull",false)
