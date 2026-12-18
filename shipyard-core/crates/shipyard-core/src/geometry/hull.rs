@@ -60,6 +60,8 @@ impl Frame {
 /// Корпус однокорпусного судна (MVP).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Hull {
+    #[serde(default, skip_serializing_if = "is_fresh")]
+    pub steel_wear: u8,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub sheets: std::collections::BTreeMap<usize, (usize, f64)>,
     pub name: String,
@@ -88,6 +90,9 @@ pub struct Hull {
     pub decks: Vec<super::Deck>,
 }
 
+fn is_fresh(wear: &u8) -> bool {
+    *wear == 0
+}
 impl Hull {
     pub fn new(name: impl Into<String>, mut frames: Vec<Frame>) -> Self {
         frames.sort_by(|a, b| a.station.total_cmp(&b.station));
@@ -100,6 +105,7 @@ impl Hull {
             lofted_shell: None,
             lofted_stringers: false,
             profiled_keel: false,
+            steel_wear: 0,
             sheets: Default::default(),
             lofted_refinements: None,
             shell_paint: None,
@@ -109,6 +115,9 @@ impl Hull {
 
     /// Проверка чертежа. Ошибки формулируются так, чтобы UI показал их человеку.
     pub fn validate(&self) -> Result<()> {
+        if self.steel_wear > 100 {
+            return Err(CoreError::Invalid("износ от 0 до 100"));
+        }
         if self.sheets.iter().any(|(key, (mat, mm))| {
             self.lofted_shell != Some(true)
                 || key / 11 >= self.frames.len().saturating_sub(1)

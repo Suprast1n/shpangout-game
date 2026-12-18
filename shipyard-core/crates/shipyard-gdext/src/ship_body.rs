@@ -802,7 +802,12 @@ impl ShipSim {
         let outcome = w.queue_impact(ev);
         match outcome {
             Some(outcome) => {
-                self.last_impact = Some(export::to_json(&outcome));
+                let mut report = serde_json::to_value(&outcome).unwrap_or_default();
+                if let Some(fields)=report.as_object_mut() {
+                    fields.insert("hit_m".into(), serde_json::json!([p_ship.x,p_ship.y,p_ship.z]));
+                    fields.insert("energy_j".into(), serde_json::json!(0.5*mass_kg*speed_ms*speed_ms));
+                }
+                self.last_impact = Some(report.to_string());
                 self.record_input(ReplayInput::Impact(ev));
                 true
             }
@@ -1384,10 +1389,25 @@ impl ShipSim {
                 }
                 hull.lofted_stringers = !hull.lofted_stringers;
             }
+            "steel_wear" => {
+                let Some(wear) = edit["percent"].as_u64().filter(|v| *v<=100) else {
+                    self.last_error="Износ от 0 до 100".into();
+                    return GString::new();
+                };
+                hull.steel_wear=wear as u8;
+            }
             "sheet" => {
                 let row=edit["row"].as_u64().unwrap_or(99) as usize;
                 let mat=edit["material"].as_u64().unwrap_or(0) as usize;
-                if let Err(e)=hull.edit_sheet(fi,row,mat,edit["mm"].as_f64().unwrap_or(-1.)) {self.last_error=e.to_string();return GString::new();}
+                let panels = if let Some(list)=edit.get("panels") {
+                    let Ok(batch)=serde_json::from_value::<Vec<(usize,usize)>>(list.clone()) else {return GString::new();};
+                    batch
+                } else {vec![(fi,row)]};
+                for (n,j) in panels {
+                    if let Err(e)=hull.edit_sheet(n,j,mat,edit["mm"].as_f64().unwrap_or(-1.)) {
+                        self.last_error=e.to_string();return GString::new();
+                    }
+                }
             }
             "shell_plate" => {
                 let Some(plate) = hull.lofted_shell else {

@@ -77,6 +77,8 @@ func _ready() -> void:
 		steel.shader=preload("res://shaders/lofted_steel.gdshader")
 		preload("res://scripts/bench/stage.gd").set_hull_colors(steel,design)
 		hull.material_override=steel
+		skin_steel=steel
+		initial_wear=float(design.get("steel_wear",0))*0.01
 		var profiles := preload("res://scripts/bench/loft_members.gd").new()
 		hull.add_child(profiles)
 		profiles.name="LoftMembers"
@@ -170,6 +172,25 @@ func _sync_sea_mask(bind: bool = false) -> void:
 	if sea_mask.count > 0:
 		mat.set_shader_parameter("ship_world_to_local",hull.global_transform.affine_inverse())
 
+var skin_steel: ShaderMaterial
+var initial_wear := 0.0
+var last_hit_json := ""
+
+func _steel_state() -> void:
+	if skin_steel==null:
+		return
+	skin_steel.set_shader_parameter("steel_wear",minf(1,initial_wear+ship.simulation_time()/31536000.0))
+	var report: String = ship.last_impact_report()
+	if report==last_hit_json:
+		return
+	last_hit_json=report
+	var data: Dictionary = JSON.parse_string(report)
+	var p: Array = data.get("hit_m",[])
+	var dent := Vector4.ZERO
+	if p.size()==3:
+		dent=Vector4(p[0],p[1],p[2],minf(2.5,sqrt(float(data.energy_j)/900000.0)))
+	skin_steel.set_shader_parameter("dent",dent)
+
 func _process(delta: float) -> void:
 	if sea_mask.count > 0:
 		_sync_sea_mask()
@@ -188,6 +209,7 @@ func _process(delta: float) -> void:
 	_hud_accum += delta
 	if _hud_accum >= 0.1:  # debounce 100 мс (конвенция Фазы 3)
 		_hud_accum = 0.0
+		_steel_state()
 		_update_hud()
 
 func _physics_process(_delta: float) -> void:

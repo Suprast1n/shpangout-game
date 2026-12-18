@@ -1,6 +1,7 @@
 // Обшивка поверх единого меша. Координаты в метрах, без объектов на каждую заклёпку.
 // Стыки соседних поясов сдвинуты на пол-листа. Швы и шляпки фильтруются при отдалении.
 uniform bool riveted_steel = false;
+uniform float steel_wear = 0.0;
 
 float rim_distance(float v, float period) {
 	return abs(fract(v / period + 0.5) - 0.5) * period;
@@ -41,12 +42,13 @@ vec3 riveted_plate(vec2 p) {
 	float cloud=steel_noise(p*vec2(2.0,3.0));
 	float grain=steel_noise(p*vec2(17.0,120.0))*(1.0-smoothstep(0.002,0.014,footprint));
 	float streak=steel_noise(p*vec2(32.0,1.3))*(1.0-smoothstep(0.008,0.05,footprint));
+	float bead=plate_band(edge.x,0.009,px.x)*(0.65+0.25*cos(390.0*p.y)*(1.0-smoothstep(0.002,0.01,footprint)));
 	float tone=1.0+variation*0.14+cloud*0.11+grain*0.13+streak*0.05
 		-seam*0.53-lap*0.095-contact*0.36+head*0.16;
-	return vec3(tone,0.008*dome-0.003*seam+0.001*lap+0.0004*grain,
+	return vec3(tone,0.008*dome+0.004*bead-0.003*seam+0.001*lap+0.0004*grain,
 		0.53+cloud*0.13+grain*0.14+variation*0.06-head*0.14);
 }
-vec3 steel_cladding(vec3 base, vec3 point, vec3 local_normal,vec3 pos,inout vec3 normal,inout float rough) {
+vec3 steel_cladding(vec3 base, vec3 point, vec3 local_normal,vec3 pos,float alloy,inout vec3 normal,inout float rough) {
 	vec3 w=pow(abs(local_normal),vec3(12.0));
 	w/=max(dot(w,vec3(1.0)),0.00001);
 	vec3 m=riveted_plate(point.yz)*w.x+riveted_plate(point.xy)*w.z+riveted_plate(point.xz)*w.y;
@@ -56,5 +58,18 @@ vec3 steel_cladding(vec3 base, vec3 point, vec3 local_normal,vec3 pos,inout vec3
 	vec3 slope=(dFdx(m.y)*a+dFdy(m.y)*b)*sign(det)/max(abs(det),1e-10);
 	normal=normalize(normal-slope);
 	rough=m.z;
-	return base*m.x;
+	vec3 paint=base*m.x;
+	if(steel_wear>0.0 && alloy<0.5) {
+		vec2 p=vec2(point.x+point.y*0.37,point.z+point.y*0.11);
+		float grain=steel_noise(p*vec2(60.0,12.0));
+		float run=steel_noise(p*vec2(13.0,1.8));
+		float bloom=steel_noise(p*3.0)+0.58*run+0.35*grain;
+		float joint=clamp((0.93-m.x)*2.0,0.0,0.5);
+		float rust=smoothstep(0.90,1.24,bloom+joint+steel_wear*0.84)*steel_wear;
+		float scuff=smoothstep(0.32,0.47,steel_noise(p*vec2(3.0,165.0)))*steel_wear;
+		paint=mix(paint,vec3(0.26),scuff*0.45);
+		paint=mix(paint,mix(vec3(0.085,0.021,0.008),vec3(0.38,0.11,0.027),grain+0.5),rust);
+		rough=mix(rough,0.91,rust);
+	}
+	return paint;
 }

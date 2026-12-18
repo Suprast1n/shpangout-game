@@ -93,6 +93,7 @@ func _step(delta: int) -> void:
 	_focus_frame()
 
 func sync() -> void:
+	wear.set_value_no_signal(editor.hull.get("steel_wear",0))
 	cancel()
 	visible = editor.hull.has("lofted_shell") and not editor.hull.frames.is_empty()
 	if not visible:
@@ -122,6 +123,8 @@ func _focus_frame() -> void:
 	stage.update_grid()
 
 func cancel() -> void:
+	patch.clear()
+	paint_start.x = -1
 	extension = {}
 	preview = {}
 	index = -1
@@ -426,6 +429,10 @@ var plating := Button.new()
 var alloy := OptionButton.new()
 var gauge: SpinBox
 var sheet_hint := Label.new()
+var paint_start := Vector2i(-1,-1)
+var patch := {}
+var wear: SpinBox
+var split: SpinBox
 var sheet_hit := Vector2i(-1,-1)
 
 func _sheet_setup(bar: HBoxContainer) -> void:
@@ -442,9 +449,27 @@ func _sheet_setup(bar: HBoxContainer) -> void:
 	gauge.custom_minimum_size.x = 115
 	alloy.item_selected.connect(func(i):gauge.visible=i!=2)
 	options.add_child(sheet_hint)
+	var extra := HBoxContainer.new()
+	extra.position = Vector2(10,52)
+	add_child(extra)
+	extra.hide()
+	split = _field(extra,"Разрез",50,1,99,1,"%")
+	split.custom_minimum_size.x = 158
+	split.tooltip_text = "Ctrl + ЛКМ добавляет шпангоут на указанной доле пролёта от кормы"
+	wear = _field(extra,"Износ",0,0,100,1,"%")
+	wear.custom_minimum_size.x = 154
+	wear.value_changed.connect(func(v):
+		if int(v)!=int(editor.hull.get("steel_wear",0)):
+			editor._edit_plan({"kind":"steel_wear","frame":0,"percent":int(v)}))
+	var tip := Label.new()
+	tip.text = "Ctrl — разрез   ·   Shift — кисть"
+	extra.add_child(tip)
 	plating.toggled.connect(func(on):
 		editor.bench._update()
 		stage.cancel_drag()
+		patch.clear()
+		paint_start.x = -1
+		extra.visible = on
 		options.visible = on
 		sheet_hit = Vector2i(-1,-1)
 		sheet_hint.text = "ЛКМ по участку между шпангоутами"
@@ -480,35 +505,62 @@ func _pick_sheet(pixel: Vector2) -> Vector2i:
 
 func _sheet_input(event: InputEvent) -> bool:
 	var click: bool = event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT
-	if not click and not (event is InputEventMouseMotion and event.button_mask==0):
+	if event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_RIGHT:
+		cancel()
+		return false
+	if not click and not (event is InputEventMouseMotion and (event.button_mask==0 or paint_start.x>=0)):
 		return false
 	sheet_hit = _pick_sheet(event.position)
-	sheet_hint.text = "ЛКМ по участку между шпангоутами"
-	if sheet_hit.x>=0:
-		var n := sheet_hit.x
-		var j := sheet_hit.y
-		var value: Array = editor.hull.get("sheets",{}).get(str(n*11+j),[])
-		var state := "сталь" if editor.hull.lofted_shell else "открыто"
-		if not value.is_empty():
-			state = "открыто" if value[1]==0 else "%s %.1f мм" % ["сталь" if value[0]==1 else "алюм.",value[1]]
-		sheet_hint.text = "Шп. %d–%d · %s · %s" % [n,n+1,"ПБ" if j<5 else "ЛБ",state]
-		if click and event.pressed:
-			if alloy.selected==2 and state=="открыто":
-				return true
-			editor._edit_plan({"kind":"sheet","frame":n,"row":j,"material":2 if alloy.selected==1 else 1,
-				"mm":0.0 if alloy.selected==2 else gauge.value})
-			var hover := InputEventMouseMotion.new()
-			hover.position = event.position
-			_sheet_input(hover)
+	if click and event.pressed:
+		cancel()
+		if sheet_hit.x>=0 and event.ctrl_pressed:
+			var n := sheet_hit.x
+			var x := lerpf(editor.hull.frames[n].station,editor.hull.frames[n+1].station,split.value/100.0)
+			editor._edit_plan({"kind":"local_station","frame":n,"station":x})
+			return true
+		paint_start = sheet_hit
+	if paint_start.x>=0 and sheet_hit.x>=0:
+		if event.shift_pressed:
+			patch[sheet_hit] = true
+		else:
+			patch.clear()
+			if (paint_start.y<5)==(sheet_hit.y<5):
+				for n in range(mini(paint_start.x,sheet_hit.x),maxi(paint_start.x,sheet_hit.x)+1):
+					for j in range(mini(paint_start.y,sheet_hit.y),maxi(paint_start.y,sheet_hit.y)+1):
+						patch[Vector2i(n,j)] = true
+		sheet_hint.text = "Участков: %d · Esc — отмена" % patch.size()
+	if click and not event.pressed:
+		var panels := []
+		for cell in patch:
+			panels.append([cell.x,cell.y])
+		cancel()
+		if not panels.is_empty() and sheet_hit.x>=0 and Rect2(Vector2.ZERO,size).has_point(event.position) and (alloy.selected!=2 or editor.hull.lofted_shell):
+			editor._edit_plan({"kind":"sheet","frame":sheet_hit.x,"panels":panels,
+				"material":2 if alloy.selected==1 else 1,"mm":0.0 if alloy.selected==2 else gauge.value})
+	if paint_start.x<0:
+		sheet_hint.text = "ЛКМ — тянуть по корпусу"
+		if sheet_hit.x>=0:
+			var value: Array = editor.hull.get("sheets",{}).get(str(sheet_hit.x*11+sheet_hit.y),[])
+			var state := "сталь" if editor.hull.lofted_shell else "открыто"
+			if not value.is_empty():
+				state = "открыто" if value[1]==0 else "%s %.1f мм" % ["сталь" if value[0]==1 else "алюм.",value[1]]
+			sheet_hint.text = "Шп. %d–%d · %s" % [sheet_hit.x,sheet_hit.x+1,state]
 	return true
 
 func _draw_sheet() -> void:
-	if sheet_hit.x<0 or sheet_hit.x+1>=editor.hull.frames.size():
+	if patch.is_empty():
+		_outline(sheet_hit)
+	else:
+		for cell in patch:
+			_outline(cell)
+
+func _outline(cell: Vector2i) -> void:
+	if cell.x<0 or cell.x+1>=editor.hull.frames.size():
 		return
 	var stride := 1 << int(editor.hull.get("lofted_refinements",0))
 	for k in stride:
 		var line := PackedVector2Array()
-		for p in _sheet_quad(sheet_hit.x,sheet_hit.y*stride+k):
+		for p in _sheet_quad(cell.x,cell.y*stride+k):
 			if stage.camera.is_position_behind(p):
 				return
 			line.append(stage.camera.unproject_position(p))

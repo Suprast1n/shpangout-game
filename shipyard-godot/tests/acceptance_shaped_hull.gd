@@ -93,6 +93,9 @@ func run() -> void:
 	press_sheet.button_index = MOUSE_BUTTON_LEFT
 	press_sheet.position = bench.stage.camera.unproject_position((panel[0]+panel[2])*0.5)
 	handles.alloy.select(2)
+	press_sheet.pressed = true
+	bench.stage._gui_input(press_sheet)
+	press_sheet.pressed = false
 	bench.stage._gui_input(press_sheet)
 	if not _check(editor.hull.get("sheets",{}).size()==1,"pick and remove one panel"):
 		printerr(editor._status.text,handles.sheet_hit)
@@ -100,8 +103,31 @@ func run() -> void:
 		return
 	var hole: String = editor.current_json()
 	handles.alloy.select(1)
+	press_sheet.pressed = true
+	bench.stage._gui_input(press_sheet)
+	press_sheet.pressed = false
 	bench.stage._gui_input(press_sheet)
 	ok = _check(editor.current_json()!=hole and editor.undo() and editor.current_json()==hole and editor.undo() and editor.current_json()==whole,"replace panel and undo both changes") and ok
+	handles.wear.value = 65
+	ok = _check(editor.hull.get("steel_wear",0)==65 and editor.undo() and editor.current_json()==whole,"weathering roundtrip and undo") and ok
+	press_sheet.pressed = true
+	bench.stage._gui_input(press_sheet)
+	var move_sheet := InputEventMouseMotion.new()
+	move_sheet.button_mask = MOUSE_BUTTON_MASK_LEFT
+	panel = handles._sheet_quad(5,8)
+	move_sheet.position = bench.stage.camera.unproject_position((panel[0]+panel[2])*0.5)
+	bench.stage._gui_input(move_sheet)
+	ok = _check(handles.patch.size()==4 and editor.current_json()==whole,"two bays by two strakes preview") and ok
+	press_sheet.pressed = false
+	press_sheet.position = move_sheet.position
+	bench.stage._gui_input(press_sheet)
+	ok = _check(editor.hull.get("sheets",{}).size()==4 and editor.undo() and editor.current_json()==whole,"resize area with one undo") and ok
+	press_sheet.ctrl_pressed = true
+	press_sheet.pressed = true
+	handles.split.value = 30
+	var x_cut := lerpf(editor.hull.frames[5].station,editor.hull.frames[6].station,0.3)
+	bench.stage._gui_input(press_sheet)
+	ok = _check(absf(editor.hull.frames[6].station-x_cut)<0.00001 and editor.undo() and editor.current_json()==whole,"cut bay at 30 percent") and ok
 	handles.plating.button_pressed = false
 	ok = _drag_section(editor,bow) and ok
 	editor.select_frame(bow)
@@ -214,6 +240,10 @@ func run() -> void:
 	trial.ship.advance_ticks(120)
 	ok = _check(breach>=0 and trial.ship.flood_volume_m3()>water_before
 		and JSON.parse_string(trial.ship.replay_verify()).ok,"shaped hull leaks through an actual breach") and ok
+	var hit: bool = trial.ship.queue_impact(20.0,300.0,Vector3(0,1.5,-2.5),Vector3(0,0,-1),"shell")
+	trial._steel_state()
+	var dent: Vector4 = trial.skin_steel.get_shader_parameter("dent")
+	ok = _check(hit and dent.is_equal_approx(Vector4(0,2.5,1.5,1)),"last impact reaches plating in ship coordinates") and ok
 	print("ACCEPTANCE SHAPED HULL: ","PASS" if ok else "FAIL")
 	tree.quit(0 if ok else 1)
 

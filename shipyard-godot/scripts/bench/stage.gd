@@ -93,7 +93,7 @@ void fragment(){
 	else if(abs(ship.z-1.0)<0.035) ALBEDO=vec3(0.92,0.65,0.26);
 	ROUGHNESS = 0.6;
 	if(UV.x>0.5) ALBEDO=vec3(0.35,0.39,0.43);
-	if(riveted_steel){ ALBEDO=steel_cladding(ALBEDO,ship,shell_normal,VERTEX,NORMAL,ROUGHNESS); METALLIC=0.36; }
+	if(riveted_steel){ ALBEDO=steel_cladding(ALBEDO,ship,shell_normal,VERTEX,UV.x,NORMAL,ROUGHNESS); METALLIC=0.36; }
 	ALPHA = opacity;
 }
 """
@@ -156,7 +156,7 @@ func _move(delta: Vector3) -> void:
 		update_grid()
 
 func _process(dt: float) -> void:
-	if handles and handles.index >= 0:
+	if handles and (handles.index >= 0 or handles.paint_start.x>=0):
 		return
 	if orbit or not is_visible_in_tree() or not drag.is_empty() or not get_window().has_focus():
 		return
@@ -245,6 +245,7 @@ func geometry(hull: Dictionary, mesh: ArrayMesh) -> void:
 	update_grid()
 
 static func set_hull_colors(mat: ShaderMaterial, hull: Dictionary) -> void:
+	mat.set_shader_parameter("steel_wear",float(hull.get("steel_wear",0))*0.01)
 	var paint: Array = hull.get("shell_paint",[])
 	if paint.is_empty() and not hull.frames.is_empty() and hull.frames.all(func(f):return f.get("material",{}).get("name","")=="Сталь"):
 		paint=["41464b","41464b"]
@@ -433,7 +434,7 @@ func _preview(pixel: Vector2) -> void:
 			measured.emit(dims)
 
 func _input(event: InputEvent) -> void:
-	if handles and handles.index >= 0 and event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+	if handles and (handles.index >= 0 or handles.paint_start.x>=0) and event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
 		handles.cancel()
 		get_viewport().set_input_as_handled()
 	if not drag.is_empty() and event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
