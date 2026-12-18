@@ -14,6 +14,7 @@ var pending := ""
 var mode := "sandbox"
 var notice := ""
 var start_onboard := false
+var start_slipway := false
 var start_deck := -1
 var comparison_jammed := false
 var comparison_results := {}
@@ -27,6 +28,7 @@ func reset() -> void:
 	pending = ""
 	mode = "sandbox"
 	start_onboard = false
+	start_slipway = false
 	start_deck = -1
 	comparison_results.clear()
 
@@ -41,7 +43,7 @@ func enter_editor(json: String, path: String) -> Error:
 		profile_image.clear()
 	return result
 
-func launch(json: String, walk := false, deck := -1) -> Error:
+func launch(json: String, walk := false, deck := -1, slipway := false) -> Error:
 	var result := get_tree().change_scene_to_file(TRIAL)
 	if result == OK:
 		project_path=""
@@ -50,6 +52,7 @@ func launch(json: String, walk := false, deck := -1) -> Error:
 		blueprint = json
 		mode = "editor"
 		start_onboard = walk
+		start_slipway = slipway
 		start_deck = deck
 	return result
 
@@ -104,6 +107,7 @@ func resume_trial() -> Error:
 		profile_image.clear()
 		mode = data[1]
 		start_onboard = false
+		start_slipway = false
 		start_deck = -1
 		pending = data[2]
 	return result

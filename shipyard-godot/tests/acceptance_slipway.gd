@@ -1,0 +1,180 @@
+extends Node
+## Береговой спуск с реальным верстаком: от 16 м до 270 м, без смены судна.
+const Slipway := preload("res://scripts/slipway.gd")
+const SMALL := "user://slipway-small-test.json"
+const PAPER := "user://slipway-paper-test.png"
+var ok := true
+var editor
+var view
+
+
+func _ready() -> void:
+	exercise.call_deferred()
+
+
+func check(value: bool, label: String) -> void:
+	print("SLIPWAY: ",label,": ",value)
+	ok=ok and value
+
+
+func settle() -> void:
+	for i in 4:
+		await get_tree().process_frame
+
+
+func ticks(n: int) -> void:
+	for i in n:
+		await get_tree().physics_frame
+
+
+func click(local: Vector2) -> void:
+	for down in [true,false]:
+		var event := InputEventMouseButton.new()
+		event.button_index=MOUSE_BUTTON_LEFT
+		event.position=view.global_position+local
+		event.pressed=down
+		get_viewport().push_input(event,true)
+
+
+func key(trial: Node, code: Key) -> void:
+	var event := InputEventKey.new()
+	event.keycode=code
+	event.pressed=true
+	trial._unhandled_input(event)
+
+
+func prepare_small() -> bool:
+	if not editor.load_preset("Пустой стапель"):
+		return false
+	editor.start_blueprint.pressed.emit()
+	view=editor._view
+	await settle()
+	var image := Image.create_empty(640,320,false,Image.FORMAT_RGB8)
+	image.fill(Color.BEIGE)
+	if image.save_png(PAPER)!=OK or not editor.underlay.import_file(PAPER):
+		return false
+	editor.underlay.locked.button_pressed=true
+	editor.trace_toggle.button_pressed=true
+	editor.set_snap(0.1)
+	editor.trace_x.value=-8.0
+	editor.trace_pitch.value=16.0
+	await settle()
+	for p in [Vector2(0,0),Vector2(1.1,0.2),Vector2(1.9,0.65),Vector2(2.35,1.3),Vector2(2.5,2.1),Vector2(2.4,3.0)]:
+		click(view._to_screen(p))
+	editor.trace_commit.pressed.emit()
+	if editor.hull.frames.size()!=2:
+		return false
+	for i in 3:
+		if not editor.add_frame():
+			return false
+	editor.plate_button.pressed.emit()
+	if not editor.hull.get("lofted_shell",false):
+		return false
+	editor._set_mode(1)
+	await settle()
+	if not editor.profile_underlay.import_file(PAPER):
+		return false
+	editor.profile_underlay.locked.button_pressed=true
+	return editor.save_to(SMALL)
+
+
+func open_slipway():
+	editor.find_child("ProjectMenu",true,false).get_popup().id_pressed.emit(4)
+	if get_tree().current_scene==editor:
+		printerr("SLIPWAY: ",editor._status.text)
+		return null
+	await get_tree().scene_changed
+	return get_tree().current_scene
+
+
+func exercise() -> void:
+	var tree := get_tree()
+	tree.root.size=Vector2i(1600,900)
+	tree.current_scene=null
+	tree.change_scene_to_file("res://scenes/editor.tscn")
+	await tree.scene_changed
+	editor=tree.current_scene
+	var prepared := await prepare_small()
+	if not prepared:
+		printerr("SLIPWAY: could not build the 16 m acceptance model: ",editor._status.text)
+		tree.quit(1)
+		return
+	var small: String=editor.current_json()
+	var path: String=editor.project_path
+	var profile: Dictionary=editor.profile_underlay.snapshot()
+	var body: Dictionary=editor.underlay.snapshot()
+	var trial = await open_slipway()
+	if not trial or not trial.slipway:
+		printerr("SLIPWAY: no launch scene")
+		tree.quit(1)
+		return
+	await ticks(8)
+	var slip = trial.slipway
+	check(TrialSession.blueprint==small and slip.phase==Slipway.Phase.READY,"16 m: same built hull on slipway, waiting for release")
+	check(trial.ship.tick()==0 and not trial.get_node("HUD").visible,"physical time frozen on the dry ramp")
+	check(slip.bounds.size.x>15.9 and slip.bounds.size.x<16.1 and slip.get_child_count()>20,"actual shore, rails and same length")
+	var from: Transform3D = trial.hull.global_transform
+	var rest: Transform3D = slip.rest_world
+	check(from.origin.x-rest.origin.x>slip.bounds.size.x and from.origin.y>rest.origin.y,"hull starts up the slope inland")
+	var dry: AABB = from*slip.bounds
+	check(dry.position.y>0.0,"whole hull is out of the water before release")
+	slip.start.pressed.emit()
+	await tree.process_frame
+	slip._process(slip.duration*0.31)
+	check(slip.phase==Slipway.Phase.SLIDING and trial.hull.global_position.x<from.origin.x and trial.ship.tick()==0,"slides stern first without advancing physics")
+	key(trial,KEY_F11)
+	await tree.scene_changed
+	editor=tree.current_scene
+	check(editor.current_json()==small and editor.project_path==path and editor.underlay.snapshot()==body and editor.profile_underlay.snapshot()==profile,
+		"cancel mid-slide and recover both drawings, file path and exact design")
+	trial=await open_slipway()
+	if not trial or not trial.slipway:
+		tree.quit(1)
+		return
+	slip=trial.slipway
+	slip.start.pressed.emit()
+	slip._process(slip.duration-0.01)
+	var almost: Transform3D=trial.hull.global_transform
+	check(almost.origin.distance_to(slip.rest_world.origin)<0.02 and almost.basis.is_equal_approx(slip.rest_world.basis),"cinematic approaches equilibrium pose before handoff")
+	slip._process(0.02)
+	check(slip.phase==Slipway.Phase.AFLOAT and trial.hull.transform==slip.rest_local and trial.get_node("HUD").visible,
+		"exact handoff transform; regular trial controls restored")
+	await ticks(15)
+	check(trial.ship.tick()>0 and JSON.parse_string(trial.ship.replay_verify()).ok and trial.hull.transform==slip.rest_local,
+		"unchanged floating physics starts after release")
+	key(trial,KEY_F11)
+	await tree.scene_changed
+	editor=tree.current_scene
+	check(editor.current_json()==small and editor.project_path==path,"return afloat keeps the same project")
+	check(editor.load_preset("Лайнер · 270 м"),"load independent 270 m model")
+	var liner: String=editor.current_json()
+	trial=await open_slipway()
+	if not trial or not trial.slipway:
+		tree.quit(1)
+		return
+	slip=trial.slipway
+	check(slip.bounds.size.x>=269.0 and slip.travel_m>270.0 and TrialSession.blueprint==liner and
+		trial.ocean.mesh.size.x>2.0*slip.travel_m,"liner: proportioned yard, travel and sea match the hull")
+	var dry_liner: AABB=trial.hull.global_transform*slip.bounds
+	check(dry_liner.position.y>0.0 and trial.ship.tick()==0,"liner waits out of the water")
+	slip.start.pressed.emit()
+	slip._process(slip.duration-0.005)
+	check(trial.hull.global_position.distance_to(slip.rest_world.origin)<0.02,"liner also reaches exact floating pose smoothly")
+	slip.skip.pressed.emit()
+	await ticks(8)
+	check(trial.ship.tick()>0 and trial.hull.transform==slip.rest_local and not slip.cradle.visible,"skipping cinematically hands off to the same physics")
+	key(trial,KEY_F11)
+	await tree.scene_changed
+	editor=tree.current_scene
+	editor.handoff_to_simulation()
+	if tree.current_scene==editor:
+		tree.quit(1)
+		return
+	await tree.scene_changed
+	trial=tree.current_scene
+	await ticks(8)
+	check(not trial.slipway and trial.ship.tick()>0 and TrialSession.blueprint==liner,"quick launch still opens the sea without a slipway")
+	for file in [SMALL,PAPER]:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(file))
+	print("ACCEPTANCE SLIPWAY: ","PASS" if ok else "FAIL")
+	tree.quit(0 if ok else 1)

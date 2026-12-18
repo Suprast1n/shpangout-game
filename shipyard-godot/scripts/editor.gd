@@ -175,12 +175,14 @@ func _build_ui() -> void:
 	bar.add_child(redo_b)
 	bar.add_child(VSeparator.new())
 	var file_menu := MenuButton.new()
+	file_menu.name="ProjectMenu"
 	file_menu.text = "Проект  ▾"
 	file_menu.get_popup().add_item("Сохранить    Ctrl+S",0)
 	file_menu.get_popup().add_item("Сохранить как…",3)
 	file_menu.get_popup().add_item("Открыть…",1)
 	file_menu.get_popup().add_separator()
 	file_menu.get_popup().add_item("Проба 60 с",2)
+	file_menu.get_popup().add_item("Спуск со стапеля…",4)
 	file_menu.get_popup().id_pressed.connect(_project_action)
 	bar.add_child(file_menu)
 	var space := Control.new()
@@ -425,6 +427,8 @@ func _project_action(id: int) -> void:
 		3: _save_dialog()
 		1: _load_dialog()
 		2: run_probe(60.0)
+		4:
+			handoff_to_simulation(false,true)
 
 func _deck_drag(i: int, point: int, height: float) -> void:
 	var decks: Array = hull.get("decks",[])
@@ -1103,7 +1107,7 @@ func run_probe(seconds: float) -> Dictionary:
 
 
 ## Передача чертежа в greybox-сцену: проектная масса/KG + канонический JSON.
-func handoff_to_simulation(walk := false) -> void:
+func handoff_to_simulation(walk := false, slipway := false) -> void:
 	_refresh_timer.stop()
 	refresh_panel()
 	if canonical == "" or design.is_empty():
@@ -1114,7 +1118,7 @@ func handoff_to_simulation(walk := false) -> void:
 		return
 	var image := underlay.snapshot()
 	var side_image := profile_underlay.snapshot()
-	var result := TrialSession.launch(canonical, walk,deck_panel.index if not deck_panel.applying_new else -1)
+	var result := TrialSession.launch(canonical, walk,deck_panel.index if not deck_panel.applying_new else -1,slipway)
 	if result == OK:
 		TrialSession.section_image=image
 		TrialSession.profile_image=side_image

@@ -20,6 +20,8 @@ extends Node3D
 @onready var pending_label: Label = $HUD/DCC/Scroll/DCCBox/Pending
 @onready var log_view: RichTextLabel = $HUD/DCC/Scroll/DCCBox/Log
 
+const Slipway := preload("res://scripts/slipway.gd")
+var slipway: Slipway
 var onboard := preload("res://scripts/onboard_walk.gd").new()
 var walk_button := Button.new()
 var comparison: VBoxContainer
@@ -135,7 +137,9 @@ func _ready() -> void:
 	_build_compartment_rows()
 	_update_hud()
 
-	if resuming:
+	if TrialSession.start_slipway and not resuming:
+		_setup_slipway(design)
+	elif resuming:
 		_toggle_pause()
 		trial_notice.text = "Загружено · нажмите P"
 		trial_notice.show()
@@ -143,8 +147,55 @@ func _ready() -> void:
 		_load_weak_demo()
 	elif TrialSession.start_onboard:
 		onboard.request_start()
+	TrialSession.start_slipway = false
 	TrialSession.start_onboard = false
 	TrialSession.start_deck = -1
+
+func _setup_slipway(design: Dictionary) -> void:
+	ship.process_mode=Node.PROCESS_MODE_DISABLED
+	$HUD.hide()
+	var air: Environment=$WorldEnvironment.environment.duplicate()
+	air.fog_density=0.0004
+	air.ambient_light_source=Environment.AMBIENT_SOURCE_COLOR
+	air.ambient_light_color=Color("#b9c9d3")
+	air.ambient_light_energy=0.45
+	$WorldEnvironment.environment=air
+	$Sun.light_energy=0.72
+	slipway=Slipway.new()
+	slipway.name="Slipway"
+	add_child(slipway)
+	var box := Slipway.design_bounds(design,hull.mesh)
+	slipway.rig(hull,box)
+	slipway.back_requested.connect(_back_from_slipway)
+	slipway.afloat.connect(_hand_off_slipway)
+	var camera := $Camera
+	camera.target_path=camera.get_path_to(hull)
+	camera.center_offset=box.get_center()
+	camera.follow_local_offset=true
+	camera.distance=maxf(22.0,box.size.length()*1.14)
+	camera.max_distance=maxf(300.0,camera.distance*2.5)
+	camera.min_distance=10.0
+	camera.far=maxf(camera.far,camera.max_distance*2.5+slipway.travel_m)
+	camera.yaw=-1.1
+	camera.pitch=0.39
+	var sea_size := maxf(512.0,2.4*(slipway.travel_m+camera.max_distance+box.size.x))
+	ocean.mesh.size=Vector2(sea_size,sea_size)
+	camera._process(0.0)
+	_sync_sea_mask()
+
+
+func _back_from_slipway() -> void:
+	get_tree().change_scene_to_file(TrialSession.EDITOR)
+
+
+func _hand_off_slipway() -> void:
+	_sync_sea_mask()
+	$HUD.show()
+	trial_notice.text="Судно на плаву · F11 — обратно в редактор"
+	trial_notice.show()
+	ship.process_mode=Node.PROCESS_MODE_INHERIT
+	_update_hud()
+
 
 func _start_new() -> bool:
 	var json := TrialSession.blueprint
@@ -204,6 +255,8 @@ func _steel_state() -> void:
 func _process(delta: float) -> void:
 	if sea_mask.count > 0:
 		_sync_sea_mask()
+	if slipway and slipway.phase!=Slipway.Phase.AFLOAT:
+		return
 	if onboard.available and ship.is_broken():
 		onboard.stop()
 		onboard.available = false
@@ -252,6 +305,11 @@ func _walk_toggle() -> void:
 		onboard.request_start()
 
 func _unhandled_input(event: InputEvent) -> void:
+	if slipway and slipway.phase!=Slipway.Phase.AFLOAT:
+		if event is InputEventKey and event.pressed and not event.echo and event.keycode in [KEY_F11,KEY_ESCAPE]:
+			get_viewport().set_input_as_handled()
+			_back_from_slipway()
+		return
 	if event is InputEventMouseMotion and onboard.active:
 		onboard.look(event.relative)
 		get_viewport().set_input_as_handled()
