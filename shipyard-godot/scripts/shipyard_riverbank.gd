@@ -1,0 +1,134 @@
+extends Node3D
+## Два продолжения берега за краями верфи. Русло и спусковые полосы пусты.
+var arms: Array[Rect2] = []
+var channel_gap := 0.0
+const STONE := Color("#6a6b63")
+const TOP := Color("#838278")
+const DAMP := Color("#464c43")
+const CAP := Color("#ac9c81")
+const WOOD := Color("#54473a")
+const BRICK := Color("#825f4c")
+const ROOF := Color("#435459")
+const DOOR := Color("#58605c")
+const WINDOW := Color("#b2b1a1")
+var _groups: Dictionary = {}
+
+
+func build(coast: float, left: float, right: float, ship_length: float) -> void:
+	channel_gap=right-left
+	var reach := maxf(120.0,ship_length*1.35)
+	var depth := maxf(42.0,ship_length*0.52)
+	_arm(coast,left,-1,reach,depth,ship_length)
+	_arm(coast,right,1,reach,depth,ship_length)
+	_flush()
+
+
+func _arm(coast: float, inner: float, side: int, reach: float, depth: float, length: float) -> void:
+	# Заходит под край земляной площадки, а не упирается в неё торцом.
+	var z_start := inner-float(side)*4.0
+	var z_end := inner+side*reach
+	var land_x := coast+depth+maxf(28.0,length*0.48)
+	var segments := 12
+	var height := clampf(length*0.014,1.35,3.8)
+	var edge_nodes: Array[Vector3]=[]
+	for i in segments+1:
+		var f := float(i)/segments
+		var z := lerpf(z_start,z_end,f)
+		var water_edge := coast+lerpf(3.0,depth*0.16,f*f)+sin(f*3.9)*depth*0.08
+		edge_nodes.append(Vector3(water_edge,height,z))
+	var top := SurfaceTool.new()
+	var wall := SurfaceTool.new()
+	var wet := SurfaceTool.new()
+	for tool in [top,wall,wet]:
+		tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in segments:
+		var a := edge_nodes[i]
+		var b := edge_nodes[i+1]
+		_quad(top,a,b,Vector3(land_x,height,b.z),Vector3(land_x,height,a.z),Vector3.UP)
+		var face := (b-a).cross(Vector3.UP).normalized()
+		if face.x>0.0:
+			face=-face
+		_quad(wall,a,b,Vector3(b.x,0.46,b.z),Vector3(a.x,0.46,a.z),face)
+		_quad(wet,Vector3(a.x-0.02,0.46,a.z),Vector3(b.x-0.02,0.46,b.z),
+			Vector3(b.x-0.02,-1.7,b.z),Vector3(a.x-0.02,-1.7,a.z),face)
+		var width := absf(b.z-a.z)
+		var mz := (a.z+b.z)*0.5
+		var x := (a.x+b.x)*0.5
+		var rotation_y := atan2(a.x-b.x,b.z-a.z)
+		_box(Vector3(x+0.19,height+0.13,mz),Vector3(0.65,0.26,width+0.025),CAP,rotation_y)
+		_box(Vector3(x+0.95,height+0.22,mz),Vector3(0.28,0.42,0.28),WOOD)
+		for f in [0.26,0.74]:
+			var p := a.lerp(b,f)
+			_box(Vector3(p.x-0.10,(height-0.6)*0.5,p.z),Vector3(0.22,height+0.6,0.24),WOOD)
+	_surface(top,TOP)
+	_surface(wall,STONE)
+	_surface(wet,DAMP)
+	arms.append(Rect2(Vector2(coast+2.0,minf(z_start,z_end)),Vector2(land_x-coast-2.0,absf(z_end-z_start))))
+	for i in (4 if length>=100.0 else 2):
+		var fraction := 0.24+float(i)*(0.16 if length>=100.0 else 0.34)
+		var p := edge_nodes[roundi(fraction*segments)]
+		var z_width := minf(21.0,reach*0.12)
+		_shed(Vector3(p.x+12.0+4.0*(i%2),height,p.z),z_width,7.0+float(i%2)*2.7)
+
+
+func _shed(base: Vector3, wide: float, deep: float) -> void:
+	var h := 4.3
+	_box(base+Vector3.UP*(h*0.5),Vector3(deep,h,wide),BRICK)
+	_box(base+Vector3.UP*0.21,Vector3(deep+0.31,0.37,wide+0.31),STONE)
+	for sign_ in [-1,1]:
+		var sign_x := float(sign_)
+		var angle := -sign_x*0.29
+		_box(base+Vector3(sign_x*deep*0.25,h+deep*0.075,0),
+			Vector3(deep*0.55,0.18,wide+0.85),ROOF,0.0,angle)
+	_box(base+Vector3(-deep*0.5-0.033,1.55,0),Vector3(0.09,3.10,2.44),DOOR)
+	for side in [-1,1]:
+		for i in 2:
+			var z: float=side*(2.5+float(i)*2.0)
+			_box(base+Vector3(-deep*0.5-0.025,2.6,z),Vector3(0.06,0.92,1.18),DOOR)
+			_box(base+Vector3(-deep*0.5-0.071,2.62,z),Vector3(0.04,0.68,0.91),WINDOW)
+			_box(base+Vector3(-deep*0.5-0.10,2.63,z),Vector3(0.05,0.70,0.08),DOOR)
+
+
+func _quad(tool: SurfaceTool,a: Vector3,b: Vector3,c: Vector3,d: Vector3,n: Vector3) -> void:
+	for p in [a,b,c,a,c,d]:
+		tool.set_normal(n)
+		tool.add_vertex(p)
+
+
+func _mat(c: Color, double_sided := false) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color=c
+	m.roughness=0.93
+	if double_sided:
+		m.cull_mode=BaseMaterial3D.CULL_DISABLED
+	return m
+
+
+func _surface(tool: SurfaceTool,c: Color) -> void:
+	var mesh := MeshInstance3D.new()
+	mesh.mesh=tool.commit()
+	mesh.material_override=_mat(c,true)
+	add_child(mesh)
+
+
+func _box(p: Vector3,size: Vector3,c: Color,yaw := 0.0,roof_roll := 0.0) -> void:
+	if not _groups.has(c):
+		_groups[c]=[]
+	var orient := Basis(Vector3.UP,yaw)*Basis(Vector3.BACK,roof_roll)
+	_groups[c].append(Transform3D(orient.scaled_local(size),p))
+
+
+func _flush() -> void:
+	for c in _groups:
+		var transforms: Array=_groups[c]
+		var multi := MultiMesh.new()
+		multi.transform_format=MultiMesh.TRANSFORM_3D
+		multi.mesh=BoxMesh.new()
+		multi.instance_count=transforms.size()
+		for i in transforms.size():
+			multi.set_instance_transform(i,transforms[i])
+		var node := MultiMeshInstance3D.new()
+		node.multimesh=multi
+		node.material_override=_mat(c)
+		add_child(node)
+	_groups.clear()

@@ -5,6 +5,7 @@ render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_sc
 #include "res://shaders/loft_volume.gdshaderinc"
 
 uniform bool inspecting = false;
+uniform bool yard_ripple = false;
 uniform int wave_count = 0;
 uniform vec4 waves_a[32];
 uniform vec4 waves_b[32];
@@ -91,6 +92,16 @@ void fragment() {
 	float crest = clamp(wave_height / a * 0.5 + 0.5, 0.0, 1.0);
 	ALBEDO = mix(deep_color.rgb, shallow_color.rgb, crest * 0.6);
 	ROUGHNESS = 0.12;
+	if (yard_ripple) {
+		// Только блики: фиксированный уровень воды и волны ядра прежние.
+		float r = sin(dot(world_point.xz, vec2(4.63, 1.71)) - TIME * 0.8);
+		float s = sin(dot(world_point.xz, vec2(-1.32, 3.31)) + TIME * 0.61);
+		float fade = 1.0 - smoothstep(0.4, 1.4, length(fwidth(world_point.xz)));
+		NORMAL = normalize(NORMAL + vec3(r, s, 0.0) * (0.028 * fade));
+		ALBEDO *= 1.0 + r * s * 0.024 * fade;
+		ROUGHNESS = 0.38;
+		SPECULAR = 0.25;
+	}
 	METALLIC = 0.0;
 	SPECULAR = 0.5;
 }

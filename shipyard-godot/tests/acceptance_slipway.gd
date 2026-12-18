@@ -130,6 +130,16 @@ func exercise() -> void:
 	check(small_reserve.x>slip.bounds.size.x and small_reserve.y>slip.bounds.size.z,"small hull gets room to prepare around it")
 	check(slip.stock.plate_stacks>=4 and slip.stock.beam_bundles==2 and slip.stock.trolley_count==2
 		and clear_stock(slip.stock),"material stock sits on two pads outside both slips")
+	check(slip.riverbank.arms.size()==2 and slip.riverbank.channel_gap>slip.bounds.size.z,
+		"both banks extend the yard without blocking the launch channel")
+	var orbit := trial.get_node("Camera") as Camera3D
+	var river: Camera3D=trial.river_camera
+	var world_before: Transform3D=trial.hull.global_transform
+	slip.river_view.button_pressed=true
+	check(river.current and not orbit.current and river.position.y<3.0 and
+		world_before==trial.hull.global_transform and trial.ship.tick()==0,"low river shot does not move the hull or start the clock")
+	slip.river_view.button_pressed=false
+	check(orbit.current,"switch back to the orbit camera before release")
 	var portal_at: Transform3D=slip.portal.global_transform
 	var fixed: Transform3D=slip.standing_ways.get_child(0).global_transform
 	var sled_from: Vector3=slip.cradle.global_position
@@ -183,6 +193,13 @@ func exercise() -> void:
 		"liner: three rows of eleven towers frame the two bays")
 	check(slip.yard_reserve.x>=slip.bounds.size.x+8.0 and slip.yard_reserve.y>small_reserve.y
 		and slip.yard_reserve.x>small_reserve.x and clear_stock(slip.stock),"liner automatically gets roomier yard without blocking either span")
+	check(slip.stock.plate_stacks>=18 and slip.stock.beam_bundles>=6 and slip.stock.trolley_count>=4
+		and slip.stock.pads[0].size.x>=65.0,"liner yard has a full-length steel yard, not a few scattered props")
+	check(slip.stock.timber_stacks>=4 and slip.stock.plate_types.size()==3 and slip.stock.profile_types.size()==3,
+		"flat, thick and tapered sheets, I/channel/angle stock and stacked timber")
+	slip.river_view.button_pressed=true
+	var aim0: Vector3=trial.river_camera.global_basis.z
+	var camera_at: Vector3=trial.river_camera.global_position
 	check(slip.Stock.reserve(269.8,28.0)==slip.Stock.reserve(270.1,28.1),"nearby hull sizes occupy the same reserved size band")
 	var dry_liner: AABB=trial.hull.global_transform*slip.bounds
 	check(slip.portal.y_top>dry_liner.end.y,"overhead girder clears the full hull")
@@ -190,7 +207,13 @@ func exercise() -> void:
 	slip.start.pressed.emit()
 	slip._process(slip.duration-0.005)
 	check(trial.hull.global_position.distance_to(slip.rest_world.origin)<0.02,"liner also reaches exact floating pose smoothly")
+	trial._aim_river_camera()
+	check(trial.river_camera.global_position==camera_at and trial.river_camera.global_basis.z.distance_to(aim0)>0.1,
+		"low camera follows the launch by turning, not by riding with the ship")
 	slip.skip.pressed.emit()
+	check(trial.river_camera.current and trial.river_trial_view.visible,"low shot continues after handoff")
+	trial.river_trial_view.button_pressed=false
+	check(trial.get_node("Camera").current,"afloat button restores orbit")
 	await ticks(8)
 	check(trial.ship.tick()>0 and trial.hull.transform==slip.rest_local and not slip.cradle.visible,"skipping cinematically hands off to the same physics")
 	key(trial,KEY_F11)
@@ -203,7 +226,8 @@ func exercise() -> void:
 	await tree.scene_changed
 	trial=tree.current_scene
 	await ticks(8)
-	check(not trial.slipway and trial.ship.tick()>0 and TrialSession.blueprint==liner,"quick launch still opens the sea without a slipway")
+	check(not trial.slipway and not trial.river_camera and trial.ship.tick()>0 and TrialSession.blueprint==liner,
+		"quick launch opens the sea without a river camera or slipway")
 	for file in [SMALL,PAPER]:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(file))
 	print("ACCEPTANCE SLIPWAY: ","PASS" if ok else "FAIL")

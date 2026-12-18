@@ -3,9 +3,11 @@ extends Node3D
 ## и не подменяет гидростатику: последняя поза равна начальной позе ShipSim.
 signal afloat
 signal back_requested
+signal river_view_requested(enabled: bool)
 
 const Gantry := preload("res://scripts/arrol_gantry.gd")
 const Stock := preload("res://scripts/shipyard_stock.gd")
+const Riverbank := preload("res://scripts/shipyard_riverbank.gd")
 const SLOPE := 0.075
 const INCLINE := atan(SLOPE)
 enum Phase { READY, SLIDING, AFLOAT }
@@ -25,6 +27,8 @@ var cradle := Node3D.new()
 var standing_ways := Node3D.new()
 var portal := Gantry.new()
 var stock := Stock.new()
+var riverbank := Riverbank.new()
+var river_view := CheckButton.new()
 var yard_reserve := Vector2.ZERO
 var keel_blocks := Node3D.new()
 var controls := CanvasLayer.new()
@@ -177,6 +181,11 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 	stock.name="MaterialYard"
 	add_child(stock)
 	stock.layout(coast_x,SLOPE,xmax,portal_start,length,span,yard_half,yard_reserve)
+	var outer_left := -yard_half-maxf(27,beam*2.35)
+	var outer_right := yard_half+maxf(maxf(27,beam*2.35),span*1.5-yard_half+18.0)
+	riverbank.name="Riverbank"
+	add_child(riverbank)
+	riverbank.build(coast_x,outer_left,outer_right,length)
 
 
 func far_edge_guide() -> float:
@@ -249,6 +258,11 @@ func _build_controls() -> void:
 	skip.pressed.connect(finish)
 	row.add_child(skip)
 	skip.hide()
+	river_view.name="RiverView"
+	river_view.text="Вид с воды"
+	river_view.tooltip_text="Низкая камера сбоку от кормы. Нажмите ещё раз для свободного осмотра."
+	river_view.toggled.connect(func(on: bool): river_view_requested.emit(on))
+	row.add_child(river_view)
 	back.text="В редактор"
 	back.pressed.connect(func(): back_requested.emit())
 	row.add_child(back)

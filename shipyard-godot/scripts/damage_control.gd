@@ -22,6 +22,8 @@ extends Node3D
 
 const Slipway := preload("res://scripts/slipway.gd")
 var slipway: Slipway
+var river_camera: Camera3D
+var river_trial_view := CheckButton.new()
 var onboard := preload("res://scripts/onboard_walk.gd").new()
 var walk_button := Button.new()
 var comparison: VBoxContainer
@@ -180,8 +182,47 @@ func _setup_slipway(design: Dictionary) -> void:
 	camera.pitch=0.39
 	var sea_size := maxf(512.0,2.4*(slipway.travel_m+camera.max_distance+box.size.x))
 	ocean.mesh.size=Vector2(sea_size,sea_size)
+	ocean.mesh.material.set_shader_parameter("yard_ripple",true)
+	ocean.mesh.material.set_shader_parameter("deep_color",Color(0.035,0.105,0.11))
+	ocean.mesh.material.set_shader_parameter("shallow_color",Color(0.085,0.18,0.18))
+	river_camera=Camera3D.new()
+	river_camera.name="RiverCamera"
+	river_camera.far=camera.far
+	add_child(river_camera)
+	var length := maxf(box.size.x,4.0)
+	var base := slipway.rest_world.origin
+	river_camera.position=Vector3(base.x-maxf(13.0,length*0.63),
+		clampf(length*0.011,1.65,2.85),base.z-maxf(10.0,length*0.49))
+	slipway.river_view_requested.connect(_set_river_view)
+	river_trial_view.toggled.connect(_set_river_view)
+	inside.button.toggled.connect(func(on: bool):
+		if on and inside.button.button_pressed:
+			_set_river_view(false))
+	_aim_river_camera()
 	camera._process(0.0)
 	_sync_sea_mask()
+
+
+func _aim_river_camera() -> void:
+	var box := slipway.bounds
+	var focus := hull.to_global(box.get_center()+Vector3(-box.size.x*0.095,clampf(box.size.x*0.042,0.8,11.0),0))
+	var distance := river_camera.position.distance_to(focus)
+	river_camera.fov=clampf(rad_to_deg(2.0*atan2(maxf(7.5,box.size.x*0.41),distance)),18.0,60.0)
+	river_camera.look_at(focus)
+
+
+func _set_river_view(on: bool) -> void:
+	if not river_camera or onboard.active:
+		return
+	river_trial_view.set_pressed_no_signal(on)
+	slipway.river_view.set_pressed_no_signal(on)
+	if on:
+		if inside.button.button_pressed:
+			inside.button.button_pressed=false
+		_aim_river_camera()
+		river_camera.make_current()
+	else:
+		$Camera.make_current()
 
 
 func _back_from_slipway() -> void:
@@ -190,6 +231,9 @@ func _back_from_slipway() -> void:
 
 func _hand_off_slipway() -> void:
 	_sync_sea_mask()
+	if river_camera.current:
+		_aim_river_camera()
+	river_trial_view.show()
 	$HUD.show()
 	trial_notice.text="Судно на плаву · F11 — обратно в редактор"
 	trial_notice.show()
@@ -255,6 +299,8 @@ func _steel_state() -> void:
 func _process(delta: float) -> void:
 	if sea_mask.count > 0:
 		_sync_sea_mask()
+	if river_camera and river_camera.current:
+		_aim_river_camera()
 	if slipway and slipway.phase!=Slipway.Phase.AFLOAT:
 		return
 	if onboard.available and ship.is_broken():
@@ -293,6 +339,9 @@ func _physics_process(_delta: float) -> void:
 		_sync_debris()
 
 func _walk_visibility(walking: bool) -> void:
+	if walking and river_camera:
+		river_trial_view.set_pressed_no_signal(false)
+		slipway.river_view.set_pressed_no_signal(false)
 	if walking and inside.button.button_pressed:
 		inside.button.button_pressed = false
 	inside.show_onboard(walking)
@@ -439,6 +488,9 @@ func _build_trial_controls() -> void:
 	walk_button.tooltip_text = "Вид от первого лица на палубах собственной постройки"
 	walk_button.pressed.connect(_walk_toggle)
 	column.add_child(walk_button)
+	river_trial_view.text="Вид с воды"
+	river_trial_view.hide()
+	column.add_child(river_trial_view)
 	column.add_child(weather_label)
 	trial_notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	trial_notice.add_theme_color_override("font_color", Color("#7AEDD1"))
