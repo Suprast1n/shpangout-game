@@ -14,7 +14,7 @@ fn covers(b: &Block, p: Point) -> bool {
 fn deck(b: &Block) -> bool {
     b.kind.is_solid()
         && b.size[2] <= 30
-        && b.size[0].min(b.size[1]) >= b.size[2].max(10)
+        && b.size[0].min(b.size[1]) >= b.size[2]
         && b.size[0].max(b.size[1]) >= 60
 }
 struct Wall {

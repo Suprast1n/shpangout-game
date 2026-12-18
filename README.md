@@ -9,7 +9,7 @@
 Ниша: между аркадами (World of Warships) и блочными песочницами (Stormworks, From the Depths) —
 «Stormworks, но как в реальной жизни».
 
-[Каскадное затопление трёх отсеков](docs/cascade.md) · [Верстак 3D и мастерская декора](docs/workbench.md) · [Пример «Север»](shipyard-godot/blueprints/sever.json)
+[Каскадное затопление трёх отсеков](docs/cascade.md) · [Верстак 3D и мастерская декора](docs/workbench.md) · [Пример «Север»](shipyard-godot/blueprints/sever.json) · [Судостроительный справочник](docs/references/README.md)
 [Строительство по шпангоутам и переход к верфи без блоков](docs/shaped-hull.md)
 [Палубы с седловатостью и погибью](docs/profiled-decks.md)
 

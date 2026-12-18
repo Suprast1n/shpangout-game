@@ -13,7 +13,11 @@ var fields := {}
 var rails := CheckBox.new()
 var roof := CheckBox.new()
 var stairs := CheckBox.new()
-enum Layer { FRAME, SKIN, TRIM, DECK }
+enum Layer { FRAME, SKIN, TRIM, DECK, FLIGHT }
+var replaced := []
+const CUT_ONLY := 4
+var opening := {}
+var direction := OptionButton.new()
 var layer := OptionButton.new()
 var strip: Button
 const TRIM := "b98a5f"
@@ -43,7 +47,7 @@ func setup(host, tab: FoldableContainer) -> void:
 	bench=host
 	fold=tab
 	bench.stage.viewport.add_child(preview)
-	for title in ["1 · Настил и каркас","2 · Наружная обшивка","3 · Внутренняя отделка","Только палуба"]:
+	for title in ["1 · Настил и каркас","2 · Наружная обшивка","3 · Внутренняя отделка","Только палуба","Лестница в настиле"]:
 		layer.add_item(title)
 	layer.item_selected.connect(refresh)
 	add_child(layer)
@@ -53,6 +57,12 @@ func setup(host, tab: FoldableContainer) -> void:
 	_pair("Длина рубки","Ширина рубки",Vector2i(500,260),Vector2i(150,140))
 	_pair("Высота яруса","Скос в носу",Vector2i(240,0),Vector2i(210,0))
 	_pair("Окон на борт","Трап снизу, см",Vector2i(3,240),Vector2i(0,210))
+	_pair("Длина марша","Ширина",Vector2i(300,90),Vector2i(60,60))
+	_pair("Подъём","Запас сбоку",Vector2i(240,0),Vector2i(30,0))
+	for title in ["Подъём +X","Подъём −X","Подъём +Y","Подъём −Y","Только проём"]:
+		direction.add_item(title)
+	direction.item_selected.connect(refresh)
+	add_child(direction)
 	for title in ["Сталь","Дерево","Алюминий"]:
 		stock.add_item(title)
 	stock.item_selected.connect(refresh)
@@ -198,8 +208,71 @@ func _trim(x:int,y:int,l:int,w:int,h:int,count:int) -> void:
 	_part("Отделка под окнами",end-2,y+2*T+2,T,2,w-4*T-4,85,TRIM,"decor")
 	_part("Отделка над окнами",end-2,y+2*T+2,high,2,w-4*T-4,15,TRIM,"decor")
 
+# Cut all intersecting floor panels in a copy. Keep the four strips disjoint.
+func _flight() -> String:
+	var run := _n("Длина марша")
+	var width := _n("Ширина")
+	var rise := _n("Подъём")
+	var gap := _n("Запас сбоку")
+	var along_x := direction.selected < 2 or direction.selected==CUT_ONLY
+	var size := Vector2i(run,width) if along_x else Vector2i(width,run)
+	var margin := Vector2i(0,gap) if along_x else Vector2i(gap,0)
+	var center := Vector2i(_n("Центр X"),_n("Центр Y"))
+	var origin := center-Vector2i(size.x>>1,size.y>>1)
+	var hole := Rect2i(origin-margin,size+2*margin)
+	var area := 0
+	var thickness := 0
+	for panel in bench.data.blocks:
+		var low := Grid.xyz(panel.at)
+		var dim := Grid.xyz(panel.size)
+		if low.z!=bench.stage.plane or panel.kind not in ["block","solid"] or dim.z>30 or mini(dim.x,dim.y)<dim.z:
+			continue
+		var rect := Rect2i(low.x,low.y,dim.x,dim.y)
+		var cut := rect.intersection(hole)
+		if not cut.has_area():
+			continue
+		if thickness and dim.z!=thickness:
+			return "Выберите настил одинаковой толщины."
+		thickness=dim.z
+		area+=cut.get_area()
+		replaced.append(int(panel.id))
+		for strip in [
+			Rect2i(low.x,low.y,cut.position.x-low.x,dim.y),
+			Rect2i(cut.end.x,low.y,rect.end.x-cut.end.x,dim.y),
+			Rect2i(cut.position.x,low.y,cut.size.x,cut.position.y-low.y),
+			Rect2i(cut.position.x,cut.end.y,cut.size.x,rect.end.y-cut.end.y)]:
+			if strip.has_area():
+				var piece: Dictionary=panel.duplicate(true)
+				piece.id=parts.size()+1
+				piece.at=[strip.position.x,strip.position.y,low.z]
+				piece.size=[strip.size.x,strip.size.y,dim.z]
+				parts.append(piece)
+	if area!=hole.get_area():
+		return "Совместите Z с низом верхнего настила. Весь проём должен лежать на настиле."
+	for link in bench.data.links:
+		if int(link.a) in replaced or int(link.b) in replaced:
+			return "Сначала отсоедините связи настила."
+	opening={"id":parts.size()+2,"kind":"block","at":[hole.position.x,hole.position.y,bench.stage.plane+thickness],
+		"size":[hole.size.x,hole.size.y,1],"axes":[1,2,3],"material":"steel",
+		"colors":[EDGE,EDGE,EDGE,EDGE,EDGE,EDGE],"glow":[false,false,false,false,false,false]}
+	if direction.selected==CUT_ONLY:
+		return ""
+	at=Vector3i(origin.x,origin.y,bench.stage.plane+thickness-rise)
+	if at.z<0:
+		return "Низ марша выходит за границу стапеля."
+	var flight := AABB(Vector3(at),Vector3(size.x,size.y,rise))
+	for p in bench.data.blocks:
+		if int(p.id) not in replaced and flight.intersects(AABB(Vector3(Grid.xyz(p.at)),Vector3(Grid.xyz(p.size)))):
+			return "На пути марша есть деталь. Сместите центр."
+	_part("Лестница",0,0,0,size.x,size.y,rise,TRIM if stock.selected==1 else EDGE,"stairs")
+	parts.back().axes=[[1,2,3],[-1,-2,3],[2,-1,3],[-2,1,3]][direction.selected]
+	return ""
+
 func _generate() -> String:
 	parts.clear()
+	replaced.clear()
+	if layer.selected==Layer.FLIGHT:
+		return _flight()
 	var l := _n("Длина палубы")
 	var w := _n("Ширина палубы")
 	var a := _n("Длина рубки")
@@ -253,16 +326,38 @@ func refresh(_value=null) -> void:
 	if not preview.visible:
 		placing=false
 		return
+	var flight := layer.selected==Layer.FLIGHT
+	direction.visible=flight
+	for title in ["Длина марша","Подъём"]:
+		fields[title].get_parent().get_parent().visible=flight
+	for title in ["Длина палубы","Длина рубки","Высота яруса","Окон на борт"]:
+		fields[title].get_parent().get_parent().visible=not flight
 	rails.visible=layer.selected in [Layer.FRAME,Layer.DECK]
 	stairs.visible=rails.visible
 	roof.visible=layer.selected==Layer.SKIN
 	strip.visible=layer.selected==Layer.TRIM
-	stock.visible=not strip.visible
-	apply.text=["Каркас","Обшить","Отделать","Настил"][layer.selected]
+	var cut_only := flight and direction.selected==CUT_ONLY
+	fields["Подъём"].get_parent().visible=not cut_only
+	stock.visible=not strip.visible and not cut_only
+	apply.text=["Каркас","Обшить","Отделать","Настил","Вырезать и поставить"][layer.selected]
+	if cut_only:
+		apply.text="Вырезать"
 	var error := _generate()
 	apply.disabled=not error.is_empty()
 	info.text=error if apply.disabled else "Предпросмотр · %d деталей" % parts.size()
-	preview.sync(parts,bench.stage.cut)
+	if flight:
+		if apply.disabled:
+			preview.sync([],bench.stage.cut)
+			return
+		if cut_only:
+			info.text="Проём %d × %d см" % [opening.size[0],opening.size[1]]
+			preview.sync([opening],bench.stage.cut)
+		else:
+			var steps := clampi(ceili(_n("Подъём")/18.0),1,48)
+			info.text="Низ Z %d см · %d ступеней · %.1f × %.1f см" % [at.z,steps,float(_n("Подъём"))/steps,float(_n("Длина марша"))/steps]
+			preview.sync([parts.back(),opening],bench.stage.cut)
+	else:
+		preview.sync(parts,bench.stage.cut)
 	for mesh in preview.meshes.values():
 		mesh.material_override=preview.translucent
 
@@ -289,10 +384,12 @@ func _build() -> void:
 	if not is_visible_in_tree() or fold.folded:
 		return
 	refresh()
-	if apply.disabled or parts.is_empty():
+	if apply.disabled or (parts.is_empty() and replaced.is_empty()):
 		return
 	var data: Dictionary=bench.data.duplicate(true)
-	var ids := Select.paste(data,{"blocks":parts,"links":[]},Vector3i(Select.bounds(parts).position))
+	if not replaced.is_empty():
+		Select.remove(data,replaced)
+	var ids := [] if parts.is_empty() else Select.paste(data,{"blocks":parts,"links":[]},Vector3i(Select.bounds(parts).position))
 	var before: String=bench.blueprint
 	bench._commit(data)
 	if before==bench.blueprint:
