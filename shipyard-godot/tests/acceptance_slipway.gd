@@ -87,6 +87,15 @@ func open_slipway():
 	return get_tree().current_scene
 
 
+func clear_stock(stock: Node) -> bool:
+	for prop in stock.prop_footprints:
+		if not stock.pads.any(func(pad: Rect2): return pad.encloses(prop)):
+			return false
+		if stock.service_lanes.any(func(lane: Rect2): return lane.intersects(prop)):
+			return false
+	return true
+
+
 func exercise() -> void:
 	var tree := get_tree()
 	tree.root.size=Vector2i(1600,900)
@@ -100,6 +109,7 @@ func exercise() -> void:
 		tree.quit(1)
 		return
 	var small: String=editor.current_json()
+	var small_reserve := Vector2.ZERO
 	var path: String=editor.project_path
 	var profile: Dictionary=editor.profile_underlay.snapshot()
 	var body: Dictionary=editor.underlay.snapshot()
@@ -116,6 +126,10 @@ func exercise() -> void:
 		"actual shore and two wide wooden ways at the same scale")
 	check(slip.portal.paired_spans==2 and slip.portal.stairs_count==2 and slip.portal.tower_count>=15 and
 		slip.portal.member_count>200 and slip.portal.get_child_count()<=6,"two laced bays and stairs rendered in a few batches")
+	small_reserve=slip.yard_reserve
+	check(small_reserve.x>slip.bounds.size.x and small_reserve.y>slip.bounds.size.z,"small hull gets room to prepare around it")
+	check(slip.stock.plate_stacks>=4 and slip.stock.beam_bundles==2 and slip.stock.trolley_count==2
+		and clear_stock(slip.stock),"material stock sits on two pads outside both slips")
 	var portal_at: Transform3D=slip.portal.global_transform
 	var fixed: Transform3D=slip.standing_ways.get_child(0).global_transform
 	var sled_from: Vector3=slip.cradle.global_position
@@ -167,6 +181,9 @@ func exercise() -> void:
 		trial.ocean.mesh.size.x>2.0*slip.travel_m,"liner: proportioned yard, travel and sea match the hull")
 	check(slip.portal.tower_count==33 and slip.portal.bay_span>35.0 and slip.portal.paired_spans==2,
 		"liner: three rows of eleven towers frame the two bays")
+	check(slip.yard_reserve.x>=slip.bounds.size.x+8.0 and slip.yard_reserve.y>small_reserve.y
+		and slip.yard_reserve.x>small_reserve.x and clear_stock(slip.stock),"liner automatically gets roomier yard without blocking either span")
+	check(slip.Stock.reserve(269.8,28.0)==slip.Stock.reserve(270.1,28.1),"nearby hull sizes occupy the same reserved size band")
 	var dry_liner: AABB=trial.hull.global_transform*slip.bounds
 	check(slip.portal.y_top>dry_liner.end.y,"overhead girder clears the full hull")
 	check(dry_liner.position.y>0.0 and trial.ship.tick()==0,"liner waits out of the water")

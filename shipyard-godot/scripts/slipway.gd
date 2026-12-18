@@ -5,6 +5,7 @@ signal afloat
 signal back_requested
 
 const Gantry := preload("res://scripts/arrol_gantry.gd")
+const Stock := preload("res://scripts/shipyard_stock.gd")
 const SLOPE := 0.075
 const INCLINE := atan(SLOPE)
 enum Phase { READY, SLIDING, AFLOAT }
@@ -23,6 +24,8 @@ var elapsed := 0.0
 var cradle := Node3D.new()
 var standing_ways := Node3D.new()
 var portal := Gantry.new()
+var stock := Stock.new()
+var yard_reserve := Vector2.ZERO
 var keel_blocks := Node3D.new()
 var controls := CanvasLayer.new()
 var start := Button.new()
@@ -58,6 +61,7 @@ func rig(model: Node3D, box: AABB) -> void:
 	rest_world=hull.global_transform
 	var length := maxf(bounds.size.x,4.0)
 	var beam := maxf(bounds.size.z,1.5)
+	yard_reserve=Stock.reserve(length,beam)
 	var rotated := rest_world*bounds
 	way_top=clampf(beam*0.045,0.25,1.3)
 	way_width=clampf(beam*0.081,0.42,3.8)
@@ -116,9 +120,9 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 	standing_ways.name="StandingWays"
 	add_child(standing_ways)
 	var cap := _mat("#bcad90")
-	var yard_half := beam*0.8+1.4
+	var yard_half := maxf(beam*0.8+1.4,yard_reserve.y*0.72+3.0)
 	var xmin := coast_x-(way_top+maxf(1.0,-rotated.position.y)+1.4)/SLOPE
-	var xmax := rotated.end.x+travel_m+maxf(8.0,length*0.18)
+	var xmax := rotated.end.x+travel_m+maxf(12.0,yard_reserve.x*0.19)
 	var span := Gantry.plan_span(length,beam)
 	var portal_start := rotated.position.x+travel_m+length*0.022
 	_strip(xmin,xmax,0,yard_half*2,8.0,0.0,concrete)
@@ -131,7 +135,7 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 	_box(self,Vector3(xmax+inland*0.23,top-0.08,0),
 		Vector3(inland*0.46,0.36,yard_half*2.0),concrete)
 	for side in [-1,1]:
-		var bank_width := maxf(maxf(24,beam*2.35),1.63*span-yard_half+3.0) if side==1 else maxf(24,beam*2.35)
+		var bank_width := maxf(maxf(27,beam*2.35),span*1.5-yard_half+18.0) if side==1 else maxf(27,beam*2.35)
 		var bank_z: float = (yard_half+bank_width*0.5)*side
 		_strip(coast_x-2,xmax,bank_z,bank_width,12.0,0.3,earth)
 		_strip(coast_x-1,xmax,(yard_half+0.32)*side,0.6,1.6,0.28,stone)
@@ -170,6 +174,9 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 	add_child(portal)
 	var hull_top := _grade(rotated.end.x+travel_m)+way_top+bounds.size.y
 	portal.build(portal_start,length,beam,coast_x,SLOPE,hull_top)
+	stock.name="MaterialYard"
+	add_child(stock)
+	stock.layout(coast_x,SLOPE,xmax,portal_start,length,span,yard_half,yard_reserve)
 
 
 func far_edge_guide() -> float:
