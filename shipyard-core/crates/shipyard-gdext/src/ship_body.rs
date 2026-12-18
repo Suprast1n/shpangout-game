@@ -1476,6 +1476,13 @@ impl ShipSim {
                 }
                 hull.frames.sort_by(|a, b| a.station.total_cmp(&b.station));
             }
+            "local_station" if hull.lofted_shell.is_some() => {
+                let x = edit["station"].as_f64().unwrap_or(f64::NAN);
+                if let Err(e) = hull.insert_station(x) {
+                    self.last_error = e.to_string();
+                    return GString::new();
+                }
+            }
             "add_frame" if hull.lofted_shell.is_some() => {
                 if let Err(e) = hull.add_frame_in_largest_gap() {
                     self.last_error = e.to_string();

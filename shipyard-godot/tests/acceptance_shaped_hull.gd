@@ -224,5 +224,21 @@ func _drag_section(editor, bow: int) -> bool:
 			"radius respects half distance, symmetry and boundary") and ok
 		ok = _check(editor.undo() and editor.current_json()==before,"one undo restores exact hull") and ok
 		handles.influence.value = 2*(f.station-neighbor.station)
+	editor.select_frame(bow)
+	var original: String = editor.current_json()
+	var tip: Dictionary = editor.hull.frames[bow]
+	handles._insert(1)
+	ok = _check(editor.selected_frame==bow+1 and editor.hull.frames[-1].section==tip.section,"extend bow without moving original frames") and ok
+	handles.widths[0].value = 50
+	handles.widths[2].value = 130
+	handles._reshape()
+	var end: Array = editor.hull.frames[-1].section
+	ok = _check(absf(end[5].x-tip.section[5].x*0.5)<0.00001 and end[1].x>tip.section[1].x,"narrow upper bow and widen foot") and ok
+	ok = _check(editor.undo() and editor.undo() and editor.current_json()==original,"restore original ends") and ok
+	editor.select_frame(0)
+	handles._insert(-1)
+	ok = _check(editor.hull.frames.size()==bow+2 and editor.undo(),"extend stern") and ok
+	handles._insert(1)
+	ok = _check(editor.selected_frame==1 and editor.undo() and editor.current_json()==original,"local insertion") and ok
 	handles.toggle.button_pressed = false
 	return ok

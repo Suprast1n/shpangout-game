@@ -127,22 +127,45 @@ impl Hull {
                 a
             }
         });
-        let (a, b) = (&self.frames[i - 1], &self.frames[i]);
-        if b.station - a.station < 0.10 - 1e-9 {
+        let x = (self.frames[i - 1].station + self.frames[i].station) * 0.5;
+        self.insert_station(x)
+    }
+
+    /// Interpolate between stations or continue the nearest end as a parallel section.
+    pub fn insert_station(&mut self, x: f64) -> Result<()> {
+        if !x.is_finite() || !(2..128).contains(&self.frames.len()) {
             return Err(CoreError::Invalid(
-                "нет свободного пролёта: минимальная шпация 5 см",
+                "проверьте координату и число шпангоутов",
             ));
         }
-        let mut f = a.clone();
-        f.station = (a.station + b.station) * 0.5;
-        f.section = a
-            .section
+        let i = self.frames.partition_point(|f| f.station < x);
+        if self
+            .frames
             .iter()
-            .zip(&b.section)
-            .map(|(p, q)| p.lerp(*q, 0.5))
-            .collect();
-        f.plate_thickness = (a.plate_thickness + b.plate_thickness) * 0.5;
-        f.weld_quality = (a.weld_quality + b.weld_quality) * 0.5;
+            .any(|f| (f.station - x).abs() < 0.05 - 1e-9)
+        {
+            return Err(CoreError::Invalid("минимальная шпация 5 см"));
+        }
+        let mut f = self.frames[i.saturating_sub(1)].clone();
+        if i == 0 || i == self.frames.len() {
+            if let Some(w) = &self.workbench {
+                if x.abs() > f64::from(w.bounds[0]) / 200. {
+                    return Err(CoreError::Invalid("оконечность за пределами стапеля"));
+                }
+            }
+        } else {
+            let b = &self.frames[i];
+            let t = (x - f.station) / (b.station - f.station);
+            if f.section.len() != b.section.len() {
+                return Err(CoreError::Invalid("разное число точек на сечениях"));
+            }
+            for (p, q) in f.section.iter_mut().zip(&b.section) {
+                *p = p.lerp(*q, t);
+            }
+            f.plate_thickness += t * (b.plate_thickness - f.plate_thickness);
+            f.weld_quality += t * (b.weld_quality - f.weld_quality);
+        }
+        f.station = x;
         self.frames.insert(i, f);
         Ok(())
     }
@@ -432,6 +455,21 @@ mod tests {
             assert!((h.enclosed_volume() - original_volume).abs() < 1e-8);
         }
         assert!(h.refine_lofted_sections().is_err());
+    }
+
+    #[test]
+    fn local_stations_preserve_neighbors_and_extend_either_end() {
+        let mut h = Hull::barge("test", 10., 3., 2., 3);
+        let old = h.frames.clone();
+        h.insert_station(-6.).unwrap();
+        h.insert_station(7.).unwrap();
+        h.insert_station(1.25).unwrap();
+        assert_eq!(h.stations(), vec![-6., -5., 0., 1.25, 5., 7.]);
+        assert_eq!(h.frames[0].section, old[0].section);
+        assert_eq!(h.frames[5].section, old[2].section);
+        assert!(h.insert_station(1.26).is_err());
+        assert!(h.insert_station(f64::NAN).is_err());
+        assert_eq!(h.frames.len(), 6);
     }
 
     #[test]

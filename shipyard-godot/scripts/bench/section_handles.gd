@@ -15,6 +15,8 @@ var offset := Vector2.ZERO
 var desired := Vector2.ZERO
 var frame: Dictionary
 var influence := SpinBox.new()
+var span: SpinBox
+var widths: Array[SpinBox] = []
 var preview := {}
 var station := 0
 var saved_help := ""
@@ -52,6 +54,7 @@ func setup(owner_editor, viewport_stage) -> void:
 	influence.tooltip_text = "Влияние вдоль корпуса. 0 м — только выбранный шпангоут."
 	for item in [previous,focus_station,next,influence,info]:
 		tools.add_child(item)
+	_station_tools()
 	info.add_theme_color_override("font_color",Color("ffda85"))
 	visibility_changed.connect(func():
 		if not is_visible_in_tree():
@@ -237,3 +240,84 @@ func handle(event: InputEvent) -> bool:
 			if commit and not desired.is_equal_approx(Vector2(old.x,old.y)):
 				editor._edit_plan({"kind":"section_drag","frame":station,"points":points})
 	return true
+
+func _station_tools() -> void:
+	var open := Button.new()
+	open.text = "Профиль"
+	open.toggle_mode = true
+	tools.add_child(open)
+	var panel := PanelContainer.new()
+	add_child(panel)
+	panel.position = Vector2(10,54)
+	panel.hide()
+	open.toggled.connect(panel.set_visible)
+	toggle.toggled.connect(func(_on): open.button_pressed = false)
+	var column := VBoxContainer.new()
+	panel.add_child(column)
+	var label := Label.new()
+	label.text = "Новый шпангоут · отступ"
+	column.add_child(label)
+	span = _field(column,"",1.0,0.05,1000,0.01,"м")
+	var row := HBoxContainer.new()
+	column.add_child(row)
+	for direction in [-1,1]:
+		var add := Button.new()
+		add.text = "+ к корме" if direction<0 else "+ к носу"
+		add.pressed.connect(_insert.bind(direction))
+		row.add_child(add)
+	column.add_child(HSeparator.new())
+	var title := Label.new()
+	title.text = "Ширина сечения"
+	column.add_child(title)
+	for name_part in ["Верх","Середина","Низ"]:
+		widths.append(_field(column,name_part,100,1,500,1,"%"))
+	var apply := Button.new()
+	apply.text = "Изменить ширину"
+	apply.pressed.connect(_reshape)
+	column.add_child(apply)
+
+func _field(parent: Control, caption: String, initial: float, low: float, high: float, increment: float, unit: String) -> SpinBox:
+	var field := SpinBox.new()
+	field.min_value = low
+	field.max_value = high
+	field.step = increment
+	field.value = initial
+	field.prefix = caption
+	field.suffix = unit
+	field.custom_minimum_size.x = 200
+	parent.add_child(field)
+	return field
+
+func _insert(direction: int) -> void:
+	var x: float = frame.station+direction*span.value
+	var count: int = editor.hull.frames.size()
+	editor._edit_plan({"kind":"local_station","frame":station,"station":x})
+	if editor.hull.frames.size()==count+1:
+		for i in editor.hull.frames.size():
+			if absf(editor.hull.frames[i].station-x)<0.000001:
+				editor.select_frame(i)
+				_focus_frame()
+				editor._status.text = "Новый шпангоут на %.2f м. Киль и детали остались на месте." % x
+				break
+
+func _reshape() -> void:
+	var bottom := INF
+	var top := -INF
+	for p in frame.section:
+		bottom = minf(bottom,p.y)
+		top = maxf(top,p.y)
+	if top<=bottom or widths.all(func(w): return w.value==100):
+		return
+	var points := []
+	for i in frame.section.size():
+		var p: Dictionary = frame.section[i]
+		var height: float = (p.y-bottom)/(top-bottom)
+		var lower := lerpf(widths[2].value,widths[1].value,smoothstep(0,0.5,height))
+		var scale_x := lerpf(lower,widths[0].value,smoothstep(0.5,1,height))/100.0
+		points.append([station,i,p.x*scale_x,p.y])
+	var before: String = editor.current_json()
+	editor._edit_plan({"kind":"section_drag","frame":station,"points":points})
+	if before != editor.current_json():
+		for field in widths:
+			field.value = 100
+		editor._status.text = "Ширина шпангоута изменена."
