@@ -8,6 +8,8 @@ signal river_view_requested(enabled: bool)
 const Gantry := preload("res://scripts/arrol_gantry.gd")
 const Stock := preload("res://scripts/shipyard_stock.gd")
 const Riverbank := preload("res://scripts/shipyard_riverbank.gd")
+const Scaffolding := preload("res://scripts/hull_scaffolding.gd")
+const YardConcrete := preload("res://shaders/yard_concrete.gdshader")
 const SLOPE := 0.075
 const INCLINE := atan(SLOPE)
 enum Phase { READY, SLIDING, AFLOAT }
@@ -28,6 +30,10 @@ var standing_ways := Node3D.new()
 var portal := Gantry.new()
 var stock := Stock.new()
 var riverbank := Riverbank.new()
+var scaffolding := Scaffolding.new()
+var foundations := Node3D.new()
+var foundation_y := 0.0
+var inner_tower_clearance := 0.0
 var river_view := CheckButton.new()
 var yard_reserve := Vector2.ZERO
 var keel_blocks := Node3D.new()
@@ -58,7 +64,7 @@ static func design_bounds(design: Dictionary, mesh: Mesh) -> AABB:
 	return box
 
 
-func rig(model: Node3D, box: AABB) -> void:
+func rig(model: Node3D, box: AABB, frames: Array = []) -> void:
 	hull=model
 	bounds=box
 	rest_local=hull.transform
@@ -79,6 +85,9 @@ func rig(model: Node3D, box: AABB) -> void:
 	_build_controls()
 	_pose(0.0)
 	_build_keel_blocks(length,beam)
+	scaffolding.name="RemovableScaffolding"
+	add_child(scaffolding)
+	scaffolding.build(hull,bounds,frames,coast_x,SLOPE,inner_tower_clearance)
 	set_process(false)
 
 
@@ -116,7 +125,8 @@ func _strip(x0: float, x1: float, z: float, width: float, depth: float, level: f
 func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 	var stone := _mat("#6a7474")
 	var earth := _mat("#716d51")
-	var concrete := _mat("#82837e")
+	var concrete := ShaderMaterial.new()
+	concrete.shader=YardConcrete
 	var iron := _mat("#4a4b50")
 	var oak := _mat("#60432e")
 	var dark_oak := _mat("#523625")
@@ -129,7 +139,25 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 	var xmax := rotated.end.x+travel_m+maxf(12.0,yard_reserve.x*0.19)
 	var span := Gantry.plan_span(length,beam)
 	var portal_start := rotated.position.x+travel_m+length*0.022
-	_strip(xmin,xmax,0,yard_half*2,8.0,0.0,concrete)
+	var portal_len := maxf(8.0,length*0.947)
+	var foundation_width := minf(span*0.26,clampf(length*0.018,1.30,5.50))
+	foundation_y=_grade(portal_start)+clampf(length*0.015,0.32,4.25)
+	inner_tower_clearance=span*0.5-foundation_width*0.49
+	var floor_width := span-foundation_width*0.94
+	var subgrade_depth := maxf(8.0,_grade(xmax)+5.0)
+	_strip(xmin,xmax,0,floor_width,subgrade_depth,0.0,concrete)
+	_strip(coast_x-0.8,xmax,span,floor_width,subgrade_depth,0.28,concrete)
+	foundations.name="LevelTowerFoundations"
+	add_child(foundations)
+	for row in 3:
+		var row_z := (float(row)-0.5)*span
+		var foundation_len := portal_len+maxf(1.4,foundation_width)
+		var mid_x := portal_start+portal_len*0.5
+		var depth := foundation_y+maxf(2.4,length*0.026)
+		_box(foundations,Vector3(mid_x,foundation_y-depth*0.5,row_z),
+			Vector3(foundation_len,depth,foundation_width),stone)
+		_box(foundations,Vector3(mid_x,foundation_y-0.08,row_z),
+			Vector3(foundation_len+0.22,0.16,foundation_width+0.22),cap)
 	# За наклонным бетоном — плоская площадка материка, а не обрыв в море.
 	var inland := maxf(35.0,length*1.55)
 	var top := _grade(xmax)-0.02
@@ -140,10 +168,9 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 		Vector3(inland*0.46,0.36,yard_half*2.0),concrete)
 	for side in [-1,1]:
 		var bank_width := maxf(maxf(27,beam*2.35),span*1.5-yard_half+18.0) if side==1 else maxf(27,beam*2.35)
-		var bank_z: float = (yard_half+bank_width*0.5)*side
-		_strip(coast_x-2,xmax,bank_z,bank_width,12.0,0.3,earth)
-		_strip(coast_x-1,xmax,(yard_half+0.32)*side,0.6,1.6,0.28,stone)
-		_strip(coast_x-1,xmax,(yard_half+0.32)*side,0.68,0.11,0.38,cap)
+		var inner_wall: float = (span*(0.5 if side<0 else 1.5)+foundation_width*0.48)*side
+		var bank_z: float = inner_wall+bank_width*0.5*side
+		_strip(coast_x-2,xmax,bank_z,bank_width,maxf(12.0,subgrade_depth),0.3,earth)
 		var way_z: float=way_offset*side
 		# Сплошная широкая плоскость скольжения. Стыки идут вдоль каждой
 		# дорожки, опоры не соединяют её с соседней поперечными шпалами.
@@ -167,22 +194,22 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 
 	# Соседний пролёт читается как самостоятельное, пока пустое место
 	# постройки. Пользовательский корпус по-прежнему один.
-	_strip(coast_x-0.8,xmax,span,span*0.74,2.5,0.48,concrete)
+	# Пол соседнего стапеля — отдельная наклонная плита между основаниями.
 	var block_len := maxf(0.50,length*0.013)
 	var block_h := maxf(0.20,length*0.0024)
 	for j in 17:
 		var x := portal_start+length*lerpf(0.07,0.87,float(j)/16.0)
-		_box(self,Vector3(x,_grade(x)+0.48+block_h*0.5,span),
+		_box(self,Vector3(x,_grade(x)+0.28+block_h*0.5,span),
 			Vector3(block_len,block_h,block_len*0.53),oak,INCLINE)
 	portal.name="ArrolGantry"
 	add_child(portal)
 	var hull_top := _grade(rotated.end.x+travel_m)+way_top+bounds.size.y
-	portal.build(portal_start,length,beam,coast_x,SLOPE,hull_top)
+	portal.build(portal_start,length,beam,coast_x,SLOPE,hull_top,foundation_y)
 	stock.name="MaterialYard"
 	add_child(stock)
 	stock.layout(coast_x,SLOPE,xmax,portal_start,length,span,yard_half,yard_reserve)
-	var outer_left := -yard_half-maxf(27,beam*2.35)
-	var outer_right := yard_half+maxf(maxf(27,beam*2.35),span*1.5-yard_half+18.0)
+	var outer_left := -(span*0.5+foundation_width*0.48+maxf(27,beam*2.35))
+	var outer_right := span*1.5+foundation_width*0.48+maxf(maxf(27,beam*2.35),span*1.5-yard_half+18.0)
 	riverbank.name="Riverbank"
 	add_child(riverbank)
 	riverbank.build(coast_x,outer_left,outer_right,length)
@@ -274,6 +301,7 @@ func release() -> void:
 	phase=Phase.SLIDING
 	# Дорожки остаются на берегу, салазки движутся с корпусом.
 	keel_blocks.hide()
+	scaffolding.hide()
 	start.hide()
 	skip.show()
 	status.text="Корпус сходит кормой в воду…"

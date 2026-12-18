@@ -140,6 +140,11 @@ func exercise() -> void:
 		world_before==trial.hull.global_transform and trial.ship.tick()==0,"low river shot does not move the hull or start the clock")
 	slip.river_view.button_pressed=false
 	check(orbit.current,"switch back to the orbit camera before release")
+	var seam_heights: PackedFloat32Array=slip.portal.tower_foot_levels
+	var all_level: bool=Array(seam_heights).all(func(h): return is_equal_approx(h,slip.foundation_y+0.16))
+	var floors_sloped: bool=slip._grade(slip.coast_x+18.0)>slip._grade(slip.coast_x)+1.0
+	check(slip.foundations.get_child_count()==6 and all_level and floors_sloped,
+		"tower foundations hold one horizontal datum above the sloped berth")
 	var portal_at: Transform3D=slip.portal.global_transform
 	var fixed: Transform3D=slip.standing_ways.get_child(0).global_transform
 	var sled_from: Vector3=slip.cradle.global_position
@@ -202,12 +207,18 @@ func exercise() -> void:
 	var camera_at: Vector3=trial.river_camera.global_position
 	check(slip.Stock.reserve(269.8,28.0)==slip.Stock.reserve(270.1,28.1),"nearby hull sizes occupy the same reserved size band")
 	var dry_liner: AABB=trial.hull.global_transform*slip.bounds
-	check(slip.portal.y_top>dry_liner.end.y,"overhead girder clears the full hull")
+	check(slip.portal.y_top>dry_liner.end.y and slip.portal.lower_girder_depth>=5.0,
+		"deep overhead girder clears the full hull")
+	check(slip.scaffolding.visible and slip.scaffolding.finished_sections>=24 and slip.scaffolding.tier_count>=90
+		and slip.scaffolding.get_parent()==slip,"timber scaffolding wraps the liner independently of the hull")
+	var scaffold_at: Transform3D=slip.scaffolding.global_transform
 	check(dry_liner.position.y>0.0 and trial.ship.tick()==0,"liner waits out of the water")
 	slip.start.pressed.emit()
 	slip._process(slip.duration-0.005)
 	check(trial.hull.global_position.distance_to(slip.rest_world.origin)<0.02,"liner also reaches exact floating pose smoothly")
 	trial._aim_river_camera()
+	check(not slip.scaffolding.visible and slip.scaffolding.global_transform==scaffold_at,
+		"temporary timber scaffolds are off the berth before the moving hull passes them")
 	check(trial.river_camera.global_position==camera_at and trial.river_camera.global_basis.z.distance_to(aim0)>0.1,
 		"low camera follows the launch by turning, not by riding with the ship")
 	slip.skip.pressed.emit()

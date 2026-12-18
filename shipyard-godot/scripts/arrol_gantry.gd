@@ -6,6 +6,9 @@ var tower_count := 0
 var paired_spans := 2
 var y_top := 0.0
 var deck_y := 0.0
+var lower_girder_depth := 0.0
+var foundation_top := 0.0
+var tower_foot_levels: PackedFloat32Array = []
 var member_count := 0
 var stairs_count := 0
 var _unit := 1.0
@@ -20,29 +23,31 @@ const BRIDGE := Color("#495561")
 
 static func plan_span(length: float, beam: float) -> float:
 	# На модели 270 м близко к 37 м между рядами исторического портала.
-	return maxf(beam*1.35+0.4,maxf(7.5,length*0.136))
+	return maxf(beam+clampf(length*0.028,3.4,8.0),maxf(7.5,length*(36.8808/270.0)))
 
 
-func build(x0: float, length: float, beam: float, coast_x: float, slope: float, hull_top: float) -> void:
+func build(x0: float, length: float, beam: float, coast_x: float, slope: float, hull_top: float, base_level: float) -> void:
 	bay_span=plan_span(length,beam)
 	var run := maxf(length*0.947,8.0)
 	var intervals := clampi(roundi(run/24.4),4,10)
 	tower_count=(intervals+1)*3
 	_unit=clampf(length/270.0,0.17,2.1)
 	_beam=0.56*_unit
-	var foot_end := _grade(x0+run,coast_x,slope)
-	y_top=maxf(foot_end+maxf(8.0,69.0*_unit-slope*run),hull_top+maxf(5.5,12.0*_unit))
-	deck_y=lerpf(foot_end,y_top,0.55)
+	foundation_top=base_level
+	y_top=maxf(foundation_top+maxf(8.0,65.0*_unit),hull_top+maxf(5.5,12.0*_unit))
+	var ground_high := _grade(x0+run,coast_x,slope)
+	deck_y=lerpf(maxf(foundation_top,ground_high),y_top,0.49)
+	lower_girder_depth=maxf(1.4,6.45*_unit)
 	var step := run/float(intervals)
 	for row in 3:
 		var z := (float(row)-0.5)*bay_span
 		for i in intervals+1:
 			var x := x0+step*i
-			_tower(Vector3(x,_grade(x,coast_x,slope)+0.29,z))
+			_tower(Vector3(x,foundation_top+0.16,z))
 			if i==intervals:
 				continue
 			_truss(Vector3(x,y_top-2.8*_unit,z),Vector3(x+step,y_top-2.8*_unit,z),3.7*_unit,4)
-			_truss(Vector3(x,deck_y-1.6*_unit,z),Vector3(x+step,deck_y-1.6*_unit,z),1.6*_unit,4)
+			_truss(Vector3(x,deck_y-lower_girder_depth,z),Vector3(x+step,deck_y-lower_girder_depth,z),lower_girder_depth,5,true)
 			_walkway(Vector3(x,deck_y,z),Vector3(x+step,deck_y,z),maxf(0.65,1.58*_unit))
 		if row==0 or row==2:
 			var x_stair := x0+step*1.35
@@ -68,6 +73,7 @@ func _tower(ground: Vector3) -> void:
 	var bottom := maxf(0.53,2.30*_unit)
 	var head := bottom*0.58
 	var bottom_y := ground.y
+	tower_foot_levels.append(bottom_y)
 	var rise := y_top-bottom_y
 	var braces := clampi(ceili(rise/maxf(2.4,6.8*_unit)),4,12)
 	var corners := [Vector2(-1,-1),Vector2(-1,1),Vector2(1,1),Vector2(1,-1)]
@@ -94,7 +100,7 @@ func _tower(ground: Vector3) -> void:
 				_bar(high,other_high,_beam*0.55,STEEL)
 
 
-func _truss(a: Vector3, b: Vector3, depth: float, cells: int) -> void:
+func _truss(a: Vector3, b: Vector3, depth: float, cells: int, double_lace := false) -> void:
 	var lift := Vector3.UP*depth
 	_bar(a,b,_beam*1.25,STEEL)
 	_bar(a+lift,b+lift,_beam*1.36,STEEL)
@@ -106,6 +112,8 @@ func _truss(a: Vector3, b: Vector3, depth: float, cells: int) -> void:
 			_bar(left,right+lift,_beam*0.58,BRACE)
 		else:
 			_bar(left+lift,right,_beam*0.58,BRACE)
+		if double_lace:
+			_bar(left+lift,right,_beam*0.43,BRACE) if j%2==0 else _bar(left,right+lift,_beam*0.43,BRACE)
 	_bar(b,b+lift,_beam*0.55,BRACE)
 
 
