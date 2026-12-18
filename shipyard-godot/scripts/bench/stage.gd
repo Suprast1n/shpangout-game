@@ -159,7 +159,7 @@ func _move(delta: Vector3) -> void:
 		update_grid()
 
 func _process(dt: float) -> void:
-	if handles and (handles.index >= 0 or handles.paint_start.x>=0):
+	if handles and (handles.index >= 0 or handles.pending_station>=0 or handles.paint_start.x>=0):
 		return
 	if orbit or not is_visible_in_tree() or not drag.is_empty() or not get_window().has_focus():
 		return
@@ -454,7 +454,7 @@ func _input(event: InputEvent) -> void:
 		manual.reset()
 		get_viewport().set_input_as_handled()
 		return
-	if handles and (handles.index >= 0 or handles.paint_start.x>=0) and event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+	if handles and (handles.index >= 0 or handles.pending_station>=0 or handles.paint_start.x>=0) and event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
 		handles.cancel()
 		get_viewport().set_input_as_handled()
 	if not drag.is_empty() and event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:

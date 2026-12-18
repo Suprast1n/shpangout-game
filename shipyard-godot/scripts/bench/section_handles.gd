@@ -7,6 +7,13 @@ var tools := HBoxContainer.new()
 var previous := Button.new()
 var next := Button.new()
 var focus_station := Button.new()
+var open_section := Button.new()
+var hovered_station := -1
+var pending_station := -1
+var pick_start := Vector2.ZERO
+const PICK_RADIUS := 9.0
+const TIE_RADIUS := 1.5
+const CLICK_SLOP := 5.0
 var info := Label.new()
 var index := -1
 var mirror := -1
@@ -56,11 +63,16 @@ func setup(owner_editor, viewport_stage) -> void:
 	influence.max_value = 1000
 	influence.allow_greater = true
 	influence.tooltip_text = "Влияние вдоль корпуса. 0 м — только выбранный шпангоут."
-	for item in [previous,focus_station,next,influence,info]:
+	open_section.text = "В сечение"
+	open_section.tooltip_text = "Открыть выбранный шпангоут в виде «Сечение»"
+	open_section.pressed.connect(func(): editor._set_mode(0))
+	for item in [previous,focus_station,next,open_section,influence,info]:
 		tools.add_child(item)
 	_extension_setup()
 	_station_tools()
 	info.add_theme_color_override("font_color",Color("ffda85"))
+	stage.mouse_exited.connect(func(): _hover(-1))
+	get_window().focus_exited.connect(cancel)
 	visibility_changed.connect(func():
 		if not is_visible_in_tree():
 			plating.button_pressed = false
@@ -86,7 +98,7 @@ func _refresh_help() -> void:
 		editor.bench.help.text = "ЛКМ — вытянуть торец наружу и по высоте   ·   % — размер торца   ·   Esc — отменить"
 		return
 	if toggle.button_pressed:
-		editor.bench.help.text = "ЛКМ — тянуть точку   ·   Esc — отменить   ·   Шаг %.2f м   ·   Симметрия %s" % [editor.snap_step, "вкл." if editor.symmetry else "выкл."]
+		editor.bench.help.text = "ЛКМ по контуру — выбрать   ·   Тяните точки   ·   Esc — отменить   ·   Шаг %.2f м   ·   Симметрия %s" % [editor.snap_step, "вкл." if editor.symmetry else "выкл."]
 
 func _step(delta: int) -> void:
 	editor.select_frame(station+delta)
@@ -129,6 +141,8 @@ func cancel() -> void:
 	preview = {}
 	index = -1
 	mirror = -1
+	pending_station = -1
+	hovered_station = -1
 	info.text = ""
 	queue_redraw()
 
@@ -155,6 +169,8 @@ func _draw() -> void:
 	if not visible or not toggle.button_pressed:
 		return
 	_draw_extension()
+	if hovered_station>=0 and hovered_station!=station and index<0 and not extrude.button_pressed:
+		_draw_hovered_frame(editor.hull.frames[hovered_station])
 	var edge := Color("58f3d9")
 	var hot := Color("ffd16e")
 	for i in frame.section.size():
@@ -186,6 +202,65 @@ func _draw() -> void:
 		if a.is_finite():
 			draw_circle(a,6,Color("082233"),true,-1,true)
 			draw_circle(a,4,hot if i == index or i == mirror else edge,true,-1,true)
+
+func _draw_hovered_frame(f: Dictionary) -> void:
+	for i in f.section.size():
+		var a := _project(f,i)
+		var b := _project(f,(i+1)%f.section.size())
+		if a.is_finite() and b.is_finite():
+			draw_line(a,b,Color("ffda85"),2.4,true)
+
+
+## Попадание на экране, а не пересечение с объёмом корпуса: каркас открыт
+## в режиме формы. На пересечении линий выбираем ближайший к камере контур.
+func _pick_frame(pixel: Vector2) -> int:
+	var beside: Array[Vector3] = []
+	var camera: Camera3D = stage.camera
+	var inverse := camera.get_camera_transform().affine_inverse()
+	var hit := -1
+	var candidates := PackedVector3Array()
+	var closest := PICK_RADIUS
+	for n in editor.hull.frames.size():
+		var f: Dictionary = editor.hull.frames[n]
+		beside.clear()
+		for p in f.section:
+			var world := Vector3(f.station,p.y,-p.x)
+			var depth := -(inverse*world).z
+			if depth<=camera.near or depth>=camera.far:
+				beside.append(Vector3.INF)
+			else:
+				var pos := camera.unproject_position(world)
+				beside.append(Vector3(pos.x,pos.y,depth))
+		for i in beside.size():
+			var a := beside[i]
+			var b := beside[(i+1)%beside.size()]
+			if not a.is_finite() or not b.is_finite():
+				continue
+			var start_px := Vector2(a.x,a.y)
+			var ab := Vector2(b.x-a.x,b.y-a.y)
+			var fraction := clampf((pixel-start_px).dot(ab)/maxf(ab.length_squared(),0.000001),0.,1.)
+			var distance := pixel.distance_to(start_px+ab*fraction)
+			if distance>PICK_RADIUS:
+				continue
+			var depth := 1.0/lerpf(1.0/a.z,1.0/b.z,fraction)
+			candidates.append(Vector3(distance,depth,n))
+			closest=minf(closest,distance)
+	var best_depth := INF
+	for candidate in candidates:
+		if candidate.x<=closest+TIE_RADIUS and candidate.y<best_depth:
+			best_depth=candidate.y
+			hit=int(candidate.z)
+	return hit
+
+
+func _hover(n: int) -> void:
+	if hovered_station==n:
+		return
+	hovered_station=n
+	if index<0:
+		info.text="Выбрать шп. %d" % n if n>=0 and n!=station else ""
+	queue_redraw()
+
 
 func _begin(pixel: Vector2, hit: Vector2) -> void:
 	var radius := 12.0
@@ -244,34 +319,58 @@ func handle(event: InputEvent) -> bool:
 		cancel()
 		return false
 	var left: bool = event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT
-	if not left and index < 0:
-		return event is InputEventMouseMotion and event.button_mask == 0
-	if not left and not event is InputEventMouseMotion:
-		return true
+	var motion := event is InputEventMouseMotion
+	if not left and not motion:
+		return index>=0 or pending_station>=0
 	if extrude.button_pressed:
+		if not left and index<0:
+			return event.button_mask==0
 		_extension_event(event,left)
 		return true
+	if motion and index<0:
+		if pending_station>=0 and pick_start.distance_to(event.position)>CLICK_SLOP:
+			pending_station=-1
+		if event.button_mask==0:
+			_hover(_pick_frame(event.position))
+			return true
+		if event.button_mask & (MOUSE_BUTTON_MASK_RIGHT | MOUSE_BUTTON_MASK_MIDDLE):
+			_hover(-1)
+		return false
+	if left and not event.pressed and index<0:
+		var picked := pending_station
+		pending_station=-1
+		if picked>=0 and pick_start.distance_to(event.position)<=CLICK_SLOP and Rect2(Vector2.ZERO,size).has_point(event.position):
+			if _pick_frame(event.position)==picked and station!=picked:
+				editor.select_frame(picked)
+		return true
 	var point: Variant = stage._point(event.position,0,frame.station*100.0)
-	if point == null or absf(stage.camera.project_ray_normal(event.position).x)<0.04:
+	var can_drag: bool = point!=null and absf(stage.camera.project_ray_normal(event.position).x)>=0.04
+	if left and event.pressed:
+		cancel()
+		if can_drag:
+			_begin(event.position,Vector2(point.y,point.z)*0.01)
+		# Ручки текущего сечения всегда важнее попавшего под курсор контура.
+		if index<0:
+			pick_start=event.position
+			pending_station=_pick_frame(event.position)
+			_hover(pending_station)
+		return true
+	if not can_drag:
 		cancel()
 		info.text = "Поверните вид к торцу"
 		return true
 	var hit := Vector2(point.y,point.z)*0.01
-	if left and event.pressed:
+	var old: Dictionary = frame.section[index]
+	desired = (hit+offset).snapped(Vector2.ONE*editor.snap_step)
+	if editor.symmetry:
+		desired.x = 0.0 if absf(old.x)<1e-9 else signf(old.x)*maxf(0,signf(old.x)*desired.x)
+	var points := _spread()
+	info.text = " Y %.2f   Z %.2f м" % [desired.x,desired.y]
+	if left:
+		var commit := Rect2(Vector2.ZERO,size).has_point(event.position) and start.distance_to(event.position)>2.0
 		cancel()
-		_begin(event.position,hit)
-	elif index >= 0:
-		var old: Dictionary = frame.section[index]
-		desired = (hit+offset).snapped(Vector2.ONE*editor.snap_step)
-		if editor.symmetry:
-			desired.x = 0.0 if absf(old.x)<1e-9 else signf(old.x)*maxf(0,signf(old.x)*desired.x)
-		var points := _spread()
-		info.text = " Y %.2f   Z %.2f м" % [desired.x,desired.y]
-		if left:
-			var commit := Rect2(Vector2.ZERO,size).has_point(event.position) and start.distance_to(event.position)>2.0
-			cancel()
-			if commit and not desired.is_equal_approx(Vector2(old.x,old.y)):
-				editor._edit_plan({"kind":"section_drag","frame":station,"points":points})
+		if commit and not desired.is_equal_approx(Vector2(old.x,old.y)):
+			editor._edit_plan({"kind":"section_drag","frame":station,"points":points})
 	return true
 
 func _station_tools() -> void:
