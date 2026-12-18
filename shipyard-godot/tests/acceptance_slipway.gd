@@ -182,10 +182,14 @@ func exercise() -> void:
 	check(from.origin.x-rest.origin.x>slip.bounds.size.x and from.origin.y>rest.origin.y,"hull starts up the slope inland")
 	var dry: AABB = from*slip.bounds
 	check(dry.position.y>0.0,"whole hull is out of the water before release")
+	check(not slip.effects.slide_audio.playing and not slip.effects.foam.visible,
+		"dry preview is quiet with no water effects")
 	slip.start.pressed.emit()
 	await tree.process_frame
-	slip._process(slip.duration*0.31)
+	slip._process(slip.duration*0.12)
 	check(slip.phase==Slipway.Phase.SLIDING and trial.hull.global_position.x<from.origin.x and trial.ship.tick()==0,"slides stern first without advancing physics")
+	check(slip.effects.slide_audio.stream!=null and slip.effects.slide_audio.playing
+		and slip.effects.contact_count==0 and not slip.effects.foam.visible,"wood sound during the dry part; no premature splash")
 	check(not slip.keel_blocks.visible and fixed==slip.standing_ways.get_child(0).global_transform and
 		slip.cradle.global_position.x<sled_from.x and slip.portal.global_transform==portal_at,
 		"ways and dockside gantry stay ashore; only cradle goes down with the hull")
@@ -200,12 +204,21 @@ func exercise() -> void:
 		return
 	slip=trial.slipway
 	slip.start.pressed.emit()
-	slip._process(slip.duration-0.01)
+	for i in 150:
+		slip._process((slip.duration-0.01)/150.0)
+	var fx: Node3D=slip.effects
+	var contact: Vector3=fx.contact_point
+	check(fx.contact_count==1 and fx.foam.visible and fx.spray.visible and fx.splash_audio.stream!=null
+		and contact.x<=slip.coast_x+0.001 and is_zero_approx(contact.y),"small hull: one splash at the first contact with the water")
 	var almost: Transform3D=trial.hull.global_transform
 	check(almost.origin.distance_to(slip.rest_world.origin)<0.02 and almost.basis.is_equal_approx(slip.rest_world.basis),"cinematic approaches equilibrium pose before handoff")
 	slip._process(0.02)
 	check(slip.phase==Slipway.Phase.AFLOAT and trial.hull.transform==slip.rest_local and trial.get_node("HUD").visible,
 		"exact handoff transform; regular trial controls restored")
+	check(not fx.slide_audio.playing and fx.foam.visible and contact==fx.contact_point and fx.contact_count==1,
+		"normal handoff leaves fixed foam and stops the wood sound")
+	fx._process(fx.lifetime+0.1)
+	check(not fx.foam.visible and not fx.spray.visible,"water effects fade out")
 	await ticks(15)
 	check(trial.ship.tick()>0 and JSON.parse_string(trial.ship.replay_verify()).ok and trial.hull.transform==slip.rest_local,
 		"unchanged floating physics starts after release")
@@ -241,12 +254,21 @@ func exercise() -> void:
 	check(not slip.has_node("RemovableScaffolding"),"shipbuilding scaffold is already cleared before launch preview")
 	check(dry_liner.position.y>0.0 and trial.ship.tick()==0,"liner waits out of the water")
 	slip.start.pressed.emit()
-	slip._process(slip.duration-0.005)
+	var hit_at := -1.0
+	for i in 180:
+		slip._process((slip.duration-0.005)/180.0)
+		if hit_at<0.0 and slip.effects.contact_count>0:
+			hit_at=slip.elapsed
+	check(hit_at>0.0 and hit_at<slip.duration-0.2 and slip.effects.contact_count==1
+		and slip.effects.contact_probe.x<slip.bounds.get_center().x,
+		"liner: stern meets the water while still sliding and triggers only one splash")
 	check(trial.hull.global_position.distance_to(slip.rest_world.origin)<0.02,"liner also reaches exact floating pose smoothly")
 	trial._aim_river_camera()
 	check(trial.river_camera.global_position==camera_at and trial.river_camera.global_basis.z.distance_to(aim0)>0.1,
 		"low camera follows the launch by turning, not by riding with the ship")
 	slip.skip.pressed.emit()
+	check(not slip.effects.foam.visible and not slip.effects.spray.visible and not slip.effects.splash_audio.playing
+		and not slip.effects.slide_audio.playing,"skip clears launch sound and water effects immediately")
 	check(trial.river_camera.current and trial.river_trial_view.visible,"low shot continues after handoff")
 	trial.river_trial_view.button_pressed=false
 	check(trial.get_node("Camera").current,"afloat button restores orbit")

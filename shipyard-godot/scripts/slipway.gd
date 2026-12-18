@@ -8,6 +8,7 @@ signal river_view_requested(enabled: bool)
 const Gantry := preload("res://scripts/arrol_gantry.gd")
 const Stock := preload("res://scripts/shipyard_stock.gd")
 const Riverbank := preload("res://scripts/shipyard_riverbank.gd")
+const LaunchEffects := preload("res://scripts/slipway_effects.gd")
 const YardConcrete := preload("res://shaders/yard_concrete.gdshader")
 const SLOPE := 0.075
 const INCLINE := atan(SLOPE)
@@ -26,6 +27,7 @@ var duration := 0.0
 var elapsed := 0.0
 var cradle := Node3D.new()
 var standing_ways := Node3D.new()
+var effects := LaunchEffects.new()
 var portal := Gantry.new()
 var stock := Stock.new()
 var riverbank := Riverbank.new()
@@ -61,7 +63,7 @@ static func design_bounds(design: Dictionary, mesh: Mesh) -> AABB:
 	return box
 
 
-func rig(model: Node3D, box: AABB) -> void:
+func rig(model: Node3D, box: AABB, frames: Array) -> void:
 	hull=model
 	bounds=box
 	rest_local=hull.transform
@@ -80,6 +82,8 @@ func rig(model: Node3D, box: AABB) -> void:
 	_build_shore(length,beam,rotated)
 	_build_cradle(length,beam)
 	_build_controls()
+	add_child(effects)
+	effects.setup(bounds,frames,coast_x)
 	_pose(0.0)
 	_build_keel_blocks(length,beam)
 	set_process(false)
@@ -292,6 +296,7 @@ func release() -> void:
 	if phase!=Phase.READY:
 		return
 	phase=Phase.SLIDING
+	effects.start()
 	# Дорожки остаются на берегу, салазки движутся с корпусом.
 	keel_blocks.hide()
 	start.hide()
@@ -301,11 +306,17 @@ func release() -> void:
 
 
 func _process(delta: float) -> void:
+	if phase!=Phase.SLIDING:
+		return
+	var previous := hull.global_transform
 	elapsed=minf(duration,elapsed+delta)
 	if elapsed>=duration:
-		finish()
+		hull.transform=rest_local
+		effects.observe(previous,hull.global_transform,1.0)
+		finish(false)
 	else:
 		_pose(smoothstep(0.0,1.0,elapsed/duration))
+		effects.observe(previous,hull.global_transform,elapsed/duration)
 
 
 func _pose(progress: float) -> void:
@@ -325,10 +336,11 @@ func _pose(progress: float) -> void:
 	cradle.position.y=-way_top*transition
 
 
-func finish() -> void:
+func finish(skipped := true) -> void:
 	if phase!=Phase.SLIDING:
 		return
 	phase=Phase.AFLOAT
+	effects.stop(skipped)
 	hull.transform=rest_local
 	cradle.hide()
 	controls.hide()
