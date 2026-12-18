@@ -128,6 +128,33 @@ func run() -> void:
 	var x_cut := lerpf(editor.hull.frames[5].station,editor.hull.frames[6].station,0.3)
 	bench.stage._gui_input(press_sheet)
 	ok = _check(absf(editor.hull.frames[6].station-x_cut)<0.00001 and editor.undo() and editor.current_json()==whole,"cut bay at 30 percent") and ok
+	press_sheet.ctrl_pressed = false
+	handles.contour.button_pressed = true
+	bench.stage._gui_input(press_sheet)
+	var cutter = handles.cutter
+	cutter._preset("Трапеция")
+	cutter.diameter.value = 20
+	await tree.process_frame
+	var corner := InputEventMouseButton.new()
+	corner.button_index = MOUSE_BUTTON_LEFT
+	corner.pressed = true
+	corner.position = cutter._screen(cutter.points[2])
+	cutter._gui_input(corner)
+	var drag_corner := InputEventMouseMotion.new()
+	drag_corner.button_mask = MOUSE_BUTTON_MASK_LEFT
+	drag_corner.position = cutter._screen(Vector2(0.1,0.1))
+	cutter._gui_input(drag_corner)
+	ok = _check(cutter.dialog.get_ok_button().disabled,"crossed edges cannot be applied") and ok
+	drag_corner.position = cutter._screen(Vector2(0.72,0.95))
+	cutter._gui_input(drag_corner)
+	ok = _check(not cutter.dialog.get_ok_button().disabled and absf(cutter.points[2].x-0.72)<0.001,"drag individual corner on panel") and ok
+	cutter.dialog.hide()
+	cutter._apply()
+	var cut_plan: String = editor.current_json()
+	ok = _check(editor.hull.get("outlines",{}).size()==1 and editor.hull.frames.size()==bow+1
+		and editor.refresh_panel().displacement_t<first.displacement_t,"trapezoid with opening removes mass without adding frames") and ok
+	ok = _check(editor.undo() and editor.current_json()==whole and editor.redo() and editor.current_json()==cut_plan and editor.undo(),"outline undo and redo") and ok
+	handles.contour.button_pressed = false
 	handles.plating.button_pressed = false
 	ok = _drag_section(editor,bow) and ok
 	editor.select_frame(bow)

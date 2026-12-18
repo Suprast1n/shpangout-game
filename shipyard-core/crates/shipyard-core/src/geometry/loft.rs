@@ -10,6 +10,8 @@ use crate::error::{CoreError, Result};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoftMesh {
+    /// Original triangle per clipped face, for material and mass lookup.
+    pub sources: Vec<[u32; 3]>,
     /// Вершины в корабельной СК: `[x_в_нос, y_на_борт, z_вверх]`.
     pub vertices: Vec<[f64; 3]>,
     /// Индексы треугольников, обход против часовой стрелки при взгляде снаружи.
@@ -120,6 +122,9 @@ pub fn loft(hull: &Hull, samples_per_section: usize) -> Result<LoftMesh> {
 /// объёма — вспомогательная граница, а не лист металла на палубе.
 pub fn loft_skin(hull: &Hull, samples_per_section: usize) -> Result<LoftMesh> {
     let mut m = full_skin(hull, samples_per_section)?;
+    if !hull.outlines.is_empty() {
+        return Ok(hull.trimmed(m, false));
+    }
     if !hull.sheets.is_empty() {
         m.indices = m
             .indices
@@ -216,7 +221,11 @@ fn loft_impl(hull: &Hull, samples_per_section: usize, open_top: bool) -> Result<
     if s < 2 {
         return Err(CoreError::TooFewPoints { need: 2, got: s });
     }
-    Ok(LoftMesh { vertices, indices })
+    Ok(LoftMesh {
+        vertices,
+        indices,
+        sources: Vec::new(),
+    })
 }
 
 /// Проверка, что меш замкнут и ориентируем: каждое направленное ребро встречается

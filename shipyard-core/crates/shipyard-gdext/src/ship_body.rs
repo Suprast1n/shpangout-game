@@ -1389,6 +1389,11 @@ impl ShipSim {
                 }
                 hull.lofted_stringers = !hull.lofted_stringers;
             }
+            "outline" => {
+                let Some(row)=edit["row"].as_u64().filter(|v|*v<11) else{return GString::new();};
+                let key=fi*11+row as usize;
+                if edit["outline"].is_null(){hull.outlines.remove(&key);}else if let Ok(o)=serde_json::from_value(edit["outline"].clone()){hull.outlines.insert(key,o);}else{self.last_error="Некорректный контур".into();return GString::new();}
+            }
             "steel_wear" => {
                 let Some(wear) = edit["percent"].as_u64().filter(|v| *v<=100) else {
                     self.last_error="Износ от 0 до 100".into();
@@ -1421,6 +1426,7 @@ impl ShipSim {
                     }
                 }
                 hull.sheets.clear();
+                hull.outlines.clear();
                 hull.lofted_shell = Some(!plate);
             }
             "workbench" => match serde_json::from_value(edit["data"].clone()){
@@ -1552,7 +1558,7 @@ impl ShipSim {
                 hull.frames.sort_by(|a, b| a.station.total_cmp(&b.station));
             }
             "remove_frame" => {
-                if !hull.sheets.is_empty(){self.last_error="Перед удалением шпангоута снимите ручную обшивку".into();return GString::new();}
+                if !hull.sheets.is_empty() || !hull.outlines.is_empty(){self.last_error="Перед удалением шпангоута снимите ручную обшивку".into();return GString::new();}
                 if hull.frames.len() <= 2 {
                     self.last_error = "нужно минимум 2 шпангоута".to_string();
                     return GString::new();
@@ -1751,8 +1757,9 @@ impl ShipSim {
         if painted.is_some() {
             for _ in &verts { uv.push(Vector2::ZERO); }
         }
-        for t in m.indices.chunks_exact(3) {
+        for (face,t) in m.indices.chunks_exact(3).enumerate() {
             let aluminum = painted.is_some_and(|h| {
+                let t=m.sources.get(face).map(|a|a.as_slice()).unwrap_or(t);
                 let n = h.frames[0].section.len();
                 let a = t[0] as usize;
                 let key = a/n*11 + ((a%n) >> h.lofted_refinements.unwrap_or(0));

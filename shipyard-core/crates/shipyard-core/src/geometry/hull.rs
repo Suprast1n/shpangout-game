@@ -60,6 +60,8 @@ impl Frame {
 /// Корпус однокорпусного судна (MVP).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Hull {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub outlines: std::collections::BTreeMap<usize, super::Outline>,
     #[serde(default, skip_serializing_if = "is_fresh")]
     pub steel_wear: u8,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -106,6 +108,7 @@ impl Hull {
             lofted_stringers: false,
             profiled_keel: false,
             steel_wear: 0,
+            outlines: Default::default(),
             sheets: Default::default(),
             lofted_refinements: None,
             shell_paint: None,
@@ -115,6 +118,17 @@ impl Hull {
 
     /// Проверка чертежа. Ошибки формулируются так, чтобы UI показал их человеку.
     pub fn validate(&self) -> Result<()> {
+        if self.outlines.iter().any(|(key, o)| {
+            self.lofted_shell != Some(true)
+                || key / 11 >= self.frames.len().saturating_sub(1)
+                || key % 11 == 5
+                || self.sheets.get(key).is_some_and(|s| s.1 == 0.)
+                || !o.valid()
+        }) {
+            return Err(CoreError::Invalid(
+                "нужен выпуклый лист и вырез строго внутри него",
+            ));
+        }
         if self.steel_wear > 100 {
             return Err(CoreError::Invalid("износ от 0 до 100"));
         }

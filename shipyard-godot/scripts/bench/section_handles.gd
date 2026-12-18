@@ -425,6 +425,8 @@ func _draw_extension() -> void:
 		if a.is_finite() and b.is_finite():
 			draw_line(a,b,Color("ffda85") if i==index else Color("ffda8599"),2 if i==index else 1,true)
 
+var cutter := preload("res://scripts/bench/plate_outline.gd").new()
+var contour := Button.new()
 var plating := Button.new()
 var alloy := OptionButton.new()
 var gauge: SpinBox
@@ -464,11 +466,16 @@ func _sheet_setup(bar: HBoxContainer) -> void:
 	var tip := Label.new()
 	tip.text = "Ctrl — разрез   ·   Shift — кисть"
 	extra.add_child(tip)
+	contour.text="Контур"
+	contour.toggle_mode=true
+	extra.add_child(contour)
+	cutter.setup(editor,contour)
 	plating.toggled.connect(func(on):
 		editor.bench._update()
 		stage.cancel_drag()
 		patch.clear()
 		paint_start.x = -1
+		contour.button_pressed = false
 		extra.visible = on
 		options.visible = on
 		sheet_hit = Vector2i(-1,-1)
@@ -513,6 +520,9 @@ func _sheet_input(event: InputEvent) -> bool:
 	sheet_hit = _pick_sheet(event.position)
 	if click and event.pressed:
 		cancel()
+		if contour.button_pressed and sheet_hit.x>=0:
+			cutter.edit(sheet_hit,self)
+			return true
 		if sheet_hit.x>=0 and event.ctrl_pressed:
 			var n := sheet_hit.x
 			var x := lerpf(editor.hull.frames[n].station,editor.hull.frames[n+1].station,split.value/100.0)

@@ -173,7 +173,11 @@ impl Deck {
             triangle(a, a + n, b + n);
             triangle(a, b + n, b);
         }
-        LoftMesh { vertices, indices }
+        LoftMesh {
+            vertices,
+            indices,
+            sources: Vec::new(),
+        }
     }
 
     pub fn load(&self) -> (f64, [f64; 3]) {

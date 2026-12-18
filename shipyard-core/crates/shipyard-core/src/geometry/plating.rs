@@ -23,6 +23,9 @@ impl Hull {
             }
             self.lofted_shell = Some(true);
         }
+        if mm == 0. {
+            self.outlines.remove(&(bay * 11 + row));
+        }
         self.sheets.insert(bay * 11 + row, (material, mm));
         Ok(())
     }
@@ -47,14 +50,13 @@ impl Hull {
 
     pub(crate) fn sheet_holes(&self) -> Result<Vec<([f64; 3], f64)>> {
         let mut holes = Vec::new();
-        if self.sheets.is_empty() {
+        if self.sheets.is_empty() && self.outlines.is_empty() {
             return Ok(holes);
         }
-        let LoftMesh { vertices, indices } = super::loft::full_skin(self, 24)?;
+        let LoftMesh {
+            vertices, indices, ..
+        } = self.trimmed(super::loft::full_skin(self, 24)?, true);
         for t in indices.chunks_exact(3) {
-            if self.sheet_density(t) != Some(0.) {
-                continue;
-            }
             let [a, b, c] =
                 [t[0], t[1], t[2]].map(|i| crate::hydrostatics::Vec3::from(vertices[i as usize]));
             let area = (b - a).cross(&(c - a)).norm() * 0.5;

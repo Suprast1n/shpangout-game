@@ -185,6 +185,15 @@ impl Hull {
             f.weld_quality += t * (b.weld_quality - f.weld_quality);
         }
         f.station = x;
+        if self.outlines.keys().any(|key| key / 11 + 1 == i) {
+            return Err(CoreError::Invalid(
+                "сначала сбросьте контур листа в этом пролёте",
+            ));
+        }
+        self.outlines = std::mem::take(&mut self.outlines)
+            .into_iter()
+            .map(|(key, v)| (if key / 11 >= i { key + 11 } else { key }, v))
+            .collect();
         if !self.sheets.is_empty() {
             let old = std::mem::take(&mut self.sheets);
             for (key, v) in old {
@@ -341,14 +350,19 @@ impl Hull {
         };
         let mut mass = 0.;
         let mut moment = [0.; 3];
-        for t in mesh.indices.chunks_exact(3) {
+        for (face, t) in mesh.indices.chunks_exact(3).enumerate() {
+            let src = mesh
+                .sources
+                .get(face)
+                .copied()
+                .unwrap_or([t[0], t[1], t[2]]);
             let [ia, ib, ic] = [t[0], t[1], t[2]].map(|i| i as usize);
             let [a, b, c] = [ia, ib, ic].map(|i| crate::hydrostatics::Vec3::from(mesh.vertices[i]));
             let m = (b - a).cross(&(c - a)).norm()
                 * 0.5
-                * self
-                    .sheet_density(t)
-                    .unwrap_or_else(|| (sigma(ia) + sigma(ib) + sigma(ic)) / 3.);
+                * self.sheet_density(&src).unwrap_or_else(|| {
+                    (sigma(src[0] as usize) + sigma(src[1] as usize) + sigma(src[2] as usize)) / 3.
+                });
             mass += m;
             for (sum, p) in moment.iter_mut().zip((a + b + c).iter()) {
                 *sum += m * p / 3.;
