@@ -6,9 +6,11 @@ var workshop_drives: Array[Rect2] = []
 var gate_lanes: Array[Rect2] = []
 var gate_stock: Array[Rect2] = []
 var gate_centers := PackedVector3Array()
+var quay_plants: Array[Node3D] = []
+const Ground := preload("res://scripts/yard_ground.gd")
+const BrickTexture := preload("res://shaders/yard_brick.gdshader")
 const YardDetail := preload("res://scripts/yard_detail.gd")
 const STONE := Color("#6a6b63")
-const TOP := Color("#838278")
 const DAMP := Color("#464c43")
 const CAP := Color("#ac9c81")
 const WOOD := Color("#54473a")
@@ -60,19 +62,21 @@ func _arm(coast: float, inner: float, side: int, reach: float, depth: float, len
 		_quad(wall,a,b,Vector3(b.x,0.46,b.z),Vector3(a.x,0.46,a.z),face)
 		_quad(wet,Vector3(a.x-0.02,0.46,a.z),Vector3(b.x-0.02,0.46,b.z),
 			Vector3(b.x-0.02,-1.7,b.z),Vector3(a.x-0.02,-1.7,a.z),face)
-		var width := absf(b.z-a.z)
+		var width := Vector2(b.x-a.x,b.z-a.z).length()
 		var mz := (a.z+b.z)*0.5
 		var x := (a.x+b.x)*0.5
-		var rotation_y := atan2(a.x-b.x,b.z-a.z)
+		var rotation_y := atan2(b.x-a.x,b.z-a.z)
 		_box(Vector3(x+0.19,height+0.13,mz),Vector3(0.65,0.26,width+0.025),CAP,rotation_y)
 		_box(Vector3(x+0.95,height+0.22,mz),Vector3(0.28,0.42,0.28),WOOD)
 		for f in [0.26,0.74]:
 			var p := a.lerp(b,f)
 			_box(Vector3(p.x-0.10,(height-0.6)*0.5,p.z),Vector3(0.22,height+0.6,0.24),WOOD)
-	_surface(top,TOP)
-	_surface(wall,STONE)
-	_surface(wet,DAMP)
+	var soil := Ground.surface(coast,0.0,false,depth,Vector2(z_start,z_end))
+	_surface(top,soil)
+	_surface(wall,_mat(STONE,true))
+	_surface(wet,_mat(DAMP,true))
 	arms.append(Rect2(Vector2(coast+2.0,minf(z_start,z_end)),Vector2(land_x-coast-2.0,absf(z_end-z_start))))
+	var sheds: Array[Rect2] = []
 	for i in (4 if length>=100.0 else 2):
 		var fraction := 0.24+float(i)*(0.16 if length>=100.0 else 0.34)
 		var p := edge_nodes[roundi(fraction*segments)]
@@ -80,7 +84,30 @@ func _arm(coast: float, inner: float, side: int, reach: float, depth: float, len
 		var deep := 7.0+float(i%2)*2.7
 		var base := Vector3(p.x+12.0+4.0*(i%2),height,p.z)
 		_shed(base,z_width,deep)
+		var limits := Vector2(deep,z_width)
+		sheds.append(Rect2(Vector2(base.x,base.z)-limits*0.5,limits))
 		_workshop_approach(base-Vector3.RIGHT*deep*0.5,i,side)
+	_grow_quay(soil,edge_nodes,sheds,height,side,land_x)
+
+
+func _grow_quay(material: ShaderMaterial, edges: Array[Vector3], sheds: Array[Rect2],
+		height: float, side: int, inland_x: float) -> void:
+	var keep_clear: Array[Rect2] = []
+	for rects in [workshop_drives,gate_stock,sheds]:
+		for box: Rect2 in rects:
+			keep_clear.append(box.grow(1.35))
+	var growth := Ground.new()
+	growth.name="QuayWeeds%d" % (quay_plants.size()+1)
+	add_child(growth)
+	quay_plants.append(growth)
+	for i in edges.size()-1:
+		if i<1:
+			continue
+		var edge := edges[i].lerp(edges[i+1],0.5)
+		var x := minf(edge.x+13.4+float(i%3)*3.2,inland_x-4.0)
+		var size := Vector2(1.9+0.65*float(i%3),2.1+0.61*float(i%4))
+		growth.seed_patch(Vector2(x,edge.z),size,height,0.0,keep_clear,1801+side*71+i*11)
+	growth.paint(material)
 
 
 func _shed(base: Vector3, wide: float, deep: float) -> void:
@@ -147,10 +174,10 @@ func _mat(c: Color, double_sided := false) -> StandardMaterial3D:
 	return m
 
 
-func _surface(tool: SurfaceTool,c: Color) -> void:
+func _surface(tool: SurfaceTool,material: Material) -> void:
 	var mesh := MeshInstance3D.new()
 	mesh.mesh=tool.commit()
-	mesh.material_override=_mat(c,true)
+	mesh.material_override=material
 	add_child(mesh)
 
 
@@ -172,6 +199,11 @@ func _flush() -> void:
 			multi.set_instance_transform(i,transforms[i])
 		var node := MultiMeshInstance3D.new()
 		node.multimesh=multi
-		node.material_override=_mat(c)
+		if c==BRICK:
+			var brick := ShaderMaterial.new()
+			brick.shader=BrickTexture
+			node.material_override=brick
+		else:
+			node.material_override=_mat(c)
 		add_child(node)
 	_groups.clear()

@@ -7,6 +7,7 @@ signal river_view_requested(enabled: bool)
 
 const Gantry := preload("res://scripts/arrol_gantry.gd")
 const Stock := preload("res://scripts/shipyard_stock.gd")
+const Ground := preload("res://scripts/yard_ground.gd")
 const YardDetail := preload("res://scripts/yard_detail.gd")
 const Riverbank := preload("res://scripts/shipyard_riverbank.gd")
 const LaunchEffects := preload("res://scripts/slipway_effects.gd")
@@ -33,6 +34,7 @@ var portal := Gantry.new()
 var stock := Stock.new()
 var riverbank := Riverbank.new()
 var yard_detail := YardDetail.new()
+var earth_banks: Array[Node3D] = []
 var foundations := Node3D.new()
 var foundation_y := 0.0
 var river_view := CheckButton.new()
@@ -124,7 +126,7 @@ func _strip(x0: float, x1: float, z: float, width: float, depth: float, level: f
 
 func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 	var stone := _mat("#6a7474")
-	var earth := _mat("#716d51")
+	var earth := Ground.surface(coast_x,0.0)
 	var concrete := ShaderMaterial.new()
 	concrete.shader=YardConcrete
 	var iron := _mat("#4a4b50")
@@ -165,11 +167,16 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 		Vector3(inland*1.02,top+4.0,bank_span*1.2),earth)
 	_box(self,Vector3(xmax+inland*0.23,top-0.08,0),
 		Vector3(inland*0.46,0.36,yard_half*2.0),concrete)
+	var shoulders := PackedVector3Array()
+	var soils: Array[ShaderMaterial] = []
 	for side in [-1,1]:
 		var bank_width := maxf(maxf(27,beam*2.35),span*1.5-yard_half+18.0) if side==1 else maxf(27,beam*2.35)
 		var inner_wall: float = (span*(0.5 if side<0 else 1.5)+foundation_width*0.48)*side
 		var bank_z: float = inner_wall+bank_width*0.5*side
-		_strip(coast_x-2,xmax,bank_z,bank_width,maxf(12.0,subgrade_depth),0.3,earth)
+		var soil := Ground.surface(coast_x,inner_wall+6.6*side)
+		shoulders.append(Vector3(inner_wall,bank_width,side))
+		soils.append(soil)
+		_strip(coast_x-2,xmax,bank_z,bank_width,maxf(12.0,subgrade_depth),0.3,soil)
 		var way_z: float=way_offset*side
 		# Сплошная широкая плоскость скольжения. Стыки идут вдоль каждой
 		# дорожки, опоры не соединяют её с соседней поперечными шпалами.
@@ -215,6 +222,41 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 	yard_detail.name="YardDetails"
 	add_child(yard_detail)
 	yard_detail.build(portal.stair_feet,coast_x,SLOPE,xmax,stock.service_lanes,stock.pads)
+	_grow_berms(xmax,shoulders,soils)
+
+
+func _grow_berms(xmax: float, shoulders: PackedVector3Array, soils: Array[ShaderMaterial]) -> void:
+	var no_grass: Array[Rect2] = []
+	no_grass.append_array(stock.pads)
+	no_grass.append_array(stock.service_lanes)
+	no_grass.append_array(yard_detail.landing_drives)
+	for i in shoulders.size():
+		var bank := shoulders[i]
+		var side := bank.z
+		var inner := bank.x
+		var apron := portal.stair_feet[i]
+		var keep_clear := no_grass.duplicate()
+		# Вытоптанная обочина вдоль ферм, основание лестницы и подход к табличке.
+		var path_z := inner+side*6.6
+		keep_clear.append(Rect2(Vector2(coast_x,path_z-3.30),Vector2(xmax-coast_x,6.60)))
+		keep_clear.append(Rect2(Vector2(apron.x-5.0,apron.z-2.0),Vector2(12.0,4.0)))
+		var growth := Ground.new()
+		growth.name="BankGrass%d" % (i+1)
+		add_child(growth)
+		earth_banks.append(growth)
+		for j in 17:
+			var x := lerpf(coast_x+6.0,xmax-4.0,float(j%8)/7.0)
+			if j==0:
+				x=clampf(apron.x-9.0,coast_x+5.0,xmax-4.0)
+			var outward := minf(13.6+float((j+2*i)%4)*1.8,bank.y-4.3) if j<9 else bank.y-4.0
+			var z := inner+side*outward
+			var size := Vector2(clampf((xmax-coast_x)*0.049,2.1,7.8)*(0.72+0.12*float(j%3)),1.10+0.30*float(j%4))
+			var center := Vector2(x,z)
+			# Не дублируем уже высаженный островок около лестницы.
+			if growth.patch_bounds.any(func(patch: Rect2): return patch.grow(0.10).has_point(center)):
+				continue
+			growth.seed_patch(center,size,_grade(x)+0.30,SLOPE,keep_clear,1031+i*29+j*17)
+		growth.paint(soils[i])
 
 
 func far_edge_guide() -> float:

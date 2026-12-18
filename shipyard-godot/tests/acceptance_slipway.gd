@@ -151,6 +151,24 @@ func yard_details_clear(slip: Node3D, workshops: int) -> bool:
 	return true
 
 
+func vegetation_clear(slip: Node3D) -> bool:
+	var bank_nodes: Array[Node3D]=slip.earth_banks
+	var quay_nodes: Array[Node3D]=slip.riverbank.quay_plants
+	if bank_nodes.size()!=2 or quay_nodes.size()!=2:
+		return false
+	var empty: Array[Rect2]=[]
+	for region: Array[Rect2] in [slip.stock.service_lanes,slip.stock.pads,slip.yard_detail.landing_drives,
+			slip.riverbank.workshop_drives,slip.riverbank.gate_stock]:
+		empty.append_array(region)
+	for group: Node3D in bank_nodes+quay_nodes:
+		if group.patch_bounds.size()<2 or group.tuft_count<24 or group.get_child_count()!=1:
+			return false
+		for patch: Rect2 in group.patch_bounds:
+			if empty.any(func(lane: Rect2): return patch.intersects(lane)):
+				return false
+	return true
+
+
 func exercise() -> void:
 	var tree := get_tree()
 	tree.root.size=Vector2i(1600,900)
@@ -184,6 +202,7 @@ func exercise() -> void:
 	small_reserve=slip.yard_reserve
 	check(small_reserve.x>slip.bounds.size.x and small_reserve.y>slip.bounds.size.z,"small hull gets room to prepare around it")
 	check(yard_details_clear(slip,4),"4 workshop gates and 2 stair signs on clear approaches")
+	check(vegetation_clear(slip),"small yard: grass clusters stay off stock pads, cart approaches and slips")
 	check(slip.stock.plate_stacks>=4 and slip.stock.beam_bundles==2 and slip.stock.trolley_count==2
 		and clear_stock(slip.stock),"material stock sits on two pads outside both slips")
 	check(slip.riverbank.arms.size()==2 and slip.riverbank.channel_gap>slip.bounds.size.z,
@@ -266,6 +285,7 @@ func exercise() -> void:
 	check(slip.yard_reserve.x>=slip.bounds.size.x+8.0 and slip.yard_reserve.y>small_reserve.y
 		and slip.yard_reserve.x>small_reserve.x and clear_stock(slip.stock),"liner automatically gets roomier yard without blocking either span")
 	check(yard_details_clear(slip,8),"8 full-yard workshop drives and sheet piles leave both launch lanes clear")
+	check(vegetation_clear(slip),"liner yard: grass clusters stay off stock pads, cart approaches and slips")
 	check(slip.stock.plate_stacks>=18 and slip.stock.beam_bundles>=6 and slip.stock.trolley_count>=4
 		and slip.stock.pads[0].size.x>=65.0,"liner yard has a full-length steel yard, not a few scattered props")
 	check(slip.stock.timber_stacks>=4 and slip.stock.plate_types.size()==3 and slip.stock.profile_types.size()==3,

@@ -8,6 +8,7 @@ const WOOD := Color("#765b40")
 const CHOCK := Color("#b09a77")
 const TIMBER := Color("#af8758")
 const TIMBER_EDGE := Color("#866842")
+const Ground := preload("res://scripts/yard_ground.gd")
 const PAVING := Color("#777870")
 var pads: Array[Rect2] = []
 var service_lanes: Array[Rect2] = []
@@ -220,7 +221,7 @@ func _mesh_batch(transforms: Array,shape: Mesh,color: Color) -> void:
 	surface.metallic=0.28 if color in [STEEL,SHEET,DARK,RUST] else 0.0
 	var instance := MultiMeshInstance3D.new()
 	instance.multimesh=batch
-	instance.material_override=surface
+	instance.material_override=Ground.surface(_grade_x,0.0,true) if color==PAVING else surface
 	add_child(instance)
 
 

@@ -7,7 +7,7 @@ var landing_drives: Array[Rect2] = []
 var sign_centers := PackedVector3Array()
 
 
-static func make_drive(dimensions: Vector2, variation: float, shoulder := Color("#838278")) -> MeshInstance3D:
+static func make_drive(dimensions: Vector2, variation: float) -> MeshInstance3D:
 	var mesh := MeshInstance3D.new()
 	var surface := PlaneMesh.new()
 	surface.size=dimensions
@@ -15,7 +15,6 @@ static func make_drive(dimensions: Vector2, variation: float, shoulder := Color(
 	material.shader=Drive
 	material.set_shader_parameter("size_m",dimensions)
 	material.set_shader_parameter("variation",variation)
-	material.set_shader_parameter("shoulder",shoulder)
 	mesh.mesh=surface
 	mesh.material_override=material
 	mesh.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -44,8 +43,7 @@ func build(stair_feet: PackedVector3Array, coast: float, slope: float, end_x: fl
 			var footprint := Rect2(center-drive_size*0.5,drive_size)
 			if not _clear(footprint,lanes,stock):
 				continue
-			var surface := make_drive(Vector2(drive_size.x/cos(atan(slope)),drive_size.y),float(i),
-				Color("#716d51"))
+			var surface := make_drive(Vector2(drive_size.x/cos(atan(slope)),drive_size.y),float(i))
 			surface.name="StairApproach%d" % (i+2)
 			add_child(surface)
 			surface.position=Vector3(center.x,slope*(center.x-coast)+0.314,center.y)
