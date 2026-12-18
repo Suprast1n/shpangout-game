@@ -420,6 +420,7 @@ func _exercise() -> void:
 		inspect_key.pressed=true
 		trial._unhandled_input(inspect_key)
 		ok = ok and inside.visible and inside.mesh!=null and inside.gauge.visible
+		ok = ok and not inside.water.get_shader_parameter("surface_only")
 		ok = ok and camera.projection==Camera3D.PROJECTION_ORTHOGONAL
 		ok = ok and sea.get_shader_parameter("inspecting") and trial.dcc.visible
 		var shells := []
@@ -439,7 +440,8 @@ func _exercise() -> void:
 		ok = ok and inside.mesh!=null and inside.mesh!=water_mesh
 		before_view=trial.ship.state_hash()
 		inside.button.button_pressed=false
-		ok = ok and not inside.visible and inside.mesh==null and not sea.get_shader_parameter("inspecting")
+		ok = ok and inside.visible and inside.mesh!=null and not inside.gauge.visible
+		ok = ok and inside.water.get_shader_parameter("surface_only") and not sea.get_shader_parameter("inspecting")
 		ok = ok and camera.projection==Camera3D.PROJECTION_PERSPECTIVE
 		ok = ok and shells.all(func(m): return m.material_override==trial.blocks.material)
 		ok = ok and trial.ship.state_hash()==before_view and JSON.parse_string(trial.ship.replay_verify()).ok
