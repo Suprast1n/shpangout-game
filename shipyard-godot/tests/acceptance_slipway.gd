@@ -12,6 +12,36 @@ func _ready() -> void:
 	exercise.call_deferred()
 
 
+func tower_footings_are_seated(slip: Node3D) -> bool:
+	var portal: Node3D=slip.portal
+	var pads := portal.get_node_or_null("TowerPedestals") as MultiMeshInstance3D
+	var plates := portal.get_node_or_null("TowerBasePlates") as MultiMeshInstance3D
+	if not pads or not plates:
+		return false
+	var levels: PackedFloat32Array=portal.tower_foot_levels
+	var count: int=portal.tower_count
+	if levels.size()!=count or pads.multimesh.instance_count!=4*count or plates.multimesh.instance_count!=4*count:
+		return false
+	for i in 4*count:
+		var pad: Transform3D=portal.pedestal_transforms[i]
+		var plate: Transform3D=portal.base_plate_transforms[i]
+		var row := floori(float(i)/(4.0*count/3.0))
+		var strip := slip.foundations.get_child(row*2+1) as MeshInstance3D
+		var strip_size: Vector3=strip.mesh.size
+		var base_y := pad.origin.y-pad.basis.y.length()*0.5
+		if not is_equal_approx(base_y,slip.foundation_y-0.03):
+			return false
+		if absf(pad.origin.z-strip.position.z)+pad.basis.z.length()*0.5>strip_size.z*0.5:
+			return false
+		if not is_equal_approx(plate.origin.y-plate.basis.y.length()*0.5,pad.origin.y+pad.basis.y.length()*0.5):
+			return false
+		if not is_equal_approx(plate.origin.y+plate.basis.y.length()*0.5,levels[floori(i/4.0)]):
+			return false
+		if not is_equal_approx(levels[floori(i/4.0)],levels[0]):
+			return false
+	return true
+
+
 func check(value: bool, label: String) -> void:
 	print("SLIPWAY: ",label,": ",value)
 	ok=ok and value
@@ -140,10 +170,8 @@ func exercise() -> void:
 		world_before==trial.hull.global_transform and trial.ship.tick()==0,"low river shot does not move the hull or start the clock")
 	slip.river_view.button_pressed=false
 	check(orbit.current,"switch back to the orbit camera before release")
-	var seam_heights: PackedFloat32Array=slip.portal.tower_foot_levels
-	var all_level: bool=Array(seam_heights).all(func(h): return is_equal_approx(h,slip.foundation_y+0.16))
 	var floors_sloped: bool=slip._grade(slip.coast_x+18.0)>slip._grade(slip.coast_x)+1.0
-	check(slip.foundations.get_child_count()==6 and all_level and floors_sloped,
+	check(slip.foundations.get_child_count()==6 and tower_footings_are_seated(slip) and floors_sloped,
 		"tower foundations hold one horizontal datum above the sloped berth")
 	var portal_at: Transform3D=slip.portal.global_transform
 	var fixed: Transform3D=slip.standing_ways.get_child(0).global_transform
@@ -209,16 +237,13 @@ func exercise() -> void:
 	var dry_liner: AABB=trial.hull.global_transform*slip.bounds
 	check(slip.portal.y_top>dry_liner.end.y and slip.portal.lower_girder_depth>=5.0,
 		"deep overhead girder clears the full hull")
-	check(slip.scaffolding.visible and slip.scaffolding.finished_sections>=24 and slip.scaffolding.tier_count>=90
-		and slip.scaffolding.get_parent()==slip,"timber scaffolding wraps the liner independently of the hull")
-	var scaffold_at: Transform3D=slip.scaffolding.global_transform
+	check(tower_footings_are_seated(slip),"liner: 132 separate pedestals meet the steel and level concrete strips")
+	check(not slip.has_node("RemovableScaffolding"),"shipbuilding scaffold is already cleared before launch preview")
 	check(dry_liner.position.y>0.0 and trial.ship.tick()==0,"liner waits out of the water")
 	slip.start.pressed.emit()
 	slip._process(slip.duration-0.005)
 	check(trial.hull.global_position.distance_to(slip.rest_world.origin)<0.02,"liner also reaches exact floating pose smoothly")
 	trial._aim_river_camera()
-	check(not slip.scaffolding.visible and slip.scaffolding.global_transform==scaffold_at,
-		"temporary timber scaffolds are off the berth before the moving hull passes them")
 	check(trial.river_camera.global_position==camera_at and trial.river_camera.global_basis.z.distance_to(aim0)>0.1,
 		"low camera follows the launch by turning, not by riding with the ship")
 	slip.skip.pressed.emit()

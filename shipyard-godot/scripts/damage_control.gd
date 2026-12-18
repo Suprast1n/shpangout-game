@@ -167,7 +167,7 @@ func _setup_slipway(design: Dictionary) -> void:
 	slipway.name="Slipway"
 	add_child(slipway)
 	var box := Slipway.design_bounds(design,hull.mesh)
-	slipway.rig(hull,box,design.get("frames",[]))
+	slipway.rig(hull,box)
 	slipway.back_requested.connect(_back_from_slipway)
 	slipway.afloat.connect(_hand_off_slipway)
 	var camera := $Camera

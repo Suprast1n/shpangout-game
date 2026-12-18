@@ -9,6 +9,8 @@ var deck_y := 0.0
 var lower_girder_depth := 0.0
 var foundation_top := 0.0
 var tower_foot_levels: PackedFloat32Array = []
+var pedestal_transforms: Array[Transform3D] = []
+var base_plate_transforms: Array[Transform3D] = []
 var member_count := 0
 var stairs_count := 0
 var _unit := 1.0
@@ -17,7 +19,8 @@ var _groups: Dictionary = {}
 const STEEL := Color("#3d4851")
 const BRACE := Color("#545a5d")
 const DECK := Color("#82745e")
-const STONE := Color("#777d7c")
+const STONE := Color("#989588")
+const BASE_PLATE := Color("#32363a")
 const BRIDGE := Color("#495561")
 
 
@@ -26,7 +29,7 @@ static func plan_span(length: float, beam: float) -> float:
 	return maxf(beam+clampf(length*0.028,3.4,8.0),maxf(7.5,length*(36.8808/270.0)))
 
 
-func build(x0: float, length: float, beam: float, coast_x: float, slope: float, hull_top: float, base_level: float) -> void:
+func build(x0: float, length: float, beam: float, coast_x: float, slope: float, hull_top: float, base_level: float, foundation_width: float) -> void:
 	bay_span=plan_span(length,beam)
 	var run := maxf(length*0.947,8.0)
 	var intervals := clampi(roundi(run/24.4),4,10)
@@ -43,7 +46,7 @@ func build(x0: float, length: float, beam: float, coast_x: float, slope: float, 
 		var z := (float(row)-0.5)*bay_span
 		for i in intervals+1:
 			var x := x0+step*i
-			_tower(Vector3(x,foundation_top+0.16,z))
+			_tower(Vector3(x,foundation_top,z),foundation_width)
 			if i==intervals:
 				continue
 			_truss(Vector3(x,y_top-2.8*_unit,z),Vector3(x+step,y_top-2.8*_unit,z),3.7*_unit,4)
@@ -69,20 +72,27 @@ func _grade(x: float, coast_x: float, slope: float) -> float:
 	return slope*(x-coast_x)
 
 
-func _tower(ground: Vector3) -> void:
-	var bottom := maxf(0.53,2.30*_unit)
+func _tower(ground: Vector3, foundation_width: float) -> void:
+	# Каждая нога стоит на отдельной тумбе, а не утоплена в общей плите.
+	var pad_width := clampf(1.02*_unit,0.30,foundation_width*0.27)
+	var pad_height := maxf(0.22,0.70*_unit)
+	var plate_height := maxf(0.05,0.10*_unit)
+	var bottom := minf(maxf(0.53,2.30*_unit),(foundation_width-pad_width)*0.5-0.045)
 	var head := bottom*0.58
-	var bottom_y := ground.y
+	var bottom_y := ground.y+pad_height+plate_height
 	tower_foot_levels.append(bottom_y)
 	var rise := y_top-bottom_y
 	var braces := clampi(ceili(rise/maxf(2.4,6.8*_unit)),4,12)
 	var corners := [Vector2(-1,-1),Vector2(-1,1),Vector2(1,1),Vector2(1,-1)]
-	_box(ground+Vector3.UP*0.10,Vector3(bottom*2.35,maxf(0.34,_unit*0.88),bottom*2.35),STONE)
 	for i in 4:
 		var a: Vector2=corners[i]
 		var b: Vector2=corners[(i+1)%4]
 		var p := Vector3(ground.x+a.x*bottom,bottom_y,ground.z+a.y*bottom)
 		var q := Vector3(ground.x+a.x*head,y_top,ground.z+a.y*head)
+		_box(Vector3(p.x,ground.y+pad_height*0.5-0.015,p.z),
+			Vector3(pad_width,pad_height+0.03,pad_width),STONE)
+		_box(p-Vector3.UP*plate_height*0.5,
+			Vector3(pad_width*0.81,plate_height,pad_width*0.81),BASE_PLATE)
 		_bar(p,q,_beam,STEEL)
 		for j in braces:
 			var f0 := float(j)/float(braces)
@@ -184,6 +194,9 @@ func _add(c: Color, t: Transform3D) -> void:
 
 
 func _flush() -> void:
+	# Те же трансформации для проверки без рендера (headless MultiMesh их не хранит).
+	pedestal_transforms.assign(_groups.get(STONE,[]))
+	base_plate_transforms.assign(_groups.get(BASE_PLATE,[]))
 	for c in _groups:
 		var transforms: Array=_groups[c]
 		var multimesh := MultiMesh.new()
@@ -198,6 +211,10 @@ func _flush() -> void:
 		material.roughness=0.79
 		material.metallic=0.24 if c!=DECK and c!=STONE else 0.0
 		var mesh := MultiMeshInstance3D.new()
+		if c==STONE:
+			mesh.name="TowerPedestals"
+		elif c==BASE_PLATE:
+			mesh.name="TowerBasePlates"
 		mesh.multimesh=multimesh
 		mesh.material_override=material
 		add_child(mesh)
