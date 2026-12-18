@@ -72,7 +72,7 @@ jobs:
         run: |
           & $env:GODOT_EXE --headless --path shipyard-godot --import
           if ($LASTEXITCODE -ne 0) { throw "Godot import failed" }
-          foreach ($scene in @("phase3", "phase6", "walk", "comparison", "deep_flood", "shaped_hull", "profiled_decks", "liner_lesson")) {
+          foreach ($scene in @("phase3", "phase6", "walk", "comparison", "deep_flood", "shaped_hull", "profiled_decks", "liner_lesson", "save")) {
             & $env:GODOT_EXE --headless --path shipyard-godot "res://tests/acceptance_$scene.tscn"
             if ($LASTEXITCODE -ne 0) { throw "Acceptance failed: $scene" }
           }

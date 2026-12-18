@@ -1,4 +1,6 @@
 extends VBoxContainer
+
+const ProjectFileDialog := preload("res://scripts/project_file_dialog.gd")
 ## Image coordinates are pixels relative to the centre, Y down.
 ## Ship coordinates are metres, Z up.
 var view
@@ -83,10 +85,7 @@ func reset_tool(index := Tool.EDIT) -> void:
 	view.queue_redraw()
 
 func _choose() -> void:
-	var dialog := FileDialog.new()
-	dialog.access=FileDialog.ACCESS_FILESYSTEM
-	dialog.file_mode=FileDialog.FILE_MODE_OPEN_FILE
-	dialog.filters=PackedStringArray(["*.png,*.jpg,*.jpeg ; PNG / JPEG"])
+	var dialog := ProjectFileDialog.create(FileDialog.FILE_MODE_OPEN_FILE, PackedStringArray(["*.png, *.jpg, *.jpeg ; PNG / JPEG"]))
 	dialog.file_selected.connect(func(path):
 		if not import_file(path):
 			hint.text="Не удалось прочитать изображение PNG или JPEG."

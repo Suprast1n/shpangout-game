@@ -47,7 +47,22 @@ func run() -> void:
 		editor.load_preset("Килевой катер · проба")
 		editor._set_mode(0)
 		await settle()
-		editor.underlay.import_file(png)
+		editor.underlay_toggle.button_pressed=true
+		editor.underlay._choose()
+		await settle()
+		var image_dialog: FileDialog=null
+		for child in editor.underlay.get_children():
+			if child is FileDialog and child.visible:
+				image_dialog=child
+				break
+		check(image_dialog!=null and not image_dialog.use_native_dialog and image_dialog.filters[0].contains("*.jpeg"),"fallback image picker opens with image filters")
+		if image_dialog==null:
+			tree.quit(1)
+			return
+		image_dialog.current_path=png
+		image_dialog.get_ok_button().pressed.emit()
+		await settle()
+		check(editor.underlay.texture!=null and not is_instance_valid(image_dialog),"image picker imports and closes")
 		editor.underlay.locked.button_pressed=true
 		var bytes: String=editor.underlay.encoded
 		editor._set_mode(mode)
@@ -71,7 +86,17 @@ func run() -> void:
 		await settle()
 		check(dialog()==null and changed!=initial,"repeat without dialog")
 		check(editor.undo() and editor.current_json()==initial,"save leaves undo intact")
-		check(editor.load_from(path) and editor.current_json()==changed and bytes!="" and editor.underlay.encoded==bytes and editor.underlay.locked.button_pressed,"reopen bow and underlay")
+		editor._project_action(1)
+		await settle()
+		var open_existing := dialog()
+		check(open_existing!=null and not open_existing.use_native_dialog and open_existing.file_mode==FileDialog.FILE_MODE_OPEN_FILE,"fallback project picker opens")
+		if open_existing==null:
+			tree.quit(1)
+			return
+		open_existing.current_path=path
+		open_existing.get_ok_button().pressed.emit()
+		await settle()
+		check(dialog()==null and editor.current_json()==changed and bytes!="" and editor.underlay.encoded==bytes and editor.underlay.locked.button_pressed,"reopen bow and underlay")
 		editor._project_action(3)
 		await settle()
 		var alternate := dialog()

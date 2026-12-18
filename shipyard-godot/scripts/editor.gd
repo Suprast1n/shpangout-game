@@ -8,6 +8,7 @@ extends Control
 ## читает DTO `design_hydro_report` (конвенция CLI: 0.35·ρ·V, KG = D/2, трапеции),
 ## debounce 100 мс; undo/redo — снимки канонического JSON.
 
+const ProjectFileDialog := preload("res://scripts/project_file_dialog.gd")
 const ViewScript := preload("res://scripts/blueprint_view.gd")
 var deck_panel := preload("res://scripts/deck_editor.gd").new()
 var deck_button := Button.new()
@@ -886,10 +887,7 @@ func _save_project(path: String) -> void:
 
 
 func _save_dialog() -> void:
-	var d := FileDialog.new()
-	d.file_mode = FileDialog.FILE_MODE_SAVE_FILE
-	d.access = FileDialog.ACCESS_FILESYSTEM
-	d.filters = PackedStringArray(["*.json ; Чертежи JSON"])
+	var d := ProjectFileDialog.create(FileDialog.FILE_MODE_SAVE_FILE, PackedStringArray(["*.json ; Чертежи JSON"]))
 	d.title="Сохранить как"
 	d.current_path=ProjectSettings.globalize_path(project_path if project_path!="" else "user://blueprint.json")
 	d.file_selected.connect(func(path: String):
@@ -901,10 +899,7 @@ func _save_dialog() -> void:
 
 
 func _load_dialog() -> void:
-	var d := FileDialog.new()
-	d.file_mode = FileDialog.FILE_MODE_OPEN_FILE
-	d.access = FileDialog.ACCESS_FILESYSTEM
-	d.filters = PackedStringArray(["*.json ; Чертежи JSON"])
+	var d := ProjectFileDialog.create(FileDialog.FILE_MODE_OPEN_FILE, PackedStringArray(["*.json ; Чертежи JSON"]))
 	d.file_selected.connect(func(path: String): load_from(path); d.queue_free())
 	d.canceled.connect(func(): d.queue_free())
 	add_child(d)
