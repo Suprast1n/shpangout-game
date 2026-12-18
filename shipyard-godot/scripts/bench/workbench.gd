@@ -415,6 +415,8 @@ func _member_display() -> void:
 		report.text += "\nПерегрузка " + ("пиллерса" if r.support_utilization>1 else "балки")
 
 func choose(i: int) -> void:
+	if stage.handles:
+		stage.handles.toggle.button_pressed = false
 	if i==5 or mode==5:
 		ids.clear()
 	stage.cancel_drag()
@@ -489,7 +491,7 @@ func load_data(hull: Dictionary, canonical: String, bridge) -> void:
 	var limits := [maxi(40,ceili(length_m*1.5))*100,maxi(20,ceili(beam*1.5))*100,maxi(15,ceili(z*2))*100]
 	data = _ints(hull.get("workbench",{"bounds":limits,"step_cm":25,"blocks":[],"links":[]}))
 	ids = ids.filter(func(id):return _find(id)!={})
-	var refit: bool = previous_name!=hull.name or (not free_build and (previous_depth!=z or previous_length!=length_m))
+	var refit: bool = previous_name!=hull.name or (not free_build and not (stage.handles and stage.handles.toggle.button_pressed) and (previous_depth!=z or previous_length!=length_m))
 	previous_depth=z
 	previous_length=length_m
 	if refit:

@@ -275,6 +275,8 @@ func _build_ui() -> void:
 	root.add_child(plan)
 	plan.edit_requested.connect(_edit_plan)
 	root.add_child(bench)
+	bench.stage.handles = preload("res://scripts/bench/section_handles.gd").new()
+	bench.stage.handles.setup(self,bench.stage)
 	bench.edit_requested.connect(_edit_plan)
 	bench.notice.connect(func(msg):_status.text = msg)
 	pv.add_child(_lbl("ЖИЗНЕСПОСОБНОСТЬ · корпус и детали"))
@@ -433,6 +435,7 @@ func load_json(json: String) -> bool:
 		_status.text = "Чертёж: " + ship.last_error()
 		return false
 	hull = JSON.parse_string(canonical)
+	bench.stage.handles.toggle.button_pressed = false
 	deck_panel.applying_new=false
 	undo_stack.clear()
 	redo_stack.clear()
@@ -624,6 +627,7 @@ func _sync_frame_ui() -> void:
 	else:
 		plan.set_hull(hull)
 	bench.load_data(hull,canonical,ship)
+	bench.stage.handles.sync()
 	var frames: Array = hull.get("frames", [])
 	refine_points.visible=plate_button.visible
 	if refine_points.visible and not frames.is_empty():

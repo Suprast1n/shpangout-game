@@ -19,6 +19,7 @@ var selected := MeshInstance3D.new()
 var links := MeshInstance3D.new()
 var dots := Node3D.new()
 var marks := Node3D.new()
+var handles: Control
 var orbit := false
 var drag := {}
 var stretch_axis := -1 # −2 отключено, −1 плоскость, 0…2 ось профиля
@@ -154,6 +155,8 @@ func _move(delta: Vector3) -> void:
 		update_grid()
 
 func _process(dt: float) -> void:
+	if handles and handles.index >= 0:
+		return
 	if orbit or not is_visible_in_tree() or not drag.is_empty() or not get_window().has_focus():
 		return
 	var focus := get_viewport().gui_get_focus_owner()
@@ -277,12 +280,12 @@ func update_model(data: Dictionary, ids: Array, channel: String) -> void:
 	step = data.step_cm
 	model.sync(blocks,cut)
 	model.xray(xray or channel!="")
-	shell.material_override = skin if is_shell_preview or xray or channel!="" or plane < deck_cm else opaque
+	shell.material_override = skin if (handles and handles.toggle.button_pressed) or is_shell_preview or xray or channel!="" or plane < deck_cm else opaque
 	opaque.set_shader_parameter("cut",Vector3(cut)*0.01)
 	skin.set_shader_parameter("cut", Vector3(cut)*0.01)
 	skin.set_shader_parameter("opacity", 0.19 if is_shell_preview else 0.15)
 	guides.visible = xray
-	frame_profiles.visible = is_shell_preview or xray
+	frame_profiles.visible = is_shell_preview or xray or (handles and handles.toggle.button_pressed)
 	var pts := PackedVector3Array()
 	var group := blocks.filter(func(b):return int(b.id) in ids)
 	if not group.is_empty():
@@ -411,6 +414,8 @@ func _drag_hit(pixel: Vector2) -> Dictionary:
 	return hit
 
 func _preview(pixel: Vector2) -> void:
+	if handles and handles.toggle.button_pressed:
+		return
 	var hit := pick(pixel) if drag.is_empty() else _drag_hit(pixel)
 	ghost.visible = building and not hit.is_empty()
 	if not hit.is_empty():
@@ -423,11 +428,16 @@ func _preview(pixel: Vector2) -> void:
 			measured.emit(dims)
 
 func _input(event: InputEvent) -> void:
+	if handles and handles.index >= 0 and event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+		handles.cancel()
+		get_viewport().set_input_as_handled()
 	if not drag.is_empty() and event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
 		cancel_drag()
 		get_viewport().set_input_as_handled()
 
 func _gui_input(event: InputEvent) -> void:
+	if handles and handles.handle(event):
+		return
 	if event is InputEventMouseMotion:
 		if not drag.is_empty():
 			square = event.shift_pressed

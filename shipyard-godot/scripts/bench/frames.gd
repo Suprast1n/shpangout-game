@@ -64,7 +64,7 @@ func setup(owner_bench, group: FoldableContainer) -> void:
 	shape.tooltip_text="Откроет редактируемые сечения цельного корпуса. Существующие киль и профили останутся."
 	add_child(shape)
 	shape.pressed.connect(_apply_shape)
-	formed_hint.text="Этот корпус уже строится по сечениям. Меняйте форму в «Сечения ↔ 3D» или нажмите «Выровнять шпации»."
+	formed_hint.text="Нажмите «Форма в 3D» и тяните точки шпангоута. Шаг и симметрия задаются в «Сечении»."
 	formed_hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	add_child(formed_hint)
 	formed_hint.hide()

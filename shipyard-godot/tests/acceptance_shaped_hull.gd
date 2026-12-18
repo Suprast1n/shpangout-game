@@ -18,6 +18,9 @@ func _has_deck_triangle(mesh: ArrayMesh, top: float) -> bool:
 
 func run() -> void:
 	var tree := get_tree()
+	if DisplayServer.get_name()=="headless":
+		tree.root.content_scale_size = Vector2i(1280,720)
+		tree.root.size = Vector2i(1280,720)
 	tree.current_scene=null
 	tree.change_scene_to_file("res://scenes/editor.tscn")
 	await tree.scene_changed
@@ -56,6 +59,9 @@ func run() -> void:
 	ok = _check(not _has_deck_triangle(bench.stage.shell.mesh,editor._depth()),
 		"installed skin does not cover the open deck in the editor") and ok
 	var bow: int = editor.hull.frames.size()-1
+	await tree.process_frame
+	await tree.process_frame
+	ok = _drag_section(editor,bow) and ok
 	editor.select_frame(bow)
 	editor._set_mode(0)
 	var original: Dictionary = editor.hull.frames[bow].section[4].duplicate()
@@ -168,3 +174,46 @@ func run() -> void:
 		and JSON.parse_string(trial.ship.replay_verify()).ok,"shaped hull leaks through an actual breach") and ok
 	print("ACCEPTANCE SHAPED HULL: ","PASS" if ok else "FAIL")
 	tree.quit(0 if ok else 1)
+
+func _drag_section(editor, bow: int) -> bool:
+	var stage = editor.bench.stage
+	var handles = stage.handles
+	handles.toggle.button_pressed = true
+	var ok := true
+	for fi in [editor.selected_frame,bow]:
+		editor.select_frame(fi)
+		handles.focus_station.pressed.emit()
+		var before: String = editor.current_json()
+		var count: int = editor.undo_stack.size()
+		var f: Dictionary = editor.hull.frames[fi]
+		var p: Dictionary = f.section[4]
+		var click := InputEventMouseButton.new()
+		click.button_index = MOUSE_BUTTON_LEFT
+		click.pressed = true
+		click.position = stage.global_position + handles._project(f,4)
+		var motion := InputEventMouseMotion.new()
+		motion.button_mask = MOUSE_BUTTON_MASK_LEFT
+		motion.position = stage.global_position + stage.camera.unproject_position(Vector3(f.station,p.y,-p.x-0.2))
+		get_viewport().push_input(click,true)
+		get_viewport().push_input(motion,true)
+		ok = _check(handles.index==4 and handles.mirror==7 and editor.current_json()==before,
+			"3D preview keeps the blueprint intact") and ok
+		var esc := InputEventKey.new()
+		esc.keycode = KEY_ESCAPE
+		esc.pressed = true
+		get_viewport().push_input(esc,true)
+		ok = _check(handles.index==-1 and editor.undo_stack.size()==count,"cancel without history") and ok
+		get_viewport().push_input(click,true)
+		get_viewport().push_input(motion,true)
+		click.pressed = false
+		click.position = motion.position
+		get_viewport().push_input(click,true)
+		if editor.undo_stack.size()==count:
+			return false
+		var section: Array = editor.hull.frames[fi].section
+		ok = _check(absf(section[4].x-p.x-0.2)<0.00001 and absf(section[7].x+section[4].x)<0.00001
+			and editor.undo_stack.size()==count+1 and editor.bench.data.blocks.size()==1,
+			"drag in station plane moves both sides once without placing blocks") and ok
+		ok = _check(editor.undo() and editor.current_json()==before,"one undo restores exact hull") and ok
+	handles.toggle.button_pressed = false
+	return ok
