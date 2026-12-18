@@ -29,6 +29,8 @@ var symmetry: bool = true
 
 var _scale: float = 20.0                  ## px/м
 var _origin: Vector2 = Vector2.ZERO       ## экранные координаты мирового (0,0)
+var underlay
+var panning := false
 var neighbors := false
 var section_scale := 0.0
 var section_center := Vector2.ZERO
@@ -60,7 +62,13 @@ func _draw() -> void:
 		_origin=size*0.5-Vector2(section_center.x,-section_center.y)*_scale
 	else:
 		_fit(frames)
+	if mode==Mode.BODY and underlay:
+		underlay.paint()
 	_draw_grid()
+	if mode==Mode.BODY and underlay and underlay.texture and underlay.shown.button_pressed:
+		var axis := Color("995f20")
+		draw_line(Vector2(_origin.x,0),Vector2(_origin.x,size.y),axis,1.5)
+		draw_line(Vector2(0,_origin.y),Vector2(size.x,_origin.y),axis,1.5)
 	match mode:
 		Mode.BODY:
 			_draw_body(frames)
@@ -69,6 +77,8 @@ func _draw() -> void:
 		Mode.HALF_BREADTH:
 			_draw_half_breadth(frames)
 	_draw_decks(frames)
+	if mode==Mode.BODY and underlay:
+		underlay.marks()
 	var titles := ["Сечение (корпусной план)", "Бок (профиль)", "Полуширота"]
 	draw_string(ThemeDB.fallback_font, Vector2(12, 20), titles[mode],
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 14, INK)
@@ -354,6 +364,20 @@ func _gui_input(event: InputEvent) -> void:
 			_zoom(event.position,1.25 if event.button_index==MOUSE_BUTTON_WHEEL_UP else 0.8,frames)
 		accept_event()
 		return
+	if mode==Mode.BODY and not _dragging and _deck_handle<0:
+		if event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_MIDDLE:
+			panning=event.pressed
+			accept_event()
+			return
+		if panning and event is InputEventMouseMotion:
+			_origin+=event.relative
+			section_scale=_scale
+			section_center=_to_world(size*0.5)
+			queue_redraw()
+			return
+		if underlay and underlay.consume(event):
+			accept_event()
+			return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
 			_press(event.position, frames)

@@ -12,6 +12,8 @@ const ViewScript := preload("res://scripts/blueprint_view.gd")
 var deck_panel := preload("res://scripts/deck_editor.gd").new()
 var deck_button := Button.new()
 var bench := preload("res://scripts/bench/workbench.gd").new()
+var underlay := preload("res://scripts/section_underlay.gd").new()
+var underlay_toggle := Button.new()
 var section_tools := HBoxContainer.new()
 var neighbors := CheckButton.new()
 var fit_section := Button.new()
@@ -90,6 +92,8 @@ func _ready() -> void:
 		load_preset("Баржа")
 	else:
 		load_json(TrialSession.blueprint)
+		if not TrialSession.section_image.is_empty():
+			underlay.restore(TrialSession.section_image)
 	_set_mode(4)
 
 
@@ -255,6 +259,12 @@ func _build_ui() -> void:
 	frow.add_child(del_b)
 
 	root.add_child(section_tools)
+	underlay_toggle.text="Подложка"
+	underlay_toggle.toggle_mode=true
+	section_tools.add_child(underlay_toggle)
+	root.add_child(underlay)
+	underlay.hide()
+	underlay_toggle.toggled.connect(func(on): underlay.visible=on and section_tools.visible)
 	fit_section.text="Вписать"
 	fit_section.pressed.connect(func(): _view.fit_section())
 	section_tools.add_child(fit_section)
@@ -269,6 +279,8 @@ func _build_ui() -> void:
 	split.split_offset = 700
 	root.add_child(split)
 	_view = ViewScript.new()
+	_view.underlay=underlay
+	underlay.setup(_view)
 	_view.clip_contents = true
 	_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -411,6 +423,7 @@ func _edit_plan(edit: Dictionary) -> void:
 
 func _set_mode(m: int) -> void:
 	section_tools.visible=m==0
+	underlay.visible=m==0 and underlay_toggle.button_pressed
 	view_choice.select(m)
 	for control in hull_controls:
 		control.visible = m < 3
@@ -455,6 +468,7 @@ func load_json(json: String) -> bool:
 		_status.text = "Чертёж: " + ship.last_error()
 		return false
 	hull = JSON.parse_string(canonical)
+	underlay.clear()
 	bench.stage.handles.toggle.button_pressed = false
 	deck_panel.applying_new=false
 	_view.fit_section()
@@ -467,6 +481,10 @@ func load_json(json: String) -> bool:
 	_status.text = "Чертёж «%s»" % hull.name
 	if not hull.get("block_hull",false):
 		_status.text += "  ·  %d шпангоутов" % hull.frames.size()
+	if '"section_underlay"' in json:
+		var project: Dictionary=JSON.parse_string(json)
+		if project.has("section_underlay") and not underlay.restore(project.section_underlay):
+			_status.text="Подложка отсутствует или повреждена. Корпус открыт без неё."
 	return true
 
 
@@ -809,9 +827,18 @@ func save_to(path: String) -> bool:
 	if f == null:
 		_status.text = "Не удалось открыть %s для записи" % path
 		return false
-	f.store_string(canonical)
+	# Keep the original f64 and integer tokens of the Rust blueprint intact.
+	var payload := canonical
+	if underlay.texture:
+		payload=canonical.left(canonical.rfind("}"))+', "section_underlay":'+JSON.stringify(underlay.snapshot(),"",true,true)+"}"
+	var written := f.store_string(payload)
+	f.flush()
+	var success := written and f.get_error()==OK
 	f.close()
-	_status.text = "Сохранено: %s (%d байт)" % [path, canonical.to_utf8_buffer().size()]
+	if not success:
+		_status.text="Ошибка записи проекта"
+		return false
+	_status.text = "Сохранено: %s (%d байт)" % [path, payload.to_utf8_buffer().size()]
 	return true
 
 
@@ -889,8 +916,11 @@ func handoff_to_simulation(walk := false) -> void:
 	if not ship.load_design(canonical) or not ship.attach_build():
 		_status.text = "Проверьте проект — " + ship.last_error()
 		return
+	var image := underlay.snapshot()
 	var result := TrialSession.launch(canonical, walk,deck_panel.index if not deck_panel.applying_new else -1)
-	if result != OK:
+	if result == OK:
+		TrialSession.section_image=image
+	else:
 		_status.text = error_string(result)
 
 
