@@ -1,0 +1,321 @@
+//! Exposed decks above a lofted hull. Build extra control volumes only over
+//! actual horizontal panels. Neither the hydrostatic envelope nor the deck
+//! dimensions are inferred from the height of the wheelhouse.
+use super::{Compartment, DoorSeal, FloodingNetwork, Opening, OpeningKind as Kind, Port};
+use crate::geometry::{Block, Component, Hull, Workbench, GRID};
+use crate::{CoreError, Result};
+use std::collections::{BTreeMap, BTreeSet};
+
+type Point = [f64; 2];
+const EPS: f64 = 1e-7;
+fn covers(b: &Block, p: Point) -> bool {
+    (0..2).all(|k| p[k] >= f64::from(b.at[k]) * GRID && p[k] < f64::from(b.end()[k]) * GRID)
+}
+fn deck(b: &Block) -> bool {
+    b.kind.is_solid()
+        && b.size[2] <= 30
+        && b.size[0].min(b.size[1]) >= b.size[2].max(10)
+        && b.size[0].max(b.size[1]) >= 60
+}
+struct Wall {
+    a: Point,
+    b: Point,
+    aperture: Option<Opening>,
+    best: Option<(f64, Port, Port)>,
+}
+impl Wall {
+    // Crossing of the wall with the segment joining neighbouring cell centres.
+    fn cuts(&self, p: Point, q: Point, k: usize) -> bool {
+        let j = 1 - k;
+        let delta = self.b[j] - self.a[j];
+        if delta.abs() < EPS {
+            return false;
+        }
+        let t = (p[j] - self.a[j]) / delta;
+        let x = self.a[k] + t * (self.b[k] - self.a[k]);
+        (-EPS..=1. + EPS).contains(&t) && x >= p[k].min(q[k]) - EPS && x <= p[k].max(q[k]) + EPS
+    }
+    fn block(&mut self, xy: Point, a: Port, b: Port) {
+        if let Some(p) = self.aperture.as_ref().and_then(|o| o.xy) {
+            let distance = (xy[0] - p[0]).hypot(xy[1] - p[1]);
+            if self.best.map_or(true, |old| distance < old.0) {
+                self.best = Some((distance, a, b));
+            }
+        }
+    }
+}
+
+fn leaf(kind: Kind, xy: Point, width: f64, bottom: f64, h: f64) -> Opening {
+    let mut o = Opening::new(
+        match kind {
+            Kind::Window => "Окно рубки",
+            Kind::Door => "Дверь рубки",
+            _ => "Проём рубки",
+        },
+        Port::Sea,
+        Port::Sea,
+        width * h,
+        bottom + 0.5 * h,
+        kind,
+    );
+    o.span = h;
+    o.xy = Some(xy);
+    o.open = kind == Kind::Passage;
+    if kind == Kind::Door {
+        o.door_seal = Some(DoorSeal::new(
+            true,
+            0,
+            [xy[0] - width * 0.5, xy[0] + width * 0.5, bottom, bottom + h],
+        ));
+    }
+    if kind == Kind::Window {
+        o.glazing_pa = Some([6500., 18000.]);
+    }
+    o
+}
+
+fn walls(w: &Workbench, level: i32, roof: i32) -> Vec<Wall> {
+    let posts: BTreeMap<_, _> = w.blocks.iter().map(|b| (b.id, b)).collect();
+    let mut out = vec![];
+    for (index, s) in w.spans.iter().enumerate().filter(|(_, s)| !s.beam) {
+        let start = posts[&s.a];
+        let end = posts[&s.b];
+        if start.at[2] != level {
+            continue;
+        }
+        let [x, y, z] = start.center_at(0.);
+        let [u, v, _] = end.center_at(0.);
+        let aperture = s.finish.as_ref().filter(|f| f.kind != 0).map(|f| {
+            let dz = f64::from(f.sill) * GRID;
+            let t = dz / start.dimensions()[2];
+            let a = start.center_at(t);
+            let b = end.center_at(t);
+            let len = (a[0] - b[0]).hypot(a[1] - b[1]);
+            let xy = std::array::from_fn(|k| {
+                (a[k] + b[k]) * 0.5 + (b[k] - a[k]) * f64::from(f.offset) * GRID / len
+            });
+            let kind = match f.kind {
+                1 => Kind::Window,
+                2 => Kind::Door,
+                _ => Kind::Passage,
+            };
+            let mut o = leaf(
+                kind,
+                xy,
+                f64::from(f.width) * GRID,
+                z + dz,
+                f64::from(f.height) * GRID,
+            );
+            o.span_index = Some(index);
+            o.operable = kind == Kind::Window;
+            o.name.push_str(&format!(" №{}", index + 1));
+            o
+        });
+        out.push(Wall {
+            a: [x, y],
+            b: [u, v],
+            aperture,
+            best: None,
+        });
+    }
+    // Panel-built houses. A window above a sill and the sill itself cut the
+    // same interface. Only the window contributes an opening.
+    for b in &w.blocks {
+        let fitting = matches!(b.kind, Component::Door | Component::Window);
+        if b.at[2] >= roof
+            || b.end()[2] <= level
+            || (!fitting && (!b.kind.is_solid() || deck(b) || b.at[2] != level))
+        {
+            continue;
+        }
+        let k = usize::from(b.size[1] > b.size[0]);
+        let [x, y, _] = b.center();
+        let mut a = [x, y];
+        let mut end = a;
+        a[k] = f64::from(b.at[k]) * GRID;
+        end[k] = f64::from(b.end()[k]) * GRID;
+        let aperture = fitting.then(|| {
+            let kind = if b.kind == Component::Door {
+                Kind::Door
+            } else {
+                Kind::Window
+            };
+            let mut o = leaf(
+                kind,
+                [x, y],
+                b.dimensions()[k],
+                f64::from(b.at[2]) * GRID,
+                b.dimensions()[2],
+            );
+            o.component_id = Some(b.id);
+            o.open = b.active;
+            if let Some(s) = &mut o.door_seal {
+                s.cabin = b.material == crate::geometry::Stock::Wood;
+                s.obstruction_m = f64::from(b.door_gap_mm) * 0.001;
+            }
+            o
+        });
+        out.push(Wall {
+            a,
+            b: end,
+            aperture,
+            best: None,
+        });
+    }
+    out
+}
+
+fn divisions(floors: &[&Block], walls: &[Wall], k: usize) -> Vec<f64> {
+    let mut cuts: Vec<_> = floors
+        .iter()
+        .flat_map(|b| [b.at[k], b.end()[k]])
+        .map(|x| f64::from(x) * GRID)
+        .collect();
+    let lo = cuts.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = cuts.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    for wall in walls {
+        cuts.extend(
+            [wall.a[k], wall.b[k]]
+                .into_iter()
+                .filter(|v| *v > lo && *v < hi),
+        );
+    }
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup_by(|a, b| (*a - *b).abs() < EPS);
+    let mut grid = vec![lo];
+    for pair in cuts.windows(2) {
+        let width = pair[1] - pair[0];
+        let n = (width / 1.5).ceil().clamp(1., 24.) as usize;
+        for i in 1..=n {
+            grid.push(pair[0] + width * i as f64 / n as f64);
+        }
+    }
+    grid
+}
+
+impl FloodingNetwork {
+    pub(super) fn weather_decks(&mut self, hull: &Hull) -> Result<()> {
+        let Some(w) = &hull.workbench else {
+            return Ok(());
+        };
+        // Block-built hulls already contain these volumes.
+        if hull.block_hull {
+            return Ok(());
+        }
+        let levels: BTreeSet<_> = w
+            .blocks
+            .iter()
+            .filter(|b| deck(b) && f64::from(b.at[2]) * GRID + EPS >= hull.depth())
+            .map(|b| b.end()[2])
+            .collect();
+        let first = self.compartments.len();
+        for level in levels {
+            let floor = f64::from(level) * GRID;
+            let floors: Vec<_> = w
+                .blocks
+                .iter()
+                .filter(|b| deck(b) && b.end()[2] == level)
+                .collect();
+            let roof = w
+                .blocks
+                .iter()
+                .filter(|b| deck(b) && b.at[2] > level)
+                .map(|b| b.at[2])
+                .min()
+                .unwrap_or(level.saturating_add(300));
+            let mut walls = walls(w, level, roof);
+            let x = divisions(&floors, &walls, 0);
+            let y = divisions(&floors, &walls, 1);
+            let start = self.compartments.len();
+            if x.len().saturating_mul(y.len()) > 16384 {
+                return Err(CoreError::Invalid("слишком много пересечений на палубе"));
+            }
+            let mut cells = BTreeMap::new();
+            for (i, u) in x.windows(2).enumerate() {
+                for (j, v) in y.windows(2).enumerate() {
+                    let p = [(u[0] + u[1]) * 0.5, (v[0] + v[1]) * 0.5];
+                    if !floors.iter().any(|b| covers(b, p)) {
+                        continue;
+                    }
+                    let h = f64::from(roof - level) * GRID;
+                    let mut cell = Compartment::new(
+                        format!("Палуба {floor:.2} · {}:{}", i + 1, j + 1),
+                        u[1] - u[0],
+                        v[1] - v[0],
+                        floor,
+                        h,
+                    )
+                    .at_x(u[0]);
+                    cell.y_center = p[1];
+                    let id = self.add_compartment(cell);
+                    cells.insert([i, j], id);
+                }
+            }
+            for (&ij, &id) in &cells {
+                let cell = &self.compartments[id];
+                let p = [cell.x_start + cell.length * 0.5, cell.y_center];
+                let size = [cell.length, cell.breadth];
+                let h = cell.height;
+                for k in 0..2 {
+                    for sign in [-1, 1] {
+                        let mut neighbour = ij;
+                        neighbour[k] = ij[k].wrapping_add_signed(sign);
+                        let mut xy = p;
+                        xy[k] += sign as f64 * size[k] * 0.5;
+                        let mut q = xy;
+                        q[k] += sign as f64 * 0.001;
+                        let a = Port::Compartment(id);
+                        let mut stairs = false;
+                        let b = if let Some(&next) = cells.get(&neighbour) {
+                            if sign < 0 {
+                                continue;
+                            }
+                            q[k] = self.compartments[next].center()[k];
+                            Port::Compartment(next)
+                        } else {
+                            stairs = w.blocks.iter().any(|b| {
+                                b.kind == Component::Stairs && b.end()[2] == level && covers(b, q)
+                            });
+                            // A missing patch above another deck spills down onto it.
+                            let lower = (first..start).rev().find(|&n| {
+                                let c = &self.compartments[n];
+                                c.contains_x(q[0]) && (q[1] - c.y_center).abs() <= c.breadth * 0.5
+                            });
+                            lower.map_or(Port::Sea, Port::Compartment)
+                        };
+                        let mut blocked = false;
+                        for wall in &mut walls {
+                            if wall.cuts(p, q, k) {
+                                wall.block(xy, a, b);
+                                blocked = true;
+                            }
+                        }
+                        if blocked {
+                            continue;
+                        }
+                        let (name, kind) = if b == Port::Sea {
+                            ("Кромка палубы", Kind::Gunwale)
+                        } else if stairs {
+                            ("Лестница", Kind::Passage)
+                        } else {
+                            ("Проход палубы", Kind::Passage)
+                        };
+                        let mut o =
+                            Opening::new(name, a, b, size[1 - k] * h, floor + h * 0.5, kind);
+                        o.span = h;
+                        o.xy = Some(xy);
+                        self.add_opening(o);
+                    }
+                }
+            }
+            for wall in walls {
+                if let (Some(mut o), Some((_, a, b))) = (wall.aperture, wall.best) {
+                    o.a = a;
+                    o.b = b;
+                    self.add_opening(o);
+                }
+            }
+        }
+        Ok(())
+    }
+}

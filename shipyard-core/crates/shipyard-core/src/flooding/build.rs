@@ -448,6 +448,7 @@ impl FloodingNetwork {
                 net.openings[k].xy = Some([x, y]);
             }
         }
+        net.weather_decks(hull)?;
         // Сплошной плот без внутренних пустот не требует гидравлической сети.
         if !(hull.block_hull && net.compartments.is_empty()) {
             net.validate()?;

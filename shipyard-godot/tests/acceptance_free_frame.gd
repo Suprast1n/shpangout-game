@@ -146,6 +146,11 @@ func run() -> void:
 		return
 	await tree.scene_changed
 	var walker=tree.current_scene.onboard
+	var net: Dictionary=JSON.parse_string(tree.current_scene.ship.flooding_report())
+	ok = _expect(net.openings.filter(func(o):return o.kind=="window" and o.has("span_index")).size()==5 and
+		net.openings.any(func(o):return o.kind=="door" and o.has("span_index")),"six hydraulic leaves") and ok
+	if not tree.current_scene.ship.can_process():
+		tree.current_scene._toggle_pause()
 	await _ticks(10)
 	ok = _expect(walker.active and TrialSession.blueprint==built and walker.span_layout.size()==16,"launch with exact layout") and ok
 	walker.actor.position=Vector3(-3,z+0.03,0)
@@ -156,6 +161,9 @@ func run() -> void:
 	ok = _expect(door_id < -1 and walker.actor.position.x< -2.72,"closed door blocks entry") and ok
 	walker.interact()
 	await _ticks(4)
+	tree.current_scene._update_hud()
+	net = JSON.parse_string(tree.current_scene.ship.flooding_report())
+	ok = _expect(net.openings.any(func(o):return int(o.get("span_index",-1)) == -door_id-2 and o.open),"E opens hydraulic door_id") and ok
 	await _walk(68)
 	ok = _expect(walker.actor.position.x>-2,"open door and walk into cabin") and ok
 	walker.actor.position=Vector3(-0.5,z+0.03,0.4)
@@ -169,6 +177,9 @@ func run() -> void:
 	var pane: Node3D=walker.span_model.leaves[pane_id].pivot
 	walker.interact()
 	await _ticks(3)
+	tree.current_scene._update_hud()
+	net = JSON.parse_string(tree.current_scene.ship.flooding_report())
+	ok = _expect(net.openings.any(func(o):return int(o.get("span_index",-1)) == -pane_id-2 and o.open),"E opens hydraulic pane_id") and ok
 	ok = _expect(pane_id!=door_id and not pane.basis.is_equal_approx(Basis.IDENTITY),
 		"open window from inside the cabin") and ok
 	walker.actor.position=Vector3(1.0,z+0.03,0.25)

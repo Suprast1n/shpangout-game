@@ -125,7 +125,9 @@ func _build() -> void:
 				var leaf: Dictionary=span_model.leaves[contact.id]
 				body=_body(leaf.pivot)
 				body.set_meta("opening",contact.id)
-				door_state[contact.id]={"open":false,"index":-1,"name":leaf.name}
+				leaf["body"]=body
+				if not door_state.has(contact.id):
+					door_state[contact.id]={"open":false,"index":-1,"name":leaf.name}
 			var panel := ConvexPolygonShape3D.new()
 			panel.points=contact.points
 			_shape(body,panel)
@@ -199,8 +201,24 @@ func _build() -> void:
 			return a.end.y > b.end.y
 		return a.size.x * a.size.z > b.size.x * b.size.z)
 
+	if span_model:
+		set_openings(JSON.parse_string(ship.flooding_report()).openings)
+
 func set_openings(openings: Array) -> void:
 	for o in openings:
+		if span_model and o.get("span_index") != null and o.kind in ["door","window"]:
+			var id := -int(o.span_index)-2
+			if not span_model.leaves.has(id):
+				continue
+			var leaf: Dictionary = span_model.leaves[id]
+			leaf.pivot.visible = not o.shattered
+			if o.shattered:
+				if leaf.has("body"):
+					leaf.body.collision_layer = 0
+				door_state.erase(id)
+				continue
+			leaf.pivot.basis = Basis(leaf.axis, PI*0.5 if o.open else 0.0)
+			door_state[id] = {"open": o.open, "index": int(o.index), "name": leaf.name}
 		if o.get("component_id") != null and o.kind in ["door","hatch"]:
 			door_state[int(o.component_id)] = {"open": o.open, "index": int(o.index), "name": o.name}
 

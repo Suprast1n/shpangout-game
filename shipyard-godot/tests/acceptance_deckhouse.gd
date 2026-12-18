@@ -84,6 +84,9 @@ func run() -> void:
 		return
 	await tree.scene_changed
 	var walker=tree.current_scene.onboard
+	var net: Dictionary=JSON.parse_string(tree.current_scene.ship.flooding_report())
+	ok = _expect(net.compartments.any(func(c):return c.bounds_m[2]>=3.0) and
+		net.openings.any(func(o):return o.name=="Лестница"),"upper deck drains via stairwell") and ok
 	await _ticks(10)
 	ok = _expect(walker.active and TrialSession.blueprint==launched,"launch exact design") and ok
 	walker.actor.position=Vector3(-2.2,z*0.01+0.12,2.1)

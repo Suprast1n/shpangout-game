@@ -398,3 +398,128 @@ fn tilted_span_and_trim_follow_true_surface_area() {
     w.blocks[1].tip = [-400, 50];
     assert!(w.validate().is_err());
 }
+
+#[test]
+fn weather_deck_leaf_and_crest() {
+    use crate::geometry::{Finish, Span};
+    let mut h = Hull::barge("рубка", 10., 4., 3., 5);
+    let mut w = bench(vec![
+        part(1, Block, [-300, -200, 300], [600, 400, 8]),
+        part(2, Pillar, [-5, -205, 308], [10, 10, 240]),
+        part(3, Pillar, [-5, 195, 308], [10, 10, 240]),
+    ]);
+    w.spans.push(Span {
+        a: 2,
+        b: 3,
+        beam: false,
+        material: Stock::Steel,
+        mm: 6,
+        finish: Some(Finish {
+            kind: 1,
+            width: 100,
+            height: 90,
+            sill: 40,
+            offset: 0,
+            lining: 0,
+        }),
+    });
+    h.workbench = Some(w);
+    let mut wave = FloodingNetwork::from_design(&h, 0.).unwrap();
+    wave.sample_sea(crate::hydrostatics::Vec3::z(), |p| {
+        if p.x < -2.95 {
+            3.8
+        } else {
+            0.
+        }
+    });
+    wave.step(1. / 120.);
+    assert!(wave
+        .compartments
+        .iter()
+        .any(|c| c.base_z > 3. && c.water > 0.));
+    let mut results = vec![];
+    for kind in [1, 2] {
+        let f = h.workbench.as_mut().unwrap().spans[0]
+            .finish
+            .as_mut()
+            .unwrap();
+        f.kind = kind;
+        if kind == 2 {
+            f.sill = 0;
+            f.height = 200;
+        }
+        for open in [false, true] {
+            let mut n = FloodingNetwork::from_design(&h, 0.).unwrap();
+            n.openings.retain(|o| o.a != Port::Sea && o.b != Port::Sea);
+            n.openings
+                .iter_mut()
+                .find(|o| o.span_index == Some(0))
+                .unwrap()
+                .open = open;
+            for c in &mut n.compartments {
+                if c.base_z > 3. && c.x_start < 0. {
+                    c.water = c.plan_area() * 0.6;
+                }
+            }
+            let initial = n.total_water();
+            for _ in 0..120 {
+                n.step(1. / 120.);
+            }
+            assert!((n.total_water() - initial).abs() < 1e-8);
+            let received: f64 = n
+                .compartments
+                .iter()
+                .filter(|c| c.base_z > 3. && c.x_start >= 0.)
+                .map(|c| c.water)
+                .sum();
+            results.push(received);
+        }
+    }
+    println!("received in 1s {results:?}");
+    assert!(results[0] == 0. && results[1] > 0. && results[2] > 0. && results[2] < results[3]);
+}
+
+#[test]
+fn weather_deck_stairs_lower_water_center() {
+    let mut h = Hull::barge("трап", 10., 4., 3., 5);
+    h.workbench = Some(bench(vec![
+        part(1, Block, [-300, -100, 300], [600, 200, 8]),
+        part(2, Block, [-300, -100, 540], [200, 200, 8]),
+        part(3, Block, [0, -100, 540], [300, 200, 8]),
+        part(4, Stairs, [-100, -100, 308], [100, 200, 240]),
+    ]));
+    let mut n = FloodingNetwork::from_design(&h, 0.).unwrap();
+    n.openings.retain(|o| o.a != Port::Sea && o.b != Port::Sea);
+    assert!(n.openings.iter().any(|o| o.name == "Лестница"));
+    for c in &mut n.compartments {
+        if c.base_z > 5. {
+            c.water = c.plan_area() * 0.1;
+        }
+    }
+    let initial = n.total_water();
+    let loaded = |net: &FloodingNetwork| {
+        crate::simulation::ShipWorld::at_equilibrium(
+            h.clone(),
+            crate::hydrostatics::MassProperties::new(41000., 1.5),
+            RHO_SEAWATER,
+            1. / 120.,
+            IntegrationRule::Trapezoid,
+        )
+        .unwrap()
+        .with_flooding(net.clone(), Default::default())
+        .loaded_mass()
+    };
+    let before = loaded(&n);
+    let z = n.water_center().unwrap().z;
+    for _ in 0..120 {
+        n.step(1. / 120.);
+    }
+    let end = n.water_center().unwrap().z;
+    let after = loaded(&n);
+    assert!((before.mass - after.mass).abs() < 1e-8 && after.kg < before.kg);
+    println!(
+        "stairs {initial} m3 z {z} -> {end}, KG {} -> {}",
+        before.kg, after.kg
+    );
+    assert!(end < z && (n.total_water() - initial).abs() < 1e-8);
+}

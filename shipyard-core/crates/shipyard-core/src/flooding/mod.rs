@@ -14,6 +14,7 @@
 mod air;
 mod build;
 mod doors;
+mod weather_deck;
 pub use doors::DoorSeal;
 mod hydraulics;
 mod impact;
@@ -265,6 +266,8 @@ impl OpeningKind {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Opening {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span_index: Option<usize>,
     pub name: String,
     pub a: Port,
     pub b: Port,
@@ -322,6 +325,7 @@ impl Opening {
         kind: OpeningKind,
     ) -> Self {
         Self {
+            span_index: None,
             name: name.into(),
             a,
             b,

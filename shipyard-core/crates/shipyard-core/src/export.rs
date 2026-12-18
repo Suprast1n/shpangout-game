@@ -164,6 +164,8 @@ pub struct FloodingSnapshot {
 /// Отверстие графа затопления для консоли (ПАКЕТ 009).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OpeningDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span_index: Option<usize>,
     #[serde(default)]
     pub component_id: Option<u32>,
     pub index: usize,
@@ -625,6 +627,7 @@ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> Floodi
             .iter()
             .enumerate()
             .map(|(i, o)| OpeningDto {
+                span_index: o.span_index,
                 index: i,
                 name: o.name.clone(),
                 kind: o.kind.as_str().to_string(),
