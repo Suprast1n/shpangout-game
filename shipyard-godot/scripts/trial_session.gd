@@ -1,10 +1,12 @@
 extends Node
 ## JSON мира читает только ShipSim для сохранения точности f64 и u64.
 const TRIAL := "res://scenes/damage_control.tscn"
+const EDITOR := "res://scenes/editor.tscn"
 const MENU := "res://scenes/main_menu.tscn"
 const MAX_BYTES := 64 * 1024 * 1024
 var save_path := "user://trial.save"
 var project_path := ""
+var new_project := false
 var section_image := {}
 var blueprint := ""
 var pending := ""
@@ -16,6 +18,7 @@ var comparison_jammed := false
 var comparison_results := {}
 
 func reset() -> void:
+	new_project = false
 	project_path=""
 	section_image.clear()
 	blueprint = ""
@@ -24,6 +27,16 @@ func reset() -> void:
 	start_onboard = false
 	start_deck = -1
 	comparison_results.clear()
+
+
+func enter_editor(json: String, path: String) -> Error:
+	var result := get_tree().change_scene_to_file(EDITOR)
+	if result == OK:
+		new_project = path.is_empty()
+		blueprint = json
+		project_path = path
+		section_image.clear()
+	return result
 
 func launch(json: String, walk := false, deck := -1) -> Error:
 	var result := get_tree().change_scene_to_file(TRIAL)

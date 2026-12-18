@@ -15,7 +15,11 @@ func _exercise() -> void:
 	tree.current_scene.get_node("%Build").pressed.emit()
 	await tree.scene_changed
 	var editor = tree.current_scene
-	var ok: bool = editor.add_frame()
+	var ok: bool = editor.hull.get("frames", []).is_empty() and editor.bench.data.blocks.is_empty() and editor.project_path.is_empty()
+	print("P6: new hull opens empty slipway: ",ok)
+	var barge_ok: bool = editor.load_preset("Баржа")
+	var added_frame: bool = editor.add_frame()
+	ok = ok and barge_ok and added_frame
 	await tree.process_frame
 	await tree.process_frame
 	var bench = editor.bench

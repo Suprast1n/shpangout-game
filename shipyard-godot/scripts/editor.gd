@@ -91,7 +91,10 @@ func _ready() -> void:
 		_preset_menu.add_item(n)
 	for title in BUILDS:
 		_preset_menu.add_item(title)
-	if TrialSession.blueprint.is_empty():
+	if TrialSession.new_project:
+		TrialSession.new_project = false
+		load_preset("Пустой стапель")
+	elif TrialSession.blueprint.is_empty():
 		load_preset("Баржа")
 	else:
 		if load_json(TrialSession.blueprint):
