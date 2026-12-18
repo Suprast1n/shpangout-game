@@ -25,7 +25,8 @@ var stringer_button := Button.new()
 var fair_frames := Button.new()
 var fair_hull := Button.new()
 var refine_points := Button.new()
-const BUILDS := {"Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Палубы · проба":"deck_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors"}
+const LINER_LESSON := "Лайнер · по чертежу"
+const BUILDS := {"Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Палубы · проба":"deck_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors", LINER_LESSON:"liner_lesson"}
 var plan := preload("res://scripts/interior_plan.gd").new()
 var hull_controls: Array[Control] = []
 const UNDO_CAP := 100
@@ -457,6 +458,13 @@ func load_preset(name: String) -> bool:
 	for i in _preset_menu.item_count:
 		if _preset_menu.get_item_text(i)==name:
 			_preset_menu.select(i)
+	if name==LINER_LESSON:
+		_set_mode(0)
+		select_frame(48)
+		set_snap(0.01)
+		neighbors.button_pressed=true
+		underlay_toggle.button_pressed=true
+		_status.text="Учебный лайнер · доведите шпангоут №48 и обшейте нос."
 	if name=="Пустой стапель":
 		bench._select_type(0)
 		bench.brush_axes=[1,2,3]
