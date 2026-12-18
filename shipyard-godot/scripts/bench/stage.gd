@@ -333,9 +333,17 @@ func pick(pixel: Vector2, ignore_plane := false) -> Dictionary:
 		if low.x>=high.x or low.y>=high.y or low.z>=high.z:
 			continue
 		var box := AABB(Vector3(low),Vector3(high-low))
-		var p = box.intersects_ray(origin,dir)
-		if p == null or box.has_point(origin):
+		# Undo the post shear before ray testing the original upright box.
+		var shear := Vector3.ZERO
+		if b.has("tip"):
+			shear=Vector3(b.tip[0],b.tip[1],0)/float(b.size[2])
+		var start := origin-shear*(origin.z-low.z)
+		var p = box.intersects_ray(start,dir-shear*dir.z)
+		if p == null or box.has_point(start):
 			continue
+		var local: Vector3 = (p-box.get_center())/box.size
+		var shift: Vector3=shear*(p.z-low.z)
+		p+=shift
 		var distance := origin.distance_squared_to(p)
 		# В рентгене выбираем элементы за полупрозрачной обшивкой.
 		if pick_inside and b.kind in ["solid","block"]:
@@ -343,12 +351,11 @@ func pick(pixel: Vector2, ignore_plane := false) -> Dictionary:
 		if distance>=best:
 			continue
 		best = distance
-		var local: Vector3 = (p-box.get_center())/box.size
 		var k := local.abs().max_axis_index()
 		hit.id = int(b.id)
 		hit.face = k*2+int(local[k]>0)
 		at = ((p-dir*0.01)/step).floor()*step
-		at[k] = high[k] if local[k]>0 else low[k]-brush[k]
+		at[k] = (high[k] if local[k]>0 else low[k]-brush[k])+roundi(shift[k])
 	if hit.id < 0 or (plane_only and building and not ignore_plane):
 		hit.face = -1
 		hit.id = -1

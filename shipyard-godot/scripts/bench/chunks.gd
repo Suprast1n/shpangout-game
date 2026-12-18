@@ -79,6 +79,7 @@ func inspect_shell(layer: Material) -> void:
 
 func sync(blocks: Array, cut: Vector3i, shell_ids := {}) -> void:
 	var buckets := {}
+	var shear := {}
 	var moving := {}
 	for b in blocks:
 		var low := xyz(b.at)
@@ -95,6 +96,11 @@ func sync(blocks: Array, cut: Vector3i, shell_ids := {}) -> void:
 			buckets["stairs%d" % int(b.id)] = _stairs(b,low,high)
 			continue
 		if b.kind in ["keel","girder","beam","webframe","pillar"]:
+			if b.has("tip"):
+				var tag := ("timber" if b.material=="wood" else "profile")+str(int(b.id))
+				var slope := Vector3(b.tip[0],0,-b.tip[1])/float(b.size[2])
+				var basis := Basis(Vector3.RIGHT,Vector3.UP+slope,Vector3.BACK)
+				shear[tag]=Transform3D(basis if b.material=="wood" else basis.scaled(Vector3.ONE*0.05),-slope*low.z*0.01)
 			if b.material=="wood":
 				buckets["timber%d"%int(b.id)] = [[low,high,b.colors,b.glow,low,high]]
 				continue
@@ -143,6 +149,10 @@ func sync(blocks: Array, cut: Vector3i, shell_ids := {}) -> void:
 			meshes[key] = instance
 		meshes[key].mesh = _assemble(buckets[key])
 		rebuilt += 1
+	for key in buckets:
+		if key is String and (key.begins_with("profile") or key.begins_with("timber")):
+			var scale_factor := 0.05 if key.begins_with("profile") else 1.0
+			meshes[key].transform=shear.get(key,Transform3D.IDENTITY.scaled(Vector3.ONE*scale_factor))
 	cache = buckets
 	for id in joints.keys():
 		if not moving.has(id) or joints[id].data!=moving[id]:

@@ -194,6 +194,15 @@ impl ShipWorld {
                 base_mass -= m;
                 base_moment -= center * m;
                 let local = match b.profile() {
+                    Ok(Some(p)) if b.tip != [0; 2] => {
+                        let dx = f64::from(b.tip[0]) * 0.01;
+                        let dy = f64::from(b.tip[1]) * 0.01;
+                        let mut local = Vec3::from(p.inertia(m));
+                        local.x -= m * dx * dx / 12.;
+                        local.y -= m * dy * dy / 12.;
+                        local.z += m * (dx * dx + dy * dy) / 12.;
+                        local
+                    }
                     Ok(Some(p)) => Vec3::from(p.inertia(m)),
                     _ => box_inertia(m, x, y, z),
                 };

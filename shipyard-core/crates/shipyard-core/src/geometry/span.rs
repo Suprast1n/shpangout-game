@@ -1,4 +1,4 @@
-//! Free deckhouse spans. Endpoints are vertical posts, never cached world coordinates.
+//! Free deckhouse spans. Endpoints are posts, never cached world coordinates.
 use super::{Block, Component, Stock, Workbench};
 use crate::{CoreError, Result};
 use serde::{Deserialize, Serialize};
@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Span {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<Finish>,
     pub a: u32,
     pub b: u32,
     pub beam: bool,
@@ -13,8 +15,26 @@ pub struct Span {
     pub mm: u16,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Finish {
+    pub kind: u8, // 0 solid, 1 glass, 2 door, 3 empty opening
+    pub width: u16,
+    pub height: u16,
+    pub sill: u16,
+    pub offset: i16, // cm
+    pub lining: i8,  // +/- face
+}
+
+#[derive(Debug, Serialize)]
+pub struct Panel {
+    pub corners: [[f64; 3]; 4],
+    pub thickness: f64,
+    pub kind: u8,
+}
+
 #[derive(Debug, Serialize)]
 pub struct SpanBox {
+    pub panels: Vec<Panel>,
     pub center: [f64; 3],
     pub size: [f64; 3],
     pub angle: f64,
@@ -59,7 +79,7 @@ impl SpanBox {
 }
 
 impl Span {
-    fn resolve(&self, a: &Block, b: &Block) -> Result<SpanBox> {
+    fn slice(&self, a: &Block, b: &Block, level: f64) -> Result<SpanBox> {
         if ![a, b]
             .iter()
             .all(|p| p.kind == Component::Pillar && p.axes[0].unsigned_abs() == 3)
@@ -71,8 +91,9 @@ impl Span {
                 "выберите вертикальные пиллерсы одного яруса и высоты",
             ));
         }
-        let [x, y, z] = a.center();
-        let [u, v, _] = b.center();
+        let [x, y, _] = a.center_at(level);
+        let z = a.center()[2];
+        let [u, v, _] = b.center_at(level);
         let length = (u - x).hypot(v - y);
         let angle = (v - y).atan2(u - x);
         let (s, c) = angle.sin_cos();
@@ -103,6 +124,7 @@ impl Span {
         let m = clear * (width * h - void) * self.material.properties().density;
         let d = start + clear * 0.5;
         Ok(SpanBox {
+            panels: vec![],
             center: [x + c * d, y + s * d, mid],
             size: [clear, width, h],
             angle,
@@ -111,6 +133,155 @@ impl Span {
     }
 }
 
+// Intersect the open height intervals of both separating axes. A mere touch is allowed.
+pub(super) fn post_collision(a: &Block, b: &Block) -> bool {
+    let mut lo = f64::from(a.at[2].max(b.at[2]));
+    let mut hi = f64::from(a.end()[2].min(b.end()[2]));
+    for k in 0..2 {
+        let slope = |p: &Block| f64::from(p.tip[k]) / f64::from(p.size[2]);
+        let intercept = |p: &Block| f64::from(p.at[k]) - slope(p) * f64::from(p.at[2]);
+        let v = slope(a) - slope(b);
+        let x = intercept(a) - intercept(b);
+        let l = -f64::from(a.size[k]);
+        let r = f64::from(b.size[k]);
+        if v.abs() < 1e-12 {
+            if x <= l || x >= r {
+                return false;
+            }
+        } else {
+            let (i, j) = ((l - x) / v, (r - x) / v);
+            lo = lo.max(i.min(j));
+            hi = hi.min(i.max(j));
+        }
+    }
+    lo + 1e-8 < hi
+}
+
+impl Span {
+    fn build(&self, a: &Block, b: &Block) -> Result<SpanBox> {
+        use crate::hydrostatics::Vec3;
+        let ht = a.dimensions()[2];
+        let (low, high) = if self.beam {
+            (ht - 0.1, ht)
+        } else {
+            (0., ht - 0.1)
+        };
+        let mut out = self.slice(a, b, (low + high) * 0.5 / ht)?;
+        let mut levels = vec![low, high];
+        let mut hole = None;
+        let mut lining = 0;
+        if let Some(f) = &self.finish {
+            if self.beam || f.lining.unsigned_abs() > 1 || f.kind > 3 {
+                return Err(CoreError::Invalid("неверный тип заполнения"));
+            }
+            lining = f.lining;
+            if f.kind != 0 {
+                let bottom = f64::from(f.sill) * 0.01;
+                let top = bottom + f64::from(f.height) * 0.01;
+                if f.width == 0
+                    || f.height == 0
+                    || top > high + 1e-8
+                    || (f.kind == 2 && f.sill != 0)
+                {
+                    return Err(CoreError::Invalid("проём не помещается по высоте"));
+                }
+                let mid = f64::from(f.offset) * 0.01;
+                let half = f64::from(f.width) * 0.005;
+                hole = Some((bottom, top, mid - half, mid + half, f.kind));
+                levels.extend([bottom, top]);
+            }
+        }
+        levels.sort_by(f64::total_cmp);
+        let mut sum = Vec3::zeros();
+        let mut mass = 0.;
+        let mut add = |points: [Vec3; 4], kind: u8, t: f64, density: f64| {
+            for [i, j] in [[1, 2], [2, 3]] {
+                let dm = (points[i] - points[0])
+                    .cross(&(points[j] - points[0]))
+                    .norm()
+                    * 0.5
+                    * t
+                    * density;
+                mass += dm;
+                sum += (points[0] + points[i] + points[j]) * (dm / 3.);
+            }
+            out.panels.push(Panel {
+                corners: points.map(Into::into),
+                kind,
+                thickness: t,
+            });
+        };
+        for band in levels.windows(2) {
+            let (z0, z1) = (band[0], band[1]);
+            if z1 - z0 < 1e-8 {
+                continue;
+            }
+            let sec = [self.slice(a, b, z0 / ht)?, self.slice(a, b, z1 / ht)?];
+            let widths = [sec[0].size[0] * 0.5, sec[1].size[0] * 0.5];
+            let mut pieces = vec![(widths.map(|r| -r), widths, 0)];
+            if let Some((bottom, top, left, right, kind)) = hole {
+                if z0 >= bottom && z1 <= top {
+                    if widths
+                        .iter()
+                        .any(|r| left < -r + 0.005 || right > r - 0.005)
+                    {
+                        return Err(CoreError::Invalid("проём выходит за край листа"));
+                    }
+                    pieces = vec![
+                        (widths.map(|r| -r), [left; 2], 0),
+                        ([right; 2], widths, 0),
+                        ([left; 2], [right; 2], kind),
+                    ];
+                }
+            }
+            for (l, r, kind) in pieces {
+                if kind == 3 {
+                    continue;
+                }
+                let point = |i: usize, x: f64, offset: f64| {
+                    let q = &sec[i];
+                    let (s, c) = q.angle.sin_cos();
+                    Vec3::new(
+                        q.center[0] + c * x - s * offset,
+                        q.center[1] + s * x + c * offset,
+                        a.center_at(0.)[2] + band[i],
+                    )
+                };
+                let corners = |o: f64| {
+                    [
+                        point(0, l[0], o),
+                        point(0, r[0], o),
+                        point(1, r[1], o),
+                        point(1, l[1], o),
+                    ]
+                };
+                let t = out.size[1];
+                let rho = self.material.properties().density;
+                let (thickness, density) = match kind {
+                    1 => (0.006, 2500.),
+                    2 => (0.035, 650.),
+                    _ if self.beam => (t, out.mass / (out.size[0] * t * 0.1)),
+                    _ => (t, rho),
+                };
+                add(corners(0.), kind, thickness, density);
+                if lining != 0 && kind == 0 {
+                    add(
+                        corners(f64::from(lining) * (t * 0.5 + 0.006)),
+                        4,
+                        0.012,
+                        650.,
+                    );
+                }
+            }
+        }
+        if mass <= 0. {
+            return Err(CoreError::Invalid("пустая панель"));
+        }
+        out.center = (sum / mass).into();
+        out.mass = mass;
+        Ok(out)
+    }
+}
 impl Workbench {
     pub fn span_boxes(&self) -> Result<Vec<SpanBox>> {
         if self.spans.is_empty() {
@@ -130,34 +301,96 @@ impl Workbench {
                     .copied()
                     .ok_or(CoreError::Invalid("стойка пролёта отсутствует"))
             };
-            let span = link.resolve(post(link.a)?, post(link.b)?)?;
-            for k in 0..2 {
-                let r = span.radius(k as f64 * std::f64::consts::FRAC_PI_2);
-                let min = -(self.bounds[k] / 2) as f64 * 0.01;
-                if span.center[k] - r < min - 1e-8
-                    || span.center[k] + r > min + self.bounds[k] as f64 * 0.01 + 1e-8
-                {
-                    return Err(CoreError::Invalid("пролёт за пределами верфи"));
+            let a = post(link.a)?;
+            let b = post(link.b)?;
+            let built = link.build(a, b)?;
+            // Reject folding through zero width between the sampled levels.
+            let delta = |k: usize| (f64::from(b.tip[k]) - f64::from(a.tip[k])) * 0.01;
+            let (dx, dy) = (delta(0), delta(1));
+            if dx != 0. || dy != 0. {
+                let (start, end) = (a.center_at(0.), b.center_at(0.));
+                let closest =
+                    ((start[0] - end[0]) * dx + (start[1] - end[1]) * dy) / (dx * dx + dy * dy);
+                link.slice(a, b, closest.clamp(0., 1.))?;
+            }
+            let height = a.dimensions()[2];
+            let tilted = self.blocks.iter().any(|p| p.tip != [0; 2]);
+            let samples = if tilted { 12 } else { 1 };
+            let floor = a.center_at(0.)[2] + if link.beam { height - 0.1 } else { 0. };
+            let ceiling = floor + built.size[2];
+            for step in 0..=samples {
+                let frac = f64::from(step) / f64::from(samples);
+                let z = if link.beam {
+                    height - 0.1 + frac * 0.1
+                } else {
+                    frac * (height - 0.1)
+                };
+                let span = link.slice(a, b, z / height)?;
+                let world_z = a.center_at(0.)[2] + z;
+
+                for k in 0..2 {
+                    let r = span.radius(k as f64 * std::f64::consts::FRAC_PI_2);
+                    let min = -(self.bounds[k] / 2) as f64 * 0.01;
+                    if span.center[k] - r < min - 1e-8
+                        || span.center[k] + r > min + self.bounds[k] as f64 * 0.01 + 1e-8
+                    {
+                        return Err(CoreError::Invalid("пролёт за пределами верфи"));
+                    }
+                }
+                if self.blocks.iter().any(|b| {
+                    b.id != link.a
+                        && b.id != link.b
+                        && floor + 1e-8 < b.end()[2] as f64 * 0.01
+                        && ceiling - 1e-8 > b.at[2] as f64 * 0.01
+                        && span.overlaps(&SpanBox {
+                            panels: vec![],
+                            center: {
+                                let mut center = b.center_at(
+                                    ((world_z - b.at[2] as f64 * 0.01) / b.dimensions()[2])
+                                        .clamp(0., 1.),
+                                );
+                                center[2] = b.center()[2];
+                                center
+                            },
+                            size: b.dimensions(),
+                            angle: 0.,
+                            mass: 0.,
+                        })
+                }) {
+                    return Err(CoreError::Invalid("пролёт пересекает другую деталь"));
+                }
+                for prior in &self.spans[..boxes.len()] {
+                    if [link.a, link.b]
+                        .iter()
+                        .any(|id| *id == prior.a || *id == prior.b)
+                    {
+                        continue;
+                    }
+                    let p = post(prior.a)?;
+                    let q = post(prior.b)?;
+                    let dz = world_z - p.center_at(0.)[2];
+                    let h = p.dimensions()[2];
+                    let (lo, hi) = if prior.beam {
+                        (h - 0.1, h)
+                    } else {
+                        (0., h - 0.1)
+                    };
+                    if dz < lo - 1e-8 || dz > hi + 1e-8 {
+                        continue;
+                    }
+
+                    if floor >= p.center_at(0.)[2] + hi - 1e-8
+                        || floor + built.size[2] <= p.center_at(0.)[2] + lo + 1e-8
+                    {
+                        continue;
+                    }
+                    let other = prior.slice(p, q, dz / h)?;
+                    if span.overlaps(&other) {
+                        return Err(CoreError::Invalid("пролёты пересекаются"));
+                    }
                 }
             }
-            if self.blocks.iter().any(|b| {
-                b.id != link.a
-                    && b.id != link.b
-                    && span.overlaps(&SpanBox {
-                        center: b.center(),
-                        size: b.dimensions(),
-                        angle: 0.,
-                        mass: 0.,
-                    })
-            }) || boxes.iter().zip(&self.spans).any(|(other, prior)| {
-                let joint = [link.a, link.b]
-                    .iter()
-                    .any(|id| *id == prior.a || *id == prior.b);
-                !joint && span.overlaps(other)
-            }) {
-                return Err(CoreError::Invalid("пролёт пересекает другую деталь"));
-            }
-            boxes.push(span);
+            boxes.push(built);
         }
         Ok(boxes)
     }

@@ -479,6 +479,8 @@ func _ints(raw: Dictionary) -> Dictionary:
 	d.bounds = Grid.array(Grid.xyz(d.bounds))
 	for b in d.blocks:
 		b.id = int(b.id)
+		if b.has("tip"):
+			b.tip=[int(b.tip[0]),int(b.tip[1])]
 		if b.has("gauge_mm"):
 			b.gauge_mm = int(b.gauge_mm)
 		if b.has("door_gap_mm"):
@@ -488,6 +490,9 @@ func _ints(raw: Dictionary) -> Dictionary:
 	for span in d.get("spans",[]):
 		for key in ["a","b","mm"]:
 			span[key]=int(span[key])
+		if span.has("finish"):
+			for key in span.finish:
+				span.finish[key]=int(span.finish[key])
 	for l in d.links:
 		l.a = int(l.a)
 		l.b = int(l.b)

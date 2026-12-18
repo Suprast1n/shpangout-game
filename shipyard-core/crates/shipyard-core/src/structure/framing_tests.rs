@@ -20,6 +20,7 @@ fn part(id: u32, kind: Component, at: [i32; 3], size: [i32; 3]) -> crate::geomet
             _ => [1, 2, 3],
         },
         gauge_mm: 8,
+        tip: [0; 2],
         door_gap_mm: 0,
         limit: 0.,
         active: false,
@@ -307,6 +308,7 @@ fn angled_bay_follows_the_posts_and_preserves_mass() {
         part(2, Pillar, [295, 395, 300], [10, 10, 240]),
     ]);
     let sheet = Span {
+        finish: None,
         a: 1,
         b: 2,
         beam: false,
@@ -347,5 +349,52 @@ fn angled_bay_follows_the_posts_and_preserves_mass() {
     assert!(w.validate().is_err());
     w.blocks.pop();
     w.blocks.pop();
+    assert!(w.validate().is_err());
+}
+
+#[test]
+fn tilted_span_and_trim_follow_true_surface_area() {
+    use crate::geometry::{Finish, Span};
+    let mut w = bench(vec![
+        part(1, Pillar, [-5, -5, 300], [10, 10, 250]),
+        part(2, Pillar, [295, -5, 300], [10, 10, 250]),
+    ]);
+    w.spans.push(Span {
+        a: 1,
+        b: 2,
+        beam: false,
+        material: Stock::Steel,
+        mm: 6,
+        finish: None,
+    });
+    let bare = w.span_boxes().unwrap()[0].mass;
+    let upright = w.blocks[0].mass();
+    for p in &mut w.blocks {
+        p.tip = [0, 50];
+    }
+    let factor = 1.04_f64.sqrt();
+    assert!((w.blocks[0].mass() - upright * factor).abs() < 1e-8);
+    assert!((w.blocks[0].center()[1] - 0.25).abs() < 1e-8);
+    let raked = w.span_boxes().unwrap()[0].mass;
+    assert!((raked - bare * factor).abs() < 1e-8);
+    let finish = Finish {
+        kind: 3,
+        width: 100,
+        height: 200,
+        sill: 0,
+        lining: 1,
+        offset: 0,
+    };
+    w.spans[0].finish = Some(finish);
+    let lined = w.span_boxes().unwrap();
+    let area = (2.9 * 2.4 - 2.) * factor;
+    assert!((lined[0].mass - area * (7850. * 0.006 + 650. * 0.012)).abs() < 1e-8);
+    w.spans[0].finish.as_mut().unwrap().kind = 2;
+    assert!(
+        (w.span_boxes().unwrap()[0].mass - lined[0].mass - 2. * factor * 650. * 0.035).abs() < 1e-8
+    );
+    w.blocks[1].tip = [-250, 50];
+    assert!(w.validate().is_err());
+    w.blocks[1].tip = [-400, 50];
     assert!(w.validate().is_err());
 }

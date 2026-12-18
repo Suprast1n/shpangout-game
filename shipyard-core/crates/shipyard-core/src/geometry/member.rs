@@ -47,7 +47,12 @@ impl Block {
             return Err(CoreError::Invalid("неверная ориентация профиля"));
         }
         let dims = self.dimensions();
-        let [length, width, height] = axes.map(|i| dims[i]);
+        let [mut length, width, height] = axes.map(|i| dims[i]);
+        if self.tip != [0; 2] {
+            length = length
+                .hypot(f64::from(self.tip[0]) * 0.01)
+                .hypot(f64::from(self.tip[1]) * 0.01);
+        }
         let t = self.gauge_mm as f64 / 1000.;
         let mut p = Profile {
             axes,

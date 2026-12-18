@@ -9,6 +9,9 @@ pub const GRID: f64 = 0.01;
 fn default_gauge() -> u16 {
     6
 }
+fn upright(v: &[i32; 2]) -> bool {
+    *v == [0; 2]
+}
 fn is_zero(v: &u16) -> bool {
     *v == 0
 }
@@ -44,6 +47,8 @@ pub enum Component {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Block {
+    #[serde(default, skip_serializing_if = "upright")]
+    pub tip: [i32; 2],
     pub id: u32,
     pub kind: Component,
     #[serde(default = "default_gauge", skip_serializing_if = "is_default_gauge")]
@@ -101,7 +106,17 @@ impl Block {
         std::array::from_fn(|i| self.at[i] + self.size[i])
     }
     pub fn center(&self) -> [f64; 3] {
-        std::array::from_fn(|i| GRID * (self.at[i] as f64 + self.size[i] as f64 * 0.5))
+        self.center_at(0.5)
+    }
+    pub fn center_at(&self, t: f64) -> [f64; 3] {
+        std::array::from_fn(|i| {
+            GRID * (f64::from(self.at[i])
+                + if i == 2 {
+                    f64::from(self.size[i]) * t
+                } else {
+                    f64::from(self.size[i]) * 0.5 + f64::from(self.tip[i]) * t
+                })
+        })
     }
     pub fn dimensions(&self) -> [f64; 3] {
         self.size.map(|v| GRID * v as f64)
@@ -148,6 +163,10 @@ impl Workbench {
         let mut ids = BTreeMap::new();
         for b in &self.blocks {
             b.profile()?;
+            if !upright(&b.tip) && (b.kind != Component::Pillar || b.axes[0].unsigned_abs() != 3) {
+                return Err(CoreError::Invalid("наклон доступен только для стоек"));
+            }
+
             if b.door_gap_mm > 200 || (b.door_gap_mm != 0 && b.kind != Component::Door) {
                 return Err(CoreError::Invalid("зазор двери должен быть от 0 до 200 мм"));
             }
@@ -166,7 +185,10 @@ impl Workbench {
             }
             for i in 0..3 {
                 let min = if i == 2 { 0 } else { -self.bounds[i] / 2 };
-                if b.size[i] <= 0
+                let tip = i64::from(b.at[i]) + i64::from(b.tip.get(i).copied().unwrap_or_default());
+                if tip < i64::from(min)
+                    || tip + i64::from(b.size[i]) > i64::from(min + self.bounds[i])
+                    || b.size[i] <= 0
                     || b.at[i] < min
                     || b.at[i]
                         .checked_add(b.size[i])
@@ -176,7 +198,14 @@ impl Workbench {
                 }
             }
         }
-        let mut order: Vec<_> = self.blocks.iter().collect();
+        for post in self.blocks.iter().filter(|p| !upright(&p.tip)) {
+            for other in &self.blocks {
+                if post.id != other.id && super::span::post_collision(post, other) {
+                    return Err(CoreError::Invalid("наклонная стойка пересекает деталь"));
+                }
+            }
+        }
+        let mut order: Vec<_> = self.blocks.iter().filter(|b| upright(&b.tip)).collect();
         order.sort_by_key(|b| b.at[0]);
         for (i, b) in order.iter().enumerate() {
             let end = b.end();
@@ -334,6 +363,7 @@ mod tests {
                 id: 1,
                 kind: Component::Block,
                 gauge_mm: 6,
+                tip: [0; 2],
                 door_gap_mm: 0,
                 at: [0, -300, 0],
                 size: [25, 600, 300],

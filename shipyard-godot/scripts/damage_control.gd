@@ -101,6 +101,7 @@ func _ready() -> void:
 		spans.name="DeckhouseSpans"
 		spans.rebuild(design.workbench,ship,TrialSession.blueprint)
 		onboard.span_layout=spans.layout
+		onboard.span_model=spans
 		blocks.sync(design.workbench.blocks,Vector3i(2147483647,2147483647,2147483647),inside.shell_ids)
 	var decks := preload("res://scripts/deck_surface.gd").new()
 	decks.name="ProfiledDecks"

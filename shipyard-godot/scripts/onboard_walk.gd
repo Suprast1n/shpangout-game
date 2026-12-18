@@ -92,6 +92,7 @@ func setup(vessel: Node3D, orbit_camera: Camera3D, model: Node3D, parts: Array, 
 
 var _parts: Array = []
 var span_layout: Array = []
+var span_model
 var _skin: Mesh
 var _built := false
 
@@ -117,14 +118,17 @@ func _box(body: StaticBody3D, lo: Vector3, hi: Vector3) -> void:
 func _build() -> void:
 	_built = true
 	var fixed := _body(self)
-	for span in span_layout:
-		var collider := CollisionShape3D.new()
-		var box := BoxShape3D.new()
-		box.size=Vector3(span.size[0],span.size[2],span.size[1])
-		collider.shape=box
-		collider.position=Vector3(span.center[0],span.center[2],-span.center[1])
-		collider.rotation.y=span.angle
-		fixed.add_child(collider)
+	if span_model:
+		for contact in span_model.contacts:
+			var body := fixed
+			if contact.id!=-1:
+				var leaf: Dictionary=span_model.leaves[contact.id]
+				body=_body(leaf.pivot)
+				body.set_meta("opening",contact.id)
+				door_state[contact.id]={"open":false,"index":-1,"name":leaf.name}
+			var panel := ConvexPolygonShape3D.new()
+			panel.points=contact.points
+			_shape(body,panel)
 	var batches := {}
 	if _skin:
 		var concave := _skin.create_trimesh_shape()
@@ -145,7 +149,18 @@ func _build() -> void:
 		var high := low + size
 		var lo: Vector3 = Grid.pos(Vector3(low))
 		var hi: Vector3 = Grid.pos(Vector3(high))
-		if p.kind in ["door","hatch"]:
+		if p.has("tip"):
+			var vertices := PackedVector3Array()
+			var box := AABB(lo.min(hi),(hi-lo).abs())
+			for i in 8:
+				var v := box.get_endpoint(i)
+				if v.y==box.end.y:
+					v+=Vector3(p.tip[0],0,-p.tip[1])*0.01
+				vertices.append(v)
+			var post := ConvexPolygonShape3D.new()
+			post.points=vertices
+			_shape(fixed,post)
+		elif p.kind in ["door","hatch"]:
 			var id := int(p.id)
 			if not drawing.joints.has(id):
 				continue
@@ -314,7 +329,11 @@ func interact() -> void:
 	if door.index < 0:
 		# На глухой декоративной границе гидравлического прохода может не быть.
 		door.open = not door.open
-		drawing._set_open(id,door.open)
+		if id < -1:
+			var leaf: Dictionary=span_model.leaves[id]
+			leaf.pivot.basis=Basis(leaf.axis,PI*0.5 if door.open else 0.0)
+		else:
+			drawing._set_open(id,door.open)
 	elif not ship.can_process():
 		last_message = "Нажмите P, чтобы продолжить моделирование."
 		message_time = 2.0

@@ -10,7 +10,7 @@ mod hull;
 mod member;
 pub use member::Profile;
 mod span;
-pub use span::{Span, SpanBox};
+pub use span::{Finish, Span, SpanBox};
 mod workbench;
 pub use workbench::{Block, Channel, Component, Link, Workbench, GRID};
 mod loft;

@@ -12,6 +12,12 @@ var wall_mm := SpinBox.new()
 var sheet_mm := SpinBox.new()
 var snap_deck := CheckBox.new()
 var chain := CheckBox.new()
+var finish := OptionButton.new()
+var lining := OptionButton.new()
+var opening_width := SpinBox.new()
+var opening_height := SpinBox.new()
+var sill := SpinBox.new()
+var offset_cm := SpinBox.new()
 var info := Label.new()
 var first := -1
 var outline := MeshInstance3D.new()
@@ -21,7 +27,7 @@ func setup(host, tab: FoldableContainer) -> void:
 	fold=tab
 	bench.stage.viewport.add_child(outline)
 	bench.stage.manual=self
-	for title in ["Стойки","Верхняя балка","Лист между стойками","Снять балку","Снять лист","Перенести стойку"]:
+	for title in ["Стойки","Верхняя балка","Лист между стойками","Снять балку","Снять лист","Перенести стойку","Наклонить стойку","Проём и отделка"]:
 		mode.add_item(title)
 	add_child(mode)
 	mode.item_selected.connect(reset)
@@ -34,6 +40,20 @@ func setup(host, tab: FoldableContainer) -> void:
 		add_child(row)
 		bench._label(row,spec[0])
 		bench._spin(row,spec[1],spec[2],spec[3],spec[4])
+	for title in ["Целый лист","Окно","Дверь","Открытый проём"]:
+		finish.add_item(title)
+	add_child(finish)
+	finish.item_selected.connect(_finish_changed)
+	for spec in [["Ширина, см",opening_width,1,100],["Высота, см",opening_height,1,110],
+			["Подоконник, см",sill,0,85],["От центра, см",offset_cm,-30000,0]]:
+		var row := HBoxContainer.new()
+		add_child(row)
+		bench._label(row,spec[0])
+		bench._spin(row,spec[1],spec[2],30000,spec[3])
+	for title in ["Без отделки","Дерево · слева","Дерево · справа"]:
+		lining.add_item(title)
+	lining.tooltip_text="Смотрите от первой выбранной стойки ко второй."
+	add_child(lining)
 	snap_deck.text="На верх настила"
 	snap_deck.button_pressed=true
 	add_child(snap_deck)
@@ -44,6 +64,18 @@ func setup(host, tab: FoldableContainer) -> void:
 	add_child(info)
 	bench._button(self,"Сбросить выбор · Esc",reset)
 	visibility_changed.connect(_toggle)
+
+func _finish_changed(i: int) -> void:
+	opening_height.value=110 if i==1 else 200
+	sill.value=85 if i==1 else 0
+	_fields()
+
+func _fields() -> void:
+	var visible_finish := mode.selected==7
+	finish.visible=visible_finish
+	lining.visible=visible_finish
+	for spin in [opening_width,opening_height,offset_cm,sill]:
+		spin.get_parent().visible=visible_finish and finish.selected!=0 and (spin!=sill or finish.selected!=2)
 
 func active() -> bool:
 	return is_visible_in_tree() and not fold.folded
@@ -70,20 +102,32 @@ func reset(_value=null) -> void:
 	wall_mm.get_parent().visible=mode.selected<=1
 	sheet_mm.get_parent().visible=mode.selected==2
 	snap_deck.visible=post
-	chain.visible=not post and mode.selected!=5
+	_fields()
+	chain.visible=not post and mode.selected not in [5,6]
 	info.text="ЛКМ ставит стойку на сетке. Основание на плоскости Z или верхней грани настила." if post else "ЛКМ по первой стойке, затем по второй. Esc завершает цепочку."
 
+	if mode.selected==6:
+		info.text="Выберите стойку, затем укажите новую точку верха. Основание останется на месте."
+	if mode.selected==7:
+		info.text="Задайте проём и отделку. Щёлкните по двум стойкам листа. Параметры заменят прежние."
 	if mode.selected==5:
 		info.text="Выберите стойку и укажите новое место основания. Высота останется прежней."
 
 func _move_post(pixel: Vector2, post: Dictionary) -> Dictionary:
 	var stage=bench.stage
-	var base=stage._point(pixel,2,post.at[2])
+	var level: int=post.at[2]+(post.size[2] if mode.selected==6 else 0)
+	var base=stage._point(pixel,2,level)
 	if base==null:
 		return {}
 	var moved := post.duplicate(true)
 	for axis in 2:
-		moved.at[axis]=snappedi(roundi(base[axis]),stage.step)-(int(post.size[axis])>>1)
+		var value := snappedi(roundi(base[axis]),stage.step)-(int(post.size[axis])>>1)
+		if mode.selected==6:
+			if not moved.has("tip"):
+				moved.tip=[0,0]
+			moved.tip[axis]=value-post.at[axis]
+		else:
+			moved.at[axis]=value
 	return moved
 
 func _anchor(pixel: Vector2) -> Variant:
@@ -114,6 +158,7 @@ func _post(pixel: Vector2) -> Dictionary:
 			continue
 		var top := Grid.pos(Vector3((lo.x+hi.x)*0.5,(lo.y+hi.y)*0.5,hi.z))
 		var low := Vector3(top.x,lo.z*0.01,top.z)
+		top+=_shift(p)*float(hi.z-lo.z)/p.size[2]
 		var cam: Camera3D=stage.camera
 		if cam.is_position_behind(top) or cam.is_position_behind(low):
 			continue
@@ -126,9 +171,13 @@ func _post(pixel: Vector2) -> Dictionary:
 			picked=p
 	return picked
 
+func _shift(p: Dictionary) -> Vector3:
+	var t: Array=p.get("tip",[0,0])
+	return Vector3(t[0],0,-t[1])*0.01
+
 func _top(p: Dictionary) -> Vector3:
 	var d := Vector3(Grid.xyz(p.size))
-	return Grid.pos(Vector3(Grid.xyz(p.at))+Vector3(d.x*0.5,d.y*0.5,d.z))
+	return Grid.pos(Vector3(Grid.xyz(p.at))+Vector3(d.x*0.5,d.y*0.5,d.z))+_shift(p)
 
 func preview(pixel: Vector2) -> void:
 	var lines := PackedVector3Array()
@@ -140,7 +189,7 @@ func preview(pixel: Vector2) -> void:
 	else:
 		var target := _post(pixel)
 		var source: Dictionary=bench._find(first)
-		if mode.selected==5 and not source.is_empty():
+		if mode.selected in [5,6] and not source.is_empty():
 			target=_move_post(pixel,source)
 			if not target.is_empty():
 				for span in bench.data.get("spans",[]):
@@ -149,14 +198,18 @@ func preview(pixel: Vector2) -> void:
 						lines.append_array([_top(other),_top(target)])
 		for p in [source,target]:
 			if not p.is_empty():
+				var start := lines.size()
 				stage._box(lines,Select.bounds([p]).grow(1))
+				for i in range(start,lines.size()):
+					if lines[i].y>p.at[2]*0.01:
+						lines[i]+=_shift(p)
 		if not source.is_empty() and not target.is_empty() and source.id!=target.id:
 			var a := _top(source)
 			var b := _top(target)
 			lines.append_array([a,b])
-			if mode.selected in [2,4]:
+			if mode.selected in [2,4,7]:
 				var down := Vector3.DOWN*float(source.size[2])*0.01
-				lines.append_array([a+down,b+down,a,b+down])
+				lines.append_array([a+down-_shift(source),b+down-_shift(target),a,b+down-_shift(target)])
 	stage._lines(outline,lines,Color("ff946d") if mode.selected in [3,4] else Color("58f3d9"),true)
 
 func click(pixel: Vector2) -> void:
@@ -174,13 +227,15 @@ func click(pixel: Vector2) -> void:
 			part.colors.append(["445e74","916341","96a8b7"][stock.selected])
 			part.glow.append(false)
 		Select.paste(data,{"blocks":[part],"links":[]},at)
-	elif mode.selected==5 and not bench._find(first).is_empty():
+	elif mode.selected in [5,6] and not bench._find(first).is_empty():
 		var moved := _move_post(pixel,bench._find(first))
 		if moved.is_empty():
 			return
 		for p in data.blocks:
 			if p.id==first:
 				p.at=moved.at
+				if moved.has("tip"):
+					p.tip=moved.tip
 	else:
 		var target := _post(pixel)
 		if target.is_empty():
@@ -189,6 +244,8 @@ func click(pixel: Vector2) -> void:
 		if first<0 or bench._find(first).is_empty():
 			first=target.id
 			info.text="Выбрана стойка №%d. Укажите следующую." % first
+			if mode.selected==6:
+				info.text="Укажите место верхушки на её высоте. Esc — отмена."
 			if mode.selected==5:
 				info.text="Укажите новое место основания. Esc — отмена."
 			preview(pixel)
@@ -203,7 +260,18 @@ func click(pixel: Vector2) -> void:
 			var s: Dictionary=spans[i]
 			if s.beam==beam and first in [s.a,s.b] and target.id in [s.a,s.b]:
 				existing=i
-		if mode.selected>=3:
+		if mode.selected==7:
+			if existing<0:
+				info.text="Сначала установите лист между этими стойками."
+				return
+			var direction := 1 if spans[existing].a==first else -1
+			if finish.selected==0 and lining.selected==0:
+				spans[existing].erase("finish")
+			else:
+				spans[existing].finish={"kind":finish.selected,"width":int(opening_width.value),
+					"height":int(opening_height.value),"sill":0 if finish.selected==2 else int(sill.value),
+					"offset":direction*int(offset_cm.value),"lining":direction*[0,-1,1][lining.selected]}
+		elif mode.selected>=3:
 			if existing<0:
 				info.text="Между этими стойками такой детали нет."
 				return
@@ -220,7 +288,7 @@ func click(pixel: Vector2) -> void:
 	var before: String=bench.blueprint
 	bench._commit(data)
 	if before==bench.blueprint:
-		info.text="Проверьте пересечения, высоту стоек и границы верфи."
+		info.text=bench.ship.last_error() if bench.ship.last_error()!="" else "Параметры не изменились."
 		return
 	reset()
 	first=next

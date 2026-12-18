@@ -53,6 +53,16 @@ static func transform(blocks: Array, axis: int, flip: bool) -> void:
 	var axis_b := axis if flip else (axis+2)%3
 	for b in blocks:
 		var lo := Grid.xyz(b.at)
+		if b.has("tip"):
+			if flip:
+				if axis<2:
+					b.tip[axis]=-b.tip[axis]
+				else:
+					lo.x+=b.tip[0]
+					lo.y+=b.tip[1]
+					b.tip=[-b.tip[0],-b.tip[1]]
+			elif axis==2:
+				b.tip=[-b.tip[1],b.tip[0]]
 		var dims := Grid.xyz(b.size)
 		var pos := lo
 		pos[axis_a] = int(box.position[axis_a]+box.end[axis_b])-lo[axis_b]-dims[axis_b]

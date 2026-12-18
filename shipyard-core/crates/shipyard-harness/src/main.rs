@@ -359,6 +359,7 @@ fn main() {
             id: 1,
             kind: Component::Block,
             gauge_mm: 6,
+            tip: [0; 2],
             door_gap_mm: 0,
             at: [100, 0, 0],
             size: [25, 100, 100],
