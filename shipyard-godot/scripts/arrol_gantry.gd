@@ -13,6 +13,9 @@ var pedestal_transforms: Array[Transform3D] = []
 var base_plate_transforms: Array[Transform3D] = []
 var member_count := 0
 var stairs_count := 0
+var crosswalk_count := 0
+var trolley_count := 0
+var hoist_lowest_y := INF
 var stair_feet := PackedVector3Array()
 var stair_routes: Array[Dictionary] = []
 var _unit := 1.0
@@ -67,10 +70,12 @@ func build(x0: float, length: float, beam: float, coast_x: float, slope: float, 
 		for bay in 2:
 			var z := (float(bay)-0.5)*bay_span
 			_truss(Vector3(x,y_top-2.4*_unit,z),Vector3(x,y_top-2.4*_unit,z+bay_span),2.6*_unit,7)
+			if i in [1,intervals>>1,intervals-1]:
+				_crosswalk(x,z,z+bay_span)
 			if (i==2 and bay==0) or (i==intervals-2 and bay==1):
 				var crane_x := x+step*0.32
 				_truss(Vector3(crane_x,y_top-3.1*_unit,z),Vector3(crane_x,y_top-3.1*_unit,z+bay_span),2.3*_unit,7)
-				_bridge(crane_x,z+bay_span*0.50)
+				_bridge(crane_x,z,z+bay_span,hull_top)
 	_flush()
 
 
@@ -100,6 +105,8 @@ func _tower(ground: Vector3, foundation_width: float) -> void:
 		_box(p-Vector3.UP*plate_height*0.5,
 			Vector3(pad_width*0.81,plate_height,pad_width*0.81),BASE_PLATE)
 		_bar(p,q,_beam,STEEL)
+		var join_at := p.lerp(q,clampf((deck_y-bottom_y)/rise,0.0,1.0))
+		_box(join_at,Vector3(maxf(0.17,_beam*0.94),maxf(0.26,_beam*1.65),maxf(0.12,_beam*0.80)),BRACE)
 		for j in braces:
 			var f0 := float(j)/float(braces)
 			var f1 := float(j+1)/float(braces)
@@ -145,19 +152,48 @@ func _walkway(a: Vector3,b: Vector3,width: float,stair_x: float,side: int,stair_
 		var split: bool=edge_side==side and lo>a.x and hi<b.x
 		var top := Vector3.UP*rail
 		var gauge := maxf(0.034,_beam*0.18)
+		var mid := Vector3.UP*rail*0.49
 		if split:
 			var rail_end := Vector3(lo,a.y,bottom.z)
 			var rail_start := Vector3(hi,a.y,bottom.z)
 			_bar(bottom+top,rail_end+top,gauge,BRACE)
 			_bar(rail_start+top,end+top,gauge,BRACE)
+			_bar(bottom+mid,rail_end+mid,gauge,BRACE)
+			_bar(rail_start+mid,end+mid,gauge,BRACE)
 			_bar(rail_end,rail_end+top,gauge,BRACE)
 			_bar(rail_start,rail_start+top,gauge,BRACE)
 		else:
 			_bar(bottom+top,end+top,gauge,BRACE)
+			_bar(bottom+mid,end+mid,gauge,BRACE)
 		for i in 7:
 			var post := bottom.lerp(end,float(i)/6.0)
 			if not split or post.x<lo or post.x>hi:
 				_bar(post,post+top,gauge,BRACE)
+
+
+func _crosswalk(x: float, z0: float, z1: float) -> void:
+	# Высотный служебный проход на поперечной ферме. Доступный игроку
+	# маршрут по нижней галерее и лестницам остаётся прежним.
+	crosswalk_count+=1
+	var width := maxf(0.52,1.24*_unit)
+	var deck_height := maxf(0.06,0.12*_unit)
+	var deck_center := y_top+0.20*_unit+deck_height*0.5
+	var clear := maxf(0.32,1.48*_unit)
+	var a := Vector3(x,deck_center,z0+clear)
+	var b := Vector3(x,deck_center,z1-clear)
+	_box((a+b)*0.5,Vector3(width,deck_height,b.z-a.z),DECK)
+	var rail := maxf(0.54,1.04*_unit)
+	var thickness := maxf(0.033,0.064*_unit)
+	var posts := clampi(ceili((b.z-a.z)/maxf(0.75,2.50*_unit)),4,22)
+	for sign_side: int in [-1,1]:
+		var edge := Vector3(sign_side*width*0.5,0,0)
+		for height in [rail,rail*0.49]:
+			var lift: Vector3 = Vector3.UP*height
+			_bar(a+edge+lift,b+edge+lift,thickness,BRACE)
+		_box((a+b)*0.5+edge+Vector3.UP*0.065,Vector3(thickness,0.13,b.z-a.z),STEEL)
+		for j in posts+1:
+			var post := a.lerp(b,float(j)/posts)+edge
+			_bar(post,post+Vector3.UP*rail,thickness,BRACE)
 
 func _stairs(x: float, row_z: float, surface_y: float, slope: float, width: float, side: int, catwalk: Rect2) -> void:
 	var z := row_z+side*(width+maxf(0.8,_unit*1.8))
@@ -202,12 +238,32 @@ func _stairs(x: float, row_z: float, surface_y: float, slope: float, width: floa
 	stairs_count+=1
 
 
-func _bridge(x: float,z: float) -> void:
-	# Тележка и подвеска как силуэт, без интерактивного крана.
-	var p := Vector3(x,y_top-3.12*_unit,z)
-	_box(p,Vector3(2.7*_unit,1.5*_unit,3.8*_unit),BRIDGE)
-	_bar(p,p-Vector3.UP*4.0*_unit,maxf(0.034,0.12*_unit),BRACE)
-	_box(p-Vector3.UP*4.05*_unit,Vector3(0.58,0.40,0.55)*_unit,STEEL)
+func _bridge(x: float,z0: float,z1: float,hull_top: float) -> void:
+	# Тележка на двух верхних направляющих, с приводом, канатом и обоймой.
+	# Груз не подвешен, крюк всегда выше верхней точки корпуса при спуске.
+	trolley_count+=1
+	var u := _unit
+	var y := y_top-2.65*u
+	for dx in [-0.95,0.95]:
+		_bar(Vector3(x+dx*u,y,z0+0.3*u),Vector3(x+dx*u,y,z1-0.3*u),maxf(0.036,0.145*u),STEEL)
+	var z := lerpf(z0,z1,0.36 if trolley_count==1 else 0.62)
+	var p := Vector3(x,y+0.4*u,z)
+	_box(p,Vector3(2.42,0.49,3.54)*u,BRIDGE)
+	for dx in [-0.96,0.96]:
+		for dz in [-1.22,1.22]:
+			_box(p+Vector3(dx,-0.36,dz)*u,Vector3(0.31,0.37,0.58)*u,STEEL)
+	_box(p+Vector3(-0.49,0.54,0.34)*u,Vector3(1.0,0.84,1.30)*u,BRIDGE)
+	_box(p+Vector3(0.57,0.40,-0.72)*u,Vector3(0.59,0.55,0.76)*u,BRACE)
+	_box(p+Vector3(-1.28,-0.91,0.74)*u,Vector3(0.88,1.56,1.38)*u,BRIDGE)
+	_box(p+Vector3(-1.734,-0.67,0.74)*u,Vector3(0.025,0.59,0.91)*u,STEEL)
+	var low := maxf(y_top-7.9*u,hull_top+maxf(1.2,2.5*u))
+	for dz in [-0.19,0.19]:
+		var q := Vector3(x,y-0.55*u,z+dz*u)
+		_bar(q,Vector3(q.x,low+0.58*u,q.z),maxf(0.022,0.052*u),BRACE)
+	_box(Vector3(x,low+0.56*u,z),Vector3(0.53,0.45,0.66)*u,STEEL)
+	_bar(Vector3(x,low+0.36*u,z),Vector3(x,low+0.05*u,z+0.14*u),maxf(0.035,0.12*u),BRACE)
+	_bar(Vector3(x,low+0.05*u,z+0.14*u),Vector3(x,low+0.11*u,z+0.38*u),maxf(0.035,0.12*u),BRACE)
+	hoist_lowest_y=minf(hoist_lowest_y,low)
 
 
 func _box(center: Vector3, dims: Vector3,c: Color) -> void:

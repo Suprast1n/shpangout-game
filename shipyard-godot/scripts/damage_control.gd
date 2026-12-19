@@ -23,6 +23,7 @@ extends Node3D
 const LoftVolume := preload("res://scripts/loft_volume.gd")
 const MESH_SAMPLES := 24
 const Slipway := preload("res://scripts/slipway.gd")
+const WorkbenchStage := preload("res://scripts/bench/stage.gd")
 var slipway: Slipway
 var harbor: Node3D
 var bar_trial: Node3D
@@ -100,7 +101,7 @@ func _ready() -> void:
 	if design.get("lofted_shell",false):
 		var steel := ShaderMaterial.new()
 		steel.shader=preload("res://shaders/lofted_steel.gdshader")
-		preload("res://scripts/bench/stage.gd").set_hull_colors(steel,design)
+		WorkbenchStage.set_hull_colors(steel,design)
 		hull.material_override=steel
 		skin_steel=steel
 		initial_wear=float(design.get("steel_wear",0))*0.01
@@ -109,6 +110,12 @@ func _ready() -> void:
 		profiles.name="LoftMembers"
 		profiles.rebuild(design)
 		fittings.rebuild(design)
+	elif not design.get("block_hull",false) and WorkbenchStage.has_all_steel_frames(design):
+		# Контурные стальные корпуса используют тот же базовый цвет, что верстак.
+		# Не включаем листы и заклёпки: эта сетка не размечена на листы.
+		var steel := legacy_hull_skin.duplicate() as StandardMaterial3D
+		steel.albedo_color=Color(WorkbenchStage.BARE_STEEL)
+		hull.material_override=steel
 	if design.has("workbench"):
 		flood_plan.panels=design.workbench.blocks.filter(func(b):return b.kind in ["solid","block"])
 	hull.add_child(inside)
@@ -1342,8 +1349,9 @@ func _load_weak_demo() -> void:
 	if profiles:
 		profiles.hide()
 		profiles.queue_free()
-		hull.material_override=legacy_hull_skin
-		inside.original=legacy_hull_skin
+	hull.material_override=legacy_hull_skin
+	inside.original=legacy_hull_skin
+	skin_steel=null
 	has_loft_mask=false
 	ocean.mesh.material.set_shader_parameter("loft_frames",0)
 	inside.water.set_shader_parameter("loft_frames",0)

@@ -62,6 +62,14 @@ func spectators_stay_on_shore(slip: Node3D) -> bool:
 	return true
 
 
+func contour_liner_is_steel(trial: Node) -> bool:
+	var material: StandardMaterial3D=trial.hull.material_override as StandardMaterial3D
+	var prototype: StandardMaterial3D=trial.legacy_hull_skin as StandardMaterial3D
+	return material!=null and prototype!=null and material!=prototype \
+		and material.albedo_color.is_equal_approx(Color("#41464b")) \
+		and prototype.albedo_color.r>0.5
+
+
 func foundations_have_cast_concrete(slip: Node3D) -> bool:
 	if slip.foundations.get_child_count()!=6:
 		return false
@@ -274,6 +282,7 @@ func exercise() -> void:
 	await settle()
 
 	check(trial.ship.tick()==0 and not trial.get_node("HUD").visible,"physical time frozen on the dry ramp")
+	check(trial.hull.material_override is ShaderMaterial,"plated hull keeps its original steel shader")
 	check(slip.bounds.size.x>15.9 and slip.bounds.size.x<16.1 and slip.standing_ways.get_child_count()>12,
 		"actual shore and two wide wooden ways at the same scale")
 	check(slip.portal.paired_spans==2 and slip.portal.stairs_count==2 and slip.portal.tower_count>=15 and
@@ -424,6 +433,10 @@ func exercise() -> void:
 		tree.quit(1)
 		return
 	slip=trial.slipway
+	check(contour_liner_is_steel(trial),"270 m contour liner uses dark bare steel on the ramp")
+	check(slip.portal.crosswalk_count==6 and slip.portal.trolley_count==2
+		and slip.portal.hoist_lowest_y>=slip.portal.y_top-8.0,
+		"upper crosswalks and two high crane trolleys stay clear of the launch")
 	check(slip.bounds.size.x>=269.0 and slip.travel_m>270.0 and TrialSession.blueprint==liner and
 		trial.ocean.mesh.size.x>2.0*slip.travel_m,"liner: proportioned yard, travel and sea match the hull")
 	check(slip.portal.tower_count==33 and slip.portal.bay_span>35.0 and slip.portal.paired_spans==2,
@@ -518,6 +531,7 @@ func exercise() -> void:
 		and not slip.effects.slide_audio.playing and is_zero_approx(trial.wake.strength),
 		"skip clears launch sound and water effects immediately")
 	check(trial.river_camera.current and trial.river_trial_view.visible,"low shot continues after handoff")
+	check(contour_liner_is_steel(trial),"270 m liner keeps dark steel when it reaches water")
 	trial.river_trial_view.button_pressed=false
 	check(trial.get_node("Camera").current,"afloat button restores orbit")
 	await ticks(8)
@@ -541,6 +555,7 @@ func exercise() -> void:
 	await ticks(8)
 	check(not trial.slipway and not trial.river_camera and trial.ship.tick()>0 and TrialSession.blueprint==liner,
 		"quick launch opens the sea without a river camera or slipway")
+	check(contour_liner_is_steel(trial),"quick launch uses the same dark steel")
 	for file in [SMALL,PAPER]:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(file))
 	print("ACCEPTANCE SLIPWAY: ","PASS" if ok else "FAIL")

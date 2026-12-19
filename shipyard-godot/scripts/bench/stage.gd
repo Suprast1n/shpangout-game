@@ -225,13 +225,20 @@ func set_cladding_visible(visible_in_editor: bool) -> void:
 	skin.set_shader_parameter("riveted_steel",show_cladding and has_steel_shell)
 	opaque.set_shader_parameter("riveted_steel",show_cladding and has_steel_shell)
 
+
+const BARE_STEEL := "41464b"
+
+static func has_all_steel_frames(hull: Dictionary) -> bool:
+	var frames: Array = hull.get("frames",[])
+	return not frames.is_empty() and frames.all(
+		func(f): return f.get("material",{}).get("name","")=="Сталь")
+
 func geometry(hull: Dictionary, mesh: ArrayMesh) -> void:
 	shell.mesh = mesh
 	frame_profiles.rebuild(hull)
 	fittings.rebuild(hull)
 	is_shell_preview = hull.has("lofted_shell") and not hull.lofted_shell
-	has_steel_shell = not is_shell_preview and mesh != null and not hull.frames.is_empty() and hull.frames.all(
-		func(f): return f.get("material",{}).get("name","") == "Сталь")
+	has_steel_shell = not is_shell_preview and mesh != null and has_all_steel_frames(hull)
 	set_cladding_visible(show_cladding)
 	set_hull_colors(skin,hull)
 	set_hull_colors(opaque,hull)
@@ -252,8 +259,8 @@ func geometry(hull: Dictionary, mesh: ArrayMesh) -> void:
 static func set_hull_colors(mat: ShaderMaterial, hull: Dictionary) -> void:
 	mat.set_shader_parameter("steel_wear",float(hull.get("steel_wear",0))*0.01)
 	var paint: Array = hull.get("shell_paint",[])
-	if paint.is_empty() and not hull.frames.is_empty() and hull.frames.all(func(f):return f.get("material",{}).get("name","")=="Сталь"):
-		paint=["41464b","41464b"]
+	if paint.is_empty() and has_all_steel_frames(hull):
+		paint=[BARE_STEEL,BARE_STEEL]
 	var active := paint.size()==2
 	mat.set_shader_parameter("custom_paint",active)
 	if active:
