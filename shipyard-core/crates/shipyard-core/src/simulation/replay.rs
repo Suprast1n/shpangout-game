@@ -47,6 +47,7 @@ pub enum ReplayInput {
     Passing(PassingMode),
     Telegraph(Option<[f64; 3]>),
     WindOnly { speed: f64, radians: f64 },
+    PortCurrent { vx: f64, vy: f64 },
 }
 
 /// Вход, привязанный к тику (подаётся ДО шага с этим номером, 0-based).
@@ -112,6 +113,7 @@ impl ReplayInput {
             ReplayInput::Passing(mode) => return world.set_passing(*mode),
             ReplayInput::Telegraph(orders) => return world.set_telegraph(*orders),
             ReplayInput::WindOnly { speed, radians } => return world.set_wind_only(*speed, *radians),
+            ReplayInput::PortCurrent { vx, vy } => return world.set_port_current(*vx, *vy),
         }
         true
     }

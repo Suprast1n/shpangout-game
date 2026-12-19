@@ -73,6 +73,28 @@ fn main() {
     };
 
     {
+        use shipyard_core::hydrostatics::Vec3;
+        let mut w = ShipWorld::at_equilibrium(
+            barge(), MassProperties::new(mass(), KG), RHO_SEAWATER, 1. / 120., RULE,
+        ).expect("равновесие баржи");
+        w.enable_hull_resistance().expect("сопротивление");
+        w.enable_port_trial();
+        let p = w.port_trial.as_ref().expect("порт");
+        let y = p.quay_y;
+        w.body.position.y = y-12.;
+        assert!(w.set_port_current(0., 0.5));
+        add("Течение", "Поперечная сила воды для стоящей баржи", "Н",
+            w.hull_resistance_force(w.last_hydro.volume).y, 2562.5, 1e-8);
+        w.body.velocity.y = 0.5;
+        add("Течение", "Унос вместе с водой без поперечной силы", "Н",
+            w.hull_resistance_force(w.last_hydro.volume).y, 0., 1e-12);
+        let p = w.port_trial.as_ref().expect("порт");
+        // На половине полосы у стенки (0.65×ширина) множитель 1/2.
+        add("Течение", "Нормальное течение стихает у стенки", "м/с",
+            p.current_at(Vec3::new(p.berth_x,y-0.65*B*0.5,0.)).y, 0.25, 1e-12);
+    }
+
+    {
         use shipyard_core::geometry::DeckHatch;
         let mut h = Hull::from_json(include_str!(
             "../../../../shipyard-godot/blueprints/deck_demo.json"

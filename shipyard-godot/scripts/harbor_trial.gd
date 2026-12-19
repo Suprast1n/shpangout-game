@@ -10,7 +10,12 @@ var steel := StandardMaterial3D.new()
 var berth_buoys := Node3D.new()
 var turn_buoys := Node3D.new()
 var map := Camera3D.new()
+const CURRENT_OPTIONS := [Vector2.ZERO,Vector2(0.65,0.0),Vector2(-0.65,0.0),Vector2(0.45,-0.65)]
 var map_button := CheckButton.new()
+var current_menu := OptionButton.new()
+var current_arrows := Node3D.new()
+var flow_ship: Node
+var _chart_flow := Vector2(INF,INF)
 var orbit: Camera3D
 var basin := Rect2()
 var map_y := 0.0
@@ -83,6 +88,73 @@ func build(p: Dictionary) -> void:
 		_buoy(turn_buoys,point,blue)
 	_mark(turn_buoys,"ЗОНА РАЗВОРОТА",center+Vector3.UP*2.7,blue.albedo_color)
 
+func bind_current(container: Control,ship: Node) -> void:
+	flow_ship=ship
+	current_menu.name="PortCurrent"
+	current_menu.focus_mode=Control.FOCUS_NONE
+	current_menu.tooltip_text="Течение влияет на винт, руль и снос корпуса. Швартовка оценивается относительно причала."
+	current_menu.add_item("Течение: нет")
+	current_menu.add_item("Вдоль причала →")
+	current_menu.add_item("Вдоль причала ←")
+	current_menu.add_item("К причалу ↗")
+	container.add_child(current_menu)
+	current_menu.item_selected.connect(func(id: int):
+		var flow: Vector2=CURRENT_OPTIONS[id]
+		ship.set_port_current(flow.x,flow.y)
+		update_port(JSON.parse_string(ship.port_trial_report())))
+	current_arrows.name="CurrentArrows"
+	add_child(current_arrows)
+	current_arrows.hide()
+
+func _update_current(p: Dictionary) -> String:
+	if not flow_ship:
+		return ""
+	var data: Array=p.get("current_setting",[0.,0.])
+	var setting:=Vector2(data[0],data[1])
+	for i in CURRENT_OPTIONS.size():
+		if setting.is_equal_approx(CURRENT_OPTIONS[i]):
+			current_menu.select(i)
+			break
+	if not setting.is_equal_approx(_chart_flow):
+		_chart_flow=setting
+		_rebuild_current_arrows()
+	current_arrows.visible=map_button.button_pressed and not setting.is_zero_approx()
+	if setting.is_zero_approx():
+		return ""
+	var here: Array=p.get("current_here",[0.,0.])
+	var v:=Vector2(here[0],here[1])
+	return "
+Течение у судна %.2f уз · ход по воде %.2f уз" % [
+		v.length()*1.943844,float(p.through_water)*1.943844]
+
+func _rebuild_current_arrows() -> void:
+	for child in current_arrows.get_children():
+		current_arrows.remove_child(child)
+		child.queue_free()
+	if _chart_flow.is_zero_approx():
+		return
+	var tint:=StandardMaterial3D.new()
+	tint.albedo_color=Color("#78dfd7")
+	tint.shading_mode=BaseMaterial3D.SHADING_MODE_UNSHADED
+	for i in 5:
+		for j in 3:
+			var at:=basin.position+basin.size*Vector2(0.12+0.19*i,0.19+0.30*j)
+			var flow: Vector2=flow_ship.port_current_at(at.x,at.y)
+			if flow.length()<0.03:
+				continue
+			var arrow:=Node3D.new()
+			current_arrows.add_child(arrow)
+			arrow.position=Vector3(at.x,map_y+0.75,at.y)
+			arrow.rotation.y=-atan2(flow.y,flow.x)
+			var l:=clampf(0.075*basin.size.y,2.2,15.0)*clampf(flow.length()/0.8,0.35,1.3)
+			var w:=0.09*l
+			var shaft:=_box(arrow,Vector3.ZERO,Vector3(l,w,w),tint)
+			shaft.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			for side in [-1,1]:
+				var tip:=_box(arrow,Vector3(0.38*l,0.0,side*0.12*l),Vector3(l*0.34,w,w),tint)
+				tip.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				tip.rotation.y=side*0.72
+
 func bind_map(container: Control,previous: Camera3D) -> void:
 	orbit=previous
 	map.name="HarborMap"
@@ -96,6 +168,7 @@ func bind_map(container: Control,previous: Camera3D) -> void:
 	map_button.focus_mode=Control.FOCUS_NONE
 	container.add_child(map_button)
 	map_button.toggled.connect(func(on: bool):
+		current_arrows.visible=on and _chart_flow.is_finite() and not _chart_flow.is_zero_approx()
 		if on:
 			_fit_map()
 			map.make_current()
@@ -107,7 +180,11 @@ func _fit_map() -> void:
 	var at:=basin.get_center()
 	var vp:=get_viewport().get_visible_rect().size
 	var aspect:=vp.x/maxf(1.0,vp.y)
-	map.size=1.16*maxf(basin.size.y,basin.size.x/maxf(0.65,aspect))
+	var sidebar := smoothstep(1.25,1.65,aspect)
+	map.size=lerpf(1.16,1.40,sidebar)*maxf(basin.size.y,basin.size.x/maxf(0.65,aspect))
+	# Сдвигаем акваторию за левую панель: стартовый причал
+	# и катер остаются видимыми при открытом плане.
+	at.x-=0.15*map.size*aspect*sidebar
 	map.position=Vector3(at.x,map_y+maxf(65.0,basin.size.length()*0.8),at.y)
 	map.look_at(Vector3(at.x,map_y,at.y),Vector3.FORWARD)
 
@@ -184,4 +261,4 @@ func update_port(p: Dictionary) -> String:
 	line+=" · %d:%02d" % [floori(seconds/60.0),seconds%60]
 	if phase==2 and float(p.hold)>0.0:
 		line+="\nУдерживай: %.1f / %.1f с" % [p.hold,p.done_hold]
-	return line
+	return line+_update_current(p)

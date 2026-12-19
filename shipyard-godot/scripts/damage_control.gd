@@ -205,6 +205,10 @@ func _setup_harbor(report: Dictionary) -> void:
 	harbor.build(report)
 	var camera := $Camera
 	harbor.bind_map(_trial_column,camera)
+	harbor.bind_current(_trial_column,ship)
+	harbor.update_port(report)
+	if weather_label.text=="Штиль":
+		weather_label.text="Ветра и волн нет"
 	passing.menu.hide()
 	inside.button.toggled.connect(func(on: bool):
 		if on and harbor.map_button.button_pressed:
@@ -437,8 +441,9 @@ func _sync_prop_foam() -> void:
 
 func _process(delta: float) -> void:
 	var sliding := slipway != null and slipway.phase==Slipway.Phase.SLIDING
+	var flow: Vector2 = ship.port_current_at(hull.global_position.x,hull.global_position.z) if harbor else Vector2.ZERO
 	wake.follow(hull.global_transform,delta,not ship.is_broken() and (ship.can_process() or sliding),
-		slipway.coast_x if slipway else INF)
+		slipway.coast_x if slipway else INF,flow)
 	if passing.menu.visible:
 		passing.update()
 	_sync_prop_foam()
@@ -789,7 +794,7 @@ func _sync_ocean() -> void:
 		if air.get("wind_only",false):
 			weather_label.text="Ветер %.0f м/с · направление %.0f°\nБез волн" % [air.wind,air.direction]
 		else:
-			weather_label.text = "Штиль" if p[0] == 0.0 else "Регулярная волна"
+			weather_label.text = ("Ветра и волн нет" if harbor else "Штиль") if p[0] == 0.0 else "Регулярная волна"
 
 # ---------------- построение строк консоли ----------------
 

@@ -33,7 +33,7 @@ func setup(source: Array[PackedVector3Array], box: AABB, material: ShaderMateria
 		rings.append(source[-1])
 
 
-func follow(pose: Transform3D, delta: float, enabled: bool, coast := INF) -> void:
+func follow(pose: Transform3D, delta: float, enabled: bool, coast := INF, current := Vector2.ZERO) -> void:
 	var position := pose.origin
 	if not enabled or position.distance_to(previous)>90.0:
 		previous=position
@@ -49,7 +49,7 @@ func follow(pose: Transform3D, delta: float, enabled: bool, coast := INF) -> voi
 		return
 	var movement := position-previous
 	previous=position
-	velocity=velocity.lerp(Vector2(movement.x,movement.z)/elapsed,1.0-exp(-8.5*elapsed))
+	velocity=velocity.lerp(Vector2(movement.x,movement.z)/elapsed-current,1.0-exp(-8.5*elapsed))
 	var speed := velocity.length()
 	if strength<=0.0 and speed<=0.13:
 		elapsed=0.0

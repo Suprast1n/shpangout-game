@@ -1060,12 +1060,42 @@ impl ShipWorld {
         true
     }
 
+    /// Задать течение только для учебного порта. Предел защищает
+    /// задаваемый игроком сценарий и входы сохранённых повторов.
+    pub fn set_port_current(&mut self, vx: f64, vy: f64) -> bool {
+        if self.debris.is_some() || self.hull_resistance.is_none()
+            || !vx.is_finite() || !vy.is_finite() || vx.hypot(vy) > 1.5
+        {
+            return false;
+        }
+        let Some(port) = self.port_trial.as_mut() else { return false; };
+        port.flow = Vec3::new(vx, vy, 0.);
+        true
+    }
+
+    pub fn velocity_through_water(&self) -> Vec3 {
+        self.velocity_relative_to_water_at(self.body.velocity, self.body.position)
+    }
+
+    fn velocity_relative_to_water_at(&self, world_velocity: Vec3, position: Vec3) -> Vec3 {
+        if let Some(port) = &self.port_trial {
+            let current = port.current_at(position);
+            if current != Vec3::zeros() {
+                return world_velocity - current;
+            }
+        }
+        world_velocity
+    }
+
     pub fn drive_sample(&self, drive: &InstalledDrive, volume: f64) -> PropellerSample {
         if volume <= 1e-8 || self.debris.is_some() {
             return PropellerSample::default();
         }
         let arm = self.body.orientation.transform_vector(&(drive.propeller.center - self.mass.cg()));
-        let velocity = self.body.velocity + self.body.angular_velocity.cross(&arm);
+        let velocity = self.velocity_relative_to_water_at(
+            self.body.velocity + self.body.angular_velocity.cross(&arm),
+            self.body.position + arm,
+        );
         let advance = self.body.orientation.inverse_transform_vector(&velocity).dot(&drive.axis);
         drive.sample(advance, self.rho, &self.plane_now())
     }
@@ -1075,7 +1105,10 @@ impl ShipWorld {
             return PropellerSample::default();
         };
         let arm = self.body.orientation.transform_vector(&(p.center - self.mass.cg()));
-        let velocity = self.body.velocity + self.body.angular_velocity.cross(&arm);
+        let velocity = self.velocity_relative_to_water_at(
+            self.body.velocity + self.body.angular_velocity.cross(&arm),
+            self.body.position + arm,
+        );
         let advance = self.body.orientation.inverse_transform_vector(&velocity).x;
         p.sample(advance, self.rho, &self.plane_now())
     }
@@ -1085,7 +1118,10 @@ impl ShipWorld {
             return (Vec3::zeros(), Vec3::zeros());
         };
         let arm = self.body.orientation.transform_vector(&(rudder.center - self.mass.cg()));
-        let velocity = self.body.velocity + self.body.angular_velocity.cross(&arm);
+        let velocity = self.velocity_relative_to_water_at(
+            self.body.velocity + self.body.angular_velocity.cross(&arm),
+            self.body.position + arm,
+        );
         let mut local = self.body.orientation.inverse_transform_vector(&velocity);
         if let Some(propeller) = &self.propeller {
             let jet = self.propeller_sample(volume).jet_delta;
@@ -1151,7 +1187,7 @@ impl ShipWorld {
         else {
             return Vec3::zeros();
         };
-        let speed = self.body.velocity.dot(&bow);
+        let speed = self.velocity_through_water().dot(&bow);
         // Для очень больших волн сила сама по себе не обращает знак хода.
         let force = model.force(field, bow, speed, self.rho)
             .min(0.25 * self.mass.mass * speed.max(0.0) / self.clock.dt);
@@ -1234,8 +1270,9 @@ impl ShipWorld {
             return Vec3::zeros();
         };
         let side = Vec3::z().cross(&forward);
-        let u = self.body.velocity.dot(&forward);
-        let v = self.body.velocity.dot(&side);
+        let velocity = self.velocity_through_water();
+        let u = velocity.dot(&forward);
+        let v = velocity.dot(&side);
         let [fx, fy] = model.force(u, v, self.rho);
         // Только для экстремальных скоростей: сопротивление не должно
         // само менять знак скорости за явный фиксированный шаг.
@@ -1557,6 +1594,12 @@ impl ShipWorld {
                 u64::from(port.touching)] {
                 h ^= v;
                 h = h.wrapping_mul(0x100000001b3);
+            }
+            if port.flow != Vec3::zeros() {
+                for v in [port.flow.x, port.flow.y] {
+                    h ^= v.to_bits();
+                    h = h.wrapping_mul(0x100000001b3);
+                }
             }
         }
         if let Some(orders) = self.telegraph {
@@ -2052,6 +2095,40 @@ mod tests {
 
     /// Регрессия Фазы 2: без затопления золотой хеш приёмки не изменился
     /// (dt=1/120, Simpson, демпфирование greybox-сцены, 60 с → tick 7200).
+    #[test]
+    fn harbor_current_advects_stationary_hull_and_vanishes_normal_to_wall() {
+        let hull = Hull::barge("Проба течения", 20., 6., 3., 11);
+        let mass = MassProperties::new(123_000., 1.5);
+        let mut w = ShipWorld::at_equilibrium(
+            hull, mass, 1025., 1. / 120., IntegrationRule::Trapezoid,
+        ).unwrap();
+        w.enable_hull_resistance().unwrap();
+        assert!(!w.set_port_current(0., 0.6));
+        w.enable_port_trial();
+        assert!(!w.set_port_current(f64::NAN, 0.) && !w.set_port_current(2., 0.));
+        let p = w.port_trial.as_ref().unwrap();
+        let probe = Vec3::new(p.berth_x, (p.quay_y + p.y_min) / 2., w.body.position.z);
+        let shore = p.quay_y;
+        w.body.position = probe;
+        let mut still = w.clone();
+        assert!(w.set_port_current(0.35, 0.6));
+        let p = w.port_trial.as_ref().unwrap();
+        assert_eq!(p.current_at(probe), Vec3::new(0.35, 0.6, 0.));
+        assert_eq!(p.current_at(Vec3::new(probe.x, shore, 0.)), Vec3::new(0.35, 0., 0.));
+        let f = w.hull_resistance_force(w.last_hydro.volume);
+        let expected = 0.5 * 1025. * 20. * 0.6 * 0.6;
+        assert!((f.y - expected).abs() < 1e-8 && f.x > 0.);
+        w.body.velocity = Vec3::new(0.35, 0.6, 0.);
+        assert_eq!(w.hull_resistance_force(w.last_hydro.volume), Vec3::zeros());
+        w.body.velocity = Vec3::zeros();
+        for _ in 0..600 {
+            w.step();
+            still.step();
+        }
+        assert!(w.body.position.y - still.body.position.y > 0.25);
+        assert!(w.body.velocity.y > 0.10 && w.body.velocity.y < 0.61);
+    }
+
     #[test]
     fn phase2_golden_hash_unchanged_without_flooding() {
         let hull = Hull::barge("Баржа", L, B, D, 11);

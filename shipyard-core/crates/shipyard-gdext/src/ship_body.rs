@@ -565,7 +565,8 @@ impl ShipSim {
         if horizontal < 0.1 {
             0.
         } else {
-            (w.body.velocity.x * axis.x + w.body.velocity.y * axis.y) / horizontal
+            let v = w.velocity_through_water();
+            (v.x * axis.x + v.y * axis.y) / horizontal
         }
     }
 
@@ -706,10 +707,34 @@ impl ShipSim {
     }
 
     #[func]
+    fn set_port_current(&mut self, east: f64, godot_z: f64) -> bool {
+        let Some(w) = self.world.as_mut() else { return false; };
+        let vy = -godot_z;
+        if !w.set_port_current(east, vy) { return false; }
+        self.record_input(ReplayInput::PortCurrent { vx: east, vy });
+        true
+    }
+
+    #[func]
+    fn port_current_at(&self, x: f64, z: f64) -> Vector2 {
+        let Some(p) = self.world.as_ref().and_then(|w| w.port_trial.as_ref()) else {
+            return Vector2::ZERO;
+        };
+        if !x.is_finite() || !z.is_finite() {
+            return Vector2::ZERO;
+        }
+        let flow = p.current_at(shipyard_core::hydrostatics::Vec3::new(x, -z, 0.));
+        Vector2::new(flow.x as f32, -flow.y as f32)
+    }
+
+    #[func]
     fn port_trial_report(&self) -> GString {
         let Some(w) = self.world.as_ref() else { return "{}".into(); };
         let Some(p) = &w.port_trial else { return "{}".into(); };
         let s = p.sample(&w.body,w.origin_world());
+        let cfg = p.configured_current();
+        let flow = p.current_at(w.body.position);
+        let water_speed = w.velocity_through_water();
         let data = serde_json::json!({
             "berth_x":p.berth_x, "x_min":p.x_min, "x_max":p.x_max,
             "shore_z":-p.quay_y, "outer_z":-p.y_min,
@@ -719,7 +744,9 @@ impl ShipSim {
             "hold":p.dock_time, "elapsed":p.elapsed, "contacts":p.contacts, "touching":p.touching,
             "done_hold":shipyard_core::simulation::NEED_DOCK_SECONDS,
             "dock_speed":shipyard_core::simulation::DOCK_SPEED,
-            "broken":w.debris.is_some(), "water_y":w.water_level
+            "broken":w.debris.is_some(), "water_y":w.water_level,
+            "current_setting":[cfg.x,-cfg.y], "current_here":[flow.x,-flow.y],
+            "through_water":water_speed.x.hypot(water_speed.y)
         });
         GString::from(data.to_string().as_str())
     }

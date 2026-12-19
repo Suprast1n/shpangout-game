@@ -44,6 +44,8 @@ pub struct PortTrial {
     pub elapsed: f64,
     pub contacts: u32,
     pub touching: bool,
+    /// Заданное течение в средней части бассейна, в мировых осях X/Y.
+    pub(crate) flow: Vec3,
     center_x: f64,
     outline: Vec<Vec3>,
 }
@@ -79,8 +81,29 @@ impl PortTrial {
             quay_y, length, breadth, dock_gap,
             turn_gap: (0.27*length).max(3.0),
             stage: PortStage::Departure, dock_time: 0., elapsed: 0., contacts: 0, touching: false,
-            center_x, outline,
+            flow: Vec3::zeros(), center_x, outline,
         }
+    }
+
+    /// Горизонтальная скорость воды. Нормальная к стенке компонента
+    /// плавно исчезает у берега; касательная сохраняется.
+    pub fn current_at(&self, position: Vec3) -> Vec3 {
+        if self.flow == Vec3::zeros() {
+            return self.flow;
+        }
+        let edge = |gap: f64, width: f64| {
+            let t = (gap / width).clamp(0., 1.);
+            t * t * (3. - 2. * t)
+        };
+        Vec3::new(
+            self.flow.x * edge((position.x - self.x_min).min(self.x_max - position.x), self.breadth.max(2.)),
+            self.flow.y * edge((position.y - self.y_min).min(self.quay_y - position.y), 0.65 * self.breadth.max(1.)),
+            0.,
+        )
+    }
+
+    pub fn configured_current(&self) -> Vec3 {
+        self.flow
     }
 
     fn edges(&self, body: &RigidBody6, origin: Vec3) -> [Vec3; 4] {
@@ -152,7 +175,9 @@ impl PortTrial {
     /// Момент поперечного сопротивления полос на развороте. Из вклада
     /// вычитается прямой снос, уже учтённый глобальной силой корпуса.
     pub fn crossflow_yaw(&self, body: &RigidBody6, cg_x: f64, draft: f64, rho: f64) -> f64 {
-        let local = body.orientation.inverse_transform_vector(&body.velocity);
+        let current = self.current_at(body.position);
+        let velocity = if current == Vec3::zeros() { body.velocity } else { body.velocity - current };
+        let local = body.orientation.inverse_transform_vector(&velocity);
         let speed = local.y;
         let rate = body.angular_velocity.z;
         let dx = self.length / 16.0;
