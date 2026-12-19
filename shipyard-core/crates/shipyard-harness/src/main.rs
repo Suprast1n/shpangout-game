@@ -15,7 +15,7 @@ use shipyard_core::hydrostatics::{
     self, compute, gz, solve_float, solve_heel, solve_sinkage, solve_trim, IntegrationRule,
     MassProperties, SeaSurface, WaterPlane,
 };
-use shipyard_core::simulation::{Damping, HullResistance, ShipWorld};
+use shipyard_core::simulation::{Damping, HullResistance, PassingMode, PassingTarget, PassingVessel, ShipWorld, WaveDrag};
 use shipyard_core::structure::{thin_wall_uniform, BeamModel, PointLoad};
 use shipyard_core::wave::WaveField;
 use shipyard_core::{AIR_GAMMA, GRAVITY, P_ATM, RHO_SEAWATER};
@@ -71,6 +71,31 @@ fn main() {
             tol,
         });
     };
+
+    {
+        use shipyard_core::hydrostatics::Vec3;
+        use shipyard_core::wave::WaveComponent;
+        use std::f64::consts::PI;
+        let model = WaveDrag { length: 100., beam: 10., bow_length: 10. };
+        let wave = WaveField::new(vec![WaveComponent::from_wavelength(20., PI, 0.5, 0., 0.)]);
+        // Для A=0.5 дисперсия 1/8 м²; B/Lb=1, в полном встречном положении.
+        add("Встречная волна", "Отражение короткой волны", "Н",
+            model.force(&wave, Vec3::x(), 3., 1025.), 1025. * GRAVITY * 10. / 8., 1e-8);
+        let target = PassingTarget {
+            position: Vec3::zeros(), forward: Vec3::x(), length: 40., beam: 6.,
+            draft: 1.4, height: 3.,
+        };
+        let mut vessel = PassingVessel::new(PassingMode::NearDeep, target, 0);
+        vessel.start.x = 0.0;
+        vessel.speed = 2.0;
+        let slow = vessel.sample(0, 1. / 120., target, 1025.);
+        vessel.speed = 4.0;
+        let fast = vessel.sample(0, 1. / 120., target, 1025.);
+        add("Расхождение", "Квадрат скорости проходящего судна", "×", fast.force.y / slow.force.y, 4., 1e-10);
+        vessel.start.y = -vessel.start.y;
+        let mirror = vessel.sample(0, 1. / 120., target, 1025.);
+        add("Расхождение", "Симметрия бортовых сил", "Н", fast.force.y + mirror.force.y, 0., 1e-8);
+    }
 
     {
         let r = HullResistance::from_hull(&barge(), WaterPlane::upright(1.))

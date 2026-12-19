@@ -6,7 +6,10 @@
 
 use super::debris::DebrisField;
 use super::orders::{Order, OrderRecord, ScheduledOrder};
-use super::{box_inertia, FixedClock, HullResistance, RigidBody6};
+use super::{
+    box_inertia, FixedClock, HullResistance, PassingLoad, PassingMode, PassingTarget, PassingVessel,
+    RigidBody6, WaveDrag,
+};
 use crate::error::{CoreError, Result};
 use crate::flooding::{
     compute_impacts, FloodingNetwork, HullStatus, ImpactEvent, ImpactField, ImpactMaterials,
@@ -132,6 +135,8 @@ pub struct ShipWorld {
     pub wave_field: Option<WaveField>,
     pub damping: Damping,
     pub hull_resistance: Option<HullResistance>,
+    pub wave_drag: Option<WaveDrag>,
+    pub passing: Option<PassingVessel>,
     pub controls: Controls,
     pub rule: IntegrationRule,
     pub clock: FixedClock,
@@ -239,6 +244,8 @@ impl ShipWorld {
             wave_field: None,
             damping: Damping::default(),
             hull_resistance: None,
+            wave_drag: None,
+            passing: None,
             controls: Controls::default(),
             rule,
             clock: FixedClock::new(dt),
@@ -321,6 +328,8 @@ impl ShipWorld {
             wave_field: None,
             damping: Damping::default(),
             hull_resistance: None,
+            wave_drag: None,
+            passing: None,
             controls: Controls::default(),
             rule,
             clock: FixedClock::new(dt),
@@ -934,6 +943,90 @@ impl ShipWorld {
         Ok(())
     }
 
+    pub fn enable_wave_drag(&mut self) -> Result<()> {
+        self.wave_drag = Some(WaveDrag::from_hull(&self.hull, &self.plane_now())?);
+        Ok(())
+    }
+
+    fn forward_on_water(&self) -> Option<Vec3> {
+        let bow = self.body.orientation.transform_vector(&Vec3::x());
+        Vec3::new(bow.x, bow.y, 0.0).try_normalize(1e-6)
+    }
+
+    pub fn wave_drag_force(&self, volume: f64) -> Vec3 {
+        if volume <= 1e-8 || self.debris.is_some() {
+            return Vec3::zeros();
+        }
+        let (Some(model), Some(field), Some(bow)) =
+            (&self.wave_drag, &self.wave_field, self.forward_on_water())
+        else {
+            return Vec3::zeros();
+        };
+        let speed = self.body.velocity.dot(&bow);
+        // Для очень больших волн сила сама по себе не обращает знак хода.
+        let force = model.force(field, bow, speed, self.rho)
+            .min(0.25 * self.mass.mass * speed.max(0.0) / self.clock.dt);
+        -bow * force
+    }
+
+    fn passing_target(&self) -> Option<PassingTarget> {
+        let forward = self.forward_on_water()?;
+        let [length, beam, height] = self.passing.map_or_else(
+            || [self.hull.length(), self.hull.breadth(), self.hull.depth()], |p| p.target_size,
+        );
+        let station = self.hull.frames.first()?.station + 0.5 * length;
+        let center = self.origin_world() + self.body.orientation.transform_vector(&Vec3::new(station, 0., 0.));
+        Some(PassingTarget {
+            position: Vec3::new(center.x, center.y, 0.),
+            forward, length, beam, height,
+            draft: self.draft().clamp(0.0, height.max(0.0)),
+        })
+    }
+
+    pub fn set_passing(&mut self, mode: PassingMode) -> bool {
+        if mode == PassingMode::Stop {
+            self.passing = None;
+            return true;
+        }
+        if self.hull_resistance.is_none() || self.debris.is_some() {
+            return false;
+        }
+        if let Some(target) = self.passing_target().filter(|t| t.draft > 0.05 && t.length > 1.) {
+            self.passing = Some(PassingVessel::new(mode, target, self.clock.tick));
+            return true;
+        }
+        false
+    }
+
+    pub fn passing_load(&self) -> PassingLoad {
+        let (Some(p), Some(t)) = (&self.passing, self.passing_target()) else {
+            return PassingLoad::default();
+        };
+        p.sample(self.clock.tick, self.clock.dt, t, self.rho)
+    }
+
+    fn update_passing(&mut self, volume: f64) -> (Vec3, f64) {
+        let Some(p) = self.passing else {
+            return (Vec3::zeros(), 0.0);
+        };
+        if p.end != 0 { return (Vec3::zeros(), 0.0); }
+        let Some(target) = self.passing_target() else {
+            return (Vec3::zeros(), 0.0);
+        };
+        let load = p.sample(self.clock.tick, self.clock.dt, target, self.rho);
+        let near_contact = load.gap < 0.35 && load.separation.abs() < (p.length + target.length) * 0.5;
+        let timeout = self.clock.tick.saturating_sub(p.start_tick) as f64 * self.clock.dt
+            > (p.length + target.length) * 3.0 / p.speed;
+        if near_contact || volume <= 1e-8 || timeout || load.separation > 0.9 * (p.length + target.length) {
+            if let Some(passing) = self.passing.as_mut() {
+                passing.end = if near_contact { 2 } else { 1 };
+            }
+            return (Vec3::zeros(), 0.0);
+        }
+        let y = load.yaw + (target.position - self.body.position).cross(&load.force).z;
+        (load.force, y)
+    }
+
     /// Сопротивление в мировых осях. Действует против вектора
     /// скорости по курсу и поперёк курса, независимо от ориентации карты.
     pub fn hull_resistance_force(&self, displaced_volume: f64) -> Vec3 {
@@ -1005,6 +1098,9 @@ impl ShipWorld {
         let v = self.body.velocity;
         if self.hull_resistance.is_some() {
             force += self.hull_resistance_force(h.volume);
+            if self.wave_drag.is_some() {
+                force += self.wave_drag_force(h.volume);
+            }
             force.z -= self.damping.linear.z * v.z + self.damping.quadratic.z * v.z.abs() * v.z;
         } else {
             // Старый рецепт: не переставляем операции, чтобы старые повторы совпадали.
@@ -1040,6 +1136,11 @@ impl ShipWorld {
                 .transform_vector(&Vec3::new(0.0, 0.0, yaw));
         }
 
+        if self.passing.is_some() {
+            let (lateral, yaw) = self.update_passing(h.volume);
+            force += lateral;
+            torque.z += yaw;
+        }
         let before = self.body;
         self.integrate_loaded(dt, force, torque);
         if let Some(net) = self.flooding.as_mut().filter(|n| n.inertial && n.spatial) {
@@ -1106,6 +1207,17 @@ impl ShipWorld {
         for b in self.clock.tick.to_le_bytes() {
             h ^= b as u64;
             h = h.wrapping_mul(0x100000001b3);
+        }
+        if let Some(p) = &self.passing {
+            for v in [p.start.x, p.start.y, p.forward.x, p.forward.y, p.speed, p.length,
+                p.beam, p.draft, p.depth, p.target_size[0], p.target_size[1], p.target_size[2]] {
+                h ^= v.to_bits();
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            for v in [p.start_tick, u64::from(p.end)] {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            }
         }
         // Затопление учитываем только когда оно подключено: без него хеш остаётся
         // прежним (регрессия Фазы 2, эталон b17deaa8baf4ec81).

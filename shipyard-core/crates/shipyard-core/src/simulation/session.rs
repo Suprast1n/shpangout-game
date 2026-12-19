@@ -14,6 +14,8 @@ pub struct WorldRecipe {
     // Старые файлы испытаний, где этого поля нет, сохраняют прежнюю динамику.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hull_resistance: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wave_drag: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

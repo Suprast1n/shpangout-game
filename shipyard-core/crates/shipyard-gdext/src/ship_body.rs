@@ -15,7 +15,7 @@ use godot::prelude::*;
 use shipyard_core::export;
 use shipyard_core::hydrostatics::{FloatState, SeaSurface};
 use shipyard_core::prelude::*;
-use shipyard_core::simulation::{Controls, Damping, TrialSave, WorldRecipe};
+use shipyard_core::simulation::{Controls, Damping, PassingMode, TrialSave, WorldRecipe};
 use std::time::{Duration, Instant};
 // Spectrum/SpectrumModel/WaveField приходят из shipyard_core::prelude::*.
 
@@ -215,6 +215,7 @@ impl ShipSim {
             cargo_json: None,
             breakup: false,
             hull_resistance,
+            wave_drag: hull_resistance,
         };
         match Self::build_world(&recipe) {
             Ok(world) => {
@@ -453,6 +454,51 @@ impl ShipSim {
             w.hull_resistance_force(w.last_hydro.volume).norm(),
             model.wetted_area,
         ][..])
+    }
+
+    #[func]
+    fn wave_drag_n(&self) -> f64 {
+        self.world.as_ref().map_or(0.0, |w| w.wave_drag_force(w.last_hydro.volume).norm())
+    }
+
+    #[func]
+    fn set_passing_trial(&mut self, mode: i64) -> bool {
+        let mode = match mode {
+            0 => PassingMode::Stop,
+            1 => PassingMode::NearDeep,
+            2 => PassingMode::FarDeep,
+            3 => PassingMode::NearShallow,
+            _ => return false,
+        };
+        let Some(w) = self.world.as_mut() else { return false; };
+        if !w.set_passing(mode) { return false; }
+        self.record_input(ReplayInput::Passing(mode));
+        true
+    }
+
+    /// Положение и курс соседа преобразуются в оси Godot только в мосте.
+    #[func]
+    fn passing_report(&self) -> PackedFloat64Array {
+        let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else {
+            return PackedFloat64Array::new();
+        };
+        let Some(p) = w.passing else {
+            return PackedFloat64Array::new();
+        };
+        let world_pos = p.position(w.clock.tick, w.clock.dt);
+        let load = w.passing_load();
+        let direction = shipyard_core::hydrostatics::Vec3::z().cross(&p.forward);
+        PackedFloat64Array::from(&[
+            world_pos.x, w.water_level - p.draft, -world_pos.y,
+            p.forward.x, -p.forward.y, p.length, p.depth, f64::from(p.end),
+            load.gap, load.force.dot(&direction), load.yaw, p.speed,
+        ][..])
+    }
+
+    #[func]
+    fn passing_mesh(&self) -> Option<Gd<ArrayMesh>> {
+        let hull = shipyard_core::geometry::preset("Лайнер · 270 м")?;
+        Self::mesh_from_hull(&hull, 24)
     }
 
     /// Тяга (Н, вдоль ДП в нос) и руль (рад, + вправо).
@@ -1747,6 +1793,9 @@ impl ShipSim {
             shipyard_core::hydrostatics::Vec3::new(mass * 25.0, mass * 25.0, mass * 10.0);
         if r.hull_resistance {
             world.enable_hull_resistance().map_err(|e| format!("Сопротивление корпуса: {e}"))?;
+            if r.wave_drag {
+                world.enable_wave_drag().map_err(|e| format!("Сопротивление волн: {e}"))?;
+            }
         }
         if let Some(fj) = &r.flooding_json {
             let net: FloodingNetwork =

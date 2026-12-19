@@ -6,7 +6,7 @@
 //! входы в те же тики и сверяет `state_hash` покадрово. Расхождение = первый тик,
 //! где физика diverged (недетерминизм или другой вход).
 
-use super::{Controls, Order, ShipWorld};
+use super::{Controls, Order, PassingMode, ShipWorld};
 use crate::flooding::ImpactEvent;
 use crate::hydrostatics::SeaSurface;
 use crate::wave::Spectrum;
@@ -44,6 +44,7 @@ pub enum ReplayInput {
     WaveSpectrum(Spectrum),
     /// Отключить волновое поле (`world.clear_wave_field`, ПАКЕТ 010).
     ClearWaveField,
+    Passing(PassingMode),
 }
 
 /// Вход, привязанный к тику (подаётся ДО шага с этим номером, 0-based).
@@ -106,6 +107,7 @@ impl ReplayInput {
             ReplayInput::Sea(s) => world.sea = *s,
             ReplayInput::WaveSpectrum(spec) => world.set_wave_field(spec.generate()),
             ReplayInput::ClearWaveField => world.clear_wave_field(),
+            ReplayInput::Passing(mode) => return world.set_passing(*mode),
         }
         true
     }

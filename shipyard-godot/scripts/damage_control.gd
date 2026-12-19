@@ -31,6 +31,7 @@ var onboard := preload("res://scripts/onboard_walk.gd").new()
 var walk_button := Button.new()
 var comparison: VBoxContainer
 var legacy_hull_skin: Material
+var passing := preload("res://scripts/passing_view.gd").new()
 var wake := preload("res://scripts/hull_wake.gd").new()
 var has_loft_mask := false
 var sea_mask := preload("res://scripts/sea_mask.gd").new()
@@ -144,6 +145,7 @@ func _ready() -> void:
 		else:
 			_update_hud())
 	summary.get_parent().move_child(flood_plan, summary.get_index()+1)
+	add_child(passing)
 	_build_trial_controls()
 	_build_strength_panel()
 	_sync_ocean()
@@ -337,6 +339,8 @@ func _process(delta: float) -> void:
 	var sliding := slipway != null and slipway.phase==Slipway.Phase.SLIDING
 	wake.follow(hull.global_transform,delta,not ship.is_broken() and (ship.can_process() or sliding),
 		slipway.coast_x if slipway else INF)
+	if passing.menu.visible:
+		passing.update()
 	if river_camera and river_camera.current:
 		_aim_river_camera()
 	if slipway and slipway.phase!=Slipway.Phase.AFLOAT:
@@ -557,6 +561,8 @@ func _build_trial_controls() -> void:
 	yard_trial_walk.pressed.connect(_toggle_yard_walk)
 	yard_trial_walk.hide()
 	column.add_child(yard_trial_walk)
+	passing.setup(ship,column)
+	passing.menu.visible=TrialSession.mode=="editor"
 	column.add_child(weather_label)
 	trial_notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	trial_notice.add_theme_color_override("font_color", Color("#7AEDD1"))
@@ -733,6 +739,9 @@ func _update_hud() -> void:
 	if resistance.size()==3:
 		txt += "Ход: %.2f уз  ·  Сопротивление: %.2f кН\n" % [resistance[0]*1.943844, resistance[1]*0.001]
 		txt += "Смоченная обшивка (при спуске): %.1f м²\n" % resistance[2]
+		var extra: float=ship.wave_drag_n()
+		if extra>0.5:
+			txt += "Встречная волна: +%.2f кН\n" % (extra*0.001)
 	for w in h.get("warnings", []):
 		txt += "[color=%s]• %s[/color]\n" % [_level_color(w.get("level", "info")), w.get("message", "")]
 	report.text = txt.strip_edges()
@@ -1066,6 +1075,9 @@ func _load_weak_demo() -> void:
 	flood_plan.selected = -1
 	TrialSession.blueprint = ""
 	_trial_thrust=ship.trial_thrust_limit()
+	passing.menu.hide()
+	passing.readout.hide()
+	passing.update()
 	var decks := hull.get_node_or_null("ProfiledDecks")
 	if decks:
 		decks.hide()
