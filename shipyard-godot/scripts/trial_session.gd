@@ -16,6 +16,7 @@ var notice := ""
 var start_onboard := false
 var start_slipway := false
 var start_port := false
+var start_storm := false
 var start_deck := -1
 var comparison_jammed := false
 var comparison_results := {}
@@ -31,6 +32,7 @@ func reset() -> void:
 	start_onboard = false
 	start_slipway = false
 	start_port = false
+	start_storm = false
 	start_deck = -1
 	comparison_results.clear()
 
@@ -45,7 +47,7 @@ func enter_editor(json: String, path: String) -> Error:
 		profile_image.clear()
 	return result
 
-func launch(json: String, walk := false, deck := -1, slipway := false, port := false) -> Error:
+func launch(json: String, walk := false, deck := -1, slipway := false, port := false, storm := false) -> Error:
 	var result := get_tree().change_scene_to_file(TRIAL)
 	if result == OK:
 		project_path=""
@@ -56,6 +58,7 @@ func launch(json: String, walk := false, deck := -1, slipway := false, port := f
 		start_onboard = walk
 		start_slipway = slipway
 		start_port = port
+		start_storm = storm
 		start_deck = deck
 	return result
 
@@ -112,6 +115,7 @@ func resume_trial() -> Error:
 		start_onboard = false
 		start_slipway = false
 		start_port = false
+		start_storm = false
 		start_deck = -1
 		pending = data[2]
 	return result

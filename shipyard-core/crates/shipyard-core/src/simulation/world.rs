@@ -141,6 +141,7 @@ pub struct ShipWorld {
     pub installed_drives: Option<Vec<InstalledDrive>>,
     pub telegraph: Option<[f64; 3]>,
     pub port_trial: Option<PortTrial>,
+    pub slam_monitor: Option<super::SlamMonitor>,
     pub added_inertia: Option<AddedInertia>,
     pub wind_world: Vec3,
     pub windage: Option<Windage>,
@@ -258,6 +259,7 @@ impl ShipWorld {
             installed_drives: None,
             telegraph: None,
             port_trial: None,
+            slam_monitor: None,
             added_inertia: None,
             wind_world: Vec3::zeros(),
             windage: None,
@@ -350,6 +352,7 @@ impl ShipWorld {
             installed_drives: None,
             telegraph: None,
             port_trial: None,
+            slam_monitor: None,
             added_inertia: None,
             wind_world: Vec3::zeros(),
             windage: None,
@@ -964,6 +967,9 @@ impl ShipWorld {
     }
 
     pub fn set_wave_field(&mut self, field: WaveField) {
+        if let Some(monitor) = &mut self.slam_monitor {
+            monitor.reset_contact();
+        }
         self.wind_world = Vec3::zeros();
         self.wave_field = Some(field);
         self.last_hydro = self.hydrostatics_now();
@@ -971,6 +977,9 @@ impl ShipWorld {
 
     /// Вернуться к упрощённой поверхности `sea` (Calm/Sine).
     pub fn clear_wave_field(&mut self) {
+        if let Some(monitor) = &mut self.slam_monitor {
+            monitor.reset_contact();
+        }
         self.wind_world = Vec3::zeros();
         self.wave_field = None;
         self.last_hydro = self.hydrostatics_now();
@@ -1378,6 +1387,17 @@ impl ShipWorld {
             let origin = self.origin_world();
             if let Some(port) = self.port_trial.as_mut() {
                 port.step(port.sample(&self.body, origin), dt);
+            }
+        }
+        if self.slam_monitor.is_some() {
+            let origin = self.origin_world();
+            let time = self.clock.time() + dt;
+            let orientation = self.body.orientation;
+            if let (Some(monitor), Some(waves)) = (&mut self.slam_monitor, &self.wave_field) {
+                monitor.sample(time, dt, self.rho, |p| {
+                    let p = origin + orientation.transform_vector(&p);
+                    p.z - waves.elevation(p.x, p.y, time)
+                });
             }
         }
         self.clock.tick += 1;

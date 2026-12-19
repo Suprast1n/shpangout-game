@@ -210,10 +210,10 @@ impl ShipSim {
     /// Новая сессия: самописец и запись replay начинаются с нуля (ПАКЕТ 010).
     #[func]
     fn load_blueprint(&mut self, json: GString, mass_kg: f64, kg: f64) -> bool {
-        self.start_blueprint(json, mass_kg, kg, false, false)
+        self.start_blueprint(json, mass_kg, kg, false, false, false)
     }
 
-    fn start_blueprint(&mut self, json: GString, mass_kg: f64, kg: f64, hull_resistance: bool, port_trial: bool) -> bool {
+    fn start_blueprint(&mut self, json: GString, mass_kg: f64, kg: f64, hull_resistance: bool, port_trial: bool, storm_trial: bool) -> bool {
         self.last_error.clear();
         let recipe = WorldRecipe {
             blueprint_json: json.to_string(),
@@ -229,6 +229,7 @@ impl ShipSim {
             added_inertia: hull_resistance,
             editable_drives: hull_resistance,
             port_trial,
+            storm_trial,
         };
         match Self::build_world(&recipe) {
             Ok(world) => {
@@ -254,25 +255,39 @@ impl ShipSim {
     /// Use exactly the design mass and KG for both the probe and the trial.
     #[func]
     fn load_design(&mut self, json: GString) -> bool {
-        self.start_design(json, false, false)
+        self.start_design(json, false, false, false)
     }
 
     #[func]
     fn load_trial_design(&mut self, json: GString) -> bool {
-        self.start_design(json, true, false)
+        self.start_design(json, true, false, false)
     }
 
     #[func]
     fn load_port_design(&mut self, json: GString) -> bool {
-        self.start_design(json, true, true)
+        self.start_design(json, true, true, false)
     }
 
-    fn start_design(&mut self, json: GString, hull_resistance: bool, port_trial: bool) -> bool {
+    #[func]
+    fn load_storm_design(&mut self, json: GString) -> bool {
+        self.start_design(json, true, false, true)
+    }
+
+    #[func]
+    fn slamming_report(&self) -> GString {
+        let Some(m) = self.world.as_ref().and_then(|w| w.slam_monitor.as_ref()) else {
+            return "{}".into();
+        };
+        serde_json::json!({"count": m.count, "latest": m.latest, "strongest": m.strongest})
+            .to_string().as_str().into()
+    }
+
+    fn start_design(&mut self, json: GString, hull_resistance: bool, port_trial: bool, storm_trial: bool) -> bool {
         let design = Self::parse_hull(&json.to_string()).and_then(|hull| {
             shipyard_core::hydrostatics::design_float(&hull).map_err(|e| e.to_string())
         });
         match design {
-            Ok((_, mp)) => self.start_blueprint(json, mp.mass, mp.kg, hull_resistance, port_trial),
+            Ok((_, mp)) => self.start_blueprint(json, mp.mass, mp.kg, hull_resistance, port_trial, storm_trial),
             Err(e) => {
                 self.last_error = e;
                 false
@@ -1979,6 +1994,9 @@ impl ShipSim {
         }
         if r.port_trial {
             world.enable_port_trial();
+        }
+        if r.storm_trial {
+            world.slam_monitor = Some(shipyard_core::simulation::SlamMonitor::new(&world.hull));
         }
         if let Some(fj) = &r.flooding_json {
             let net: FloodingNetwork =

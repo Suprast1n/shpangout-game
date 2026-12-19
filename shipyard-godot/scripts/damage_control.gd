@@ -172,6 +172,7 @@ func _ready() -> void:
 		onboard.request_start()
 	TrialSession.start_slipway = false
 	TrialSession.start_port = false
+	TrialSession.start_storm = false
 	TrialSession.start_onboard = false
 	TrialSession.start_deck = -1
 
@@ -318,7 +319,9 @@ func _start_new() -> bool:
 		json = FileAccess.get_file_as_string("res://blueprints/barge.json")
 	var custom := not TrialSession.blueprint.is_empty()
 	var loaded: bool
-	if custom:
+	if custom and TrialSession.start_storm:
+		loaded=ship.load_storm_design(json)
+	elif custom:
 		loaded=ship.load_port_design(json) if TrialSession.start_port else ship.load_trial_design(json)
 	else:
 		loaded=ship.load_blueprint(json,123000.0,1.5)
@@ -337,6 +340,10 @@ func _start_new() -> bool:
 	# Фаза 5: корпусная балка с умеренным палубным грузом (2×15 т на ±8 м).
 	var cargo_json := "[]" if custom else FileAccess.get_file_as_string("res://blueprints/barge_cargo.json")
 	if not ship.attach_structure(cargo_json):
+		return false
+	# Westward waves hit the bow (+X) at the initial heading. Log as an ordinary
+	# weather input after attaching the player's actual flooding/structure model.
+	if TrialSession.start_storm and not ship.set_directed_spectrum("jonswap",24.0,125000.0,613,180.0):
 		return false
 	ship.set_blackbox_stride(12)  # самописец 10 Гц для длинной интерактивной сессии
 	return true
@@ -842,6 +849,17 @@ func _update_hud() -> void:
 	if harbor:
 		var port: Dictionary=JSON.parse_string(ship.port_trial_report())
 		txt+=harbor.update_port(port)+"\n\n"
+	var storm: Dictionary=JSON.parse_string(ship.slamming_report())
+	if not storm.is_empty():
+		txt += "[b]Штормовая проба · удары днища о воду[/b]\n"
+		if int(storm.count)==0:
+			txt += "Ударов: 0 · держите курс носом к волне\n\n"
+		else:
+			var last: Dictionary=storm.latest
+			var peak: Dictionary=storm.strongest
+			txt += "Ударов: %d · последний: %.1f с, станция X %+.1f м\n" % [storm.count,last.time_s,last.station_m]
+			txt += "Сближение с водой: %.2f м/с · скоростной напор: %.1f кПа\n" % [last.closing_m_s,last.velocity_head_kpa]
+			txt += "Самый сильный: %.2f м/с при %.1f с, X %+.1f м\nПробоины от слемминга отключены.\n\n" % [peak.closing_m_s,peak.time_s,peak.station_m]
 	txt += "Осадка: %.3f м\n" % h.get("draft_m", 0.0)
 	txt += "Крен: %+.2f°   Дифферент: %+.2f°\n" % [h.get("heel_deg", 0.0), h.get("trim_deg", 0.0)]
 	txt += "GM с водой: [color=%s]%.3f м[/color]\n" % [_gm_color(gm), gm]
@@ -1081,7 +1099,9 @@ func _build_strength_panel() -> void:
 	actions.add_child(pause_button)
 	var restart := Button.new()
 	restart.text = "Начать заново"
-	restart.pressed.connect(func(): get_tree().reload_current_scene())
+	restart.pressed.connect(func():
+		TrialSession.start_storm=ship.slamming_report()!="{}"
+		get_tree().reload_current_scene())
 	actions.add_child(restart)
 	var title := Label.new()
 	title.add_theme_color_override("font_color", Color("#95D8ED"))
