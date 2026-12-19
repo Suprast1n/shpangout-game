@@ -8,17 +8,56 @@ extends Control
 ## читает DTO `design_hydro_report` (конвенция CLI: 0.35·ρ·V, KG = D/2, трапеции),
 ## debounce 100 мс; undo/redo — снимки канонического JSON.
 
+const ProjectFileDialog := preload("res://scripts/project_file_dialog.gd")
+const BlueprintUnderlay := preload("res://scripts/section_underlay.gd")
 const ViewScript := preload("res://scripts/blueprint_view.gd")
-const HANDOFF_PATH := "user://editor_handoff.json"
+var deck_panel := preload("res://scripts/deck_editor.gd").new()
+var deck_button := Button.new()
+const StormComparison := preload("res://scripts/storm_comparison.gd")
+var storm_reference := {}
+var storm_window: StormComparison
+var bench := preload("res://scripts/bench/workbench.gd").new()
+var underlay := BlueprintUnderlay.new()
+var profile_underlay := BlueprintUnderlay.new()
+var station_pick := CheckButton.new()
+var underlay_toggle := Button.new()
+var section_tools := HBoxContainer.new()
+var start_blueprint := Button.new()
+var trace_toggle := CheckButton.new()
+var trace_row := HFlowContainer.new()
+var trace_x := SpinBox.new()
+var trace_pitch := SpinBox.new()
+var trace_commit := Button.new()
+var trace_remove := Button.new()
+var trace_count := Label.new()
+var frame_row: Control
+var symmetry_toggle: CheckButton
+var neighbors := CheckButton.new()
+var fit_section := Button.new()
+var drag_before := ""
+var view_choice := OptionButton.new()
+var plate_button := Button.new()
+var shape_view_button := Button.new()
+var stringer_button := Button.new()
+var fair_frames := Button.new()
+var fair_hull := Button.new()
+var refine_points := Button.new()
+const LINER_LESSON := "Лайнер · по чертежу"
+const BUILDS := {"Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Палубы · проба":"deck_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors", LINER_LESSON:"liner_lesson"}
+var plan := preload("res://scripts/interior_plan.gd").new()
+var hull_controls: Array[Control] = []
 const UNDO_CAP := 100
 
 var ship = null                    ## ShipSim: статические отчёты + «Проба» (вне дерева)
 var hull: Dictionary = {}          ## разобранный канонический JSON (для рисования)
 var canonical: String = ""         ## канонический JSON (Hull::to_json) текущего состояния
+var project_path := ""
 var undo_stack: Array = []
 var redo_stack: Array = []
 var selected_frame: int = 0
+const SNAP_STEPS := [0.01, 0.1, 0.25, 0.5, 1.0]
 var snap_step: float = 0.25
+var snap_menu := OptionButton.new()
 var symmetry: bool = true
 var design: Dictionary = {}        ## последний design_hydro_report
 
@@ -42,6 +81,19 @@ const LEVEL_COLORS := {
 
 func _ready() -> void:
 	ship = ClassDB.instantiate("ShipSim")
+	theme = Theme.new()
+	theme.default_font_size=15
+	var bg := ColorRect.new()
+	bg.color=Color("0c1724")
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	bg.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	add_child(bg)
+	for state in ["normal","hover","pressed","disabled","hover_pressed"]:
+		var panel := StyleBoxFlat.new()
+		panel.bg_color=Color({"normal":"203449","hover":"32516b","pressed":"18685f","disabled":"182537","hover_pressed":"20766c"}[state])
+		panel.set_corner_radius_all(5)
+		panel.set_content_margin_all(7)
+		theme.set_stylebox(state,"Button",panel)
 	_build_ui()
 	if ship == null:
 		_status.text = "GDExtension не загружен: редактор недоступен (соберите shipyard-gdext)"
@@ -53,7 +105,26 @@ func _ready() -> void:
 	add_child(_refresh_timer)
 	for n in ship.preset_names():
 		_preset_menu.add_item(n)
-	load_preset("Баржа")
+	for title in BUILDS:
+		_preset_menu.add_item(title)
+	if TrialSession.new_project:
+		TrialSession.new_project = false
+		load_preset("Пустой стапель")
+	elif TrialSession.blueprint.is_empty():
+		load_preset("Баржа")
+	else:
+		if load_json(TrialSession.blueprint):
+			project_path=TrialSession.project_path
+			if StormComparison.valid_reference(TrialSession.storm_reference):
+				storm_reference=TrialSession.storm_reference.duplicate(true)
+		TrialSession.storm_reference.clear()
+		if not project_path.is_empty():
+			preload("res://scripts/menu_hull_card.gd").remember(hull)
+		if not TrialSession.section_image.is_empty():
+			underlay.restore(TrialSession.section_image)
+		if not TrialSession.profile_image.is_empty():
+			profile_underlay.restore(TrialSession.profile_image)
+	_set_mode(4)
 
 
 func _exit_tree() -> void:
@@ -74,31 +145,29 @@ func _build_ui() -> void:
 	root.add_theme_constant_override("separation", 6)
 	margin.add_child(root)
 
-	var bar := HBoxContainer.new()
-	bar.add_theme_constant_override("separation", 6)
+	var bar := HFlowContainer.new()
+	bar.add_theme_constant_override("h_separation", 4)
 	root.add_child(bar)
+	var menu_b := Button.new()
+	menu_b.text = "Меню"
+	menu_b.pressed.connect(_confirm_main_menu)
+	bar.add_child(menu_b)
 	_preset_menu = OptionButton.new()
 	_preset_menu.item_selected.connect(func(i: int): load_preset(_preset_menu.get_item_text(i)))
 	bar.add_child(_preset_menu)
 	bar.add_child(VSeparator.new())
-	var group := ButtonGroup.new()
-	for m in ["Сечение", "Бок", "Полуширота"]:
-		var b := Button.new()
-		b.text = m
-		b.toggle_mode = true
-		b.button_group = group
-		b.pressed.connect(func(): _set_mode(["Сечение", "Бок", "Полуширота"].find(m)))
-		bar.add_child(b)
-		if m == "Сечение":
-			b.button_pressed = true
-	bar.add_child(VSeparator.new())
-	var snap_menu := OptionButton.new()
-	for s in ["0.1", "0.25", "0.5", "1.0"]:
+	for m in ["Сечение", "Бок", "Полуширота", "Интерьер", "3D"]:
+		view_choice.add_item(m)
+	view_choice.tooltip_text="Вид редактора: чертежи, интерьер или 3D"
+	bar.add_child(view_choice)
+	view_choice.item_selected.connect(_set_mode)
+	for s in ["0.01", "0.1", "0.25", "0.5", "1.0"]:
 		snap_menu.add_item("снап " + s + " м")
-	snap_menu.select(1)
-	snap_menu.item_selected.connect(func(i: int): set_snap([0.1, 0.25, 0.5, 1.0][i]))
+	snap_menu.select(2)
+	snap_menu.item_selected.connect(func(i: int): set_snap(SNAP_STEPS[i]))
 	bar.add_child(snap_menu)
 	var sym := CheckButton.new()
+	symmetry_toggle=sym
 	sym.text = "Симметрия"
 	sym.button_pressed = true
 	sym.toggled.connect(func(on: bool): symmetry = on; _view.symmetry = on; _view.queue_redraw())
@@ -113,24 +182,85 @@ func _build_ui() -> void:
 	redo_b.pressed.connect(redo)
 	bar.add_child(redo_b)
 	bar.add_child(VSeparator.new())
-	var save_b := Button.new()
-	save_b.text = "Сохранить…"
-	save_b.pressed.connect(_save_dialog)
-	bar.add_child(save_b)
-	var load_b := Button.new()
-	load_b.text = "Открыть…"
-	load_b.pressed.connect(_load_dialog)
-	bar.add_child(load_b)
-	var probe_b := Button.new()
-	probe_b.text = "Проба 60 с"
-	probe_b.pressed.connect(func(): run_probe(60.0))
-	bar.add_child(probe_b)
+	var file_menu := MenuButton.new()
+	file_menu.name="ProjectMenu"
+	file_menu.text = "Проект  ▾"
+	file_menu.get_popup().add_item("Сохранить    Ctrl+S",0)
+	file_menu.get_popup().add_item("Сохранить как…",3)
+	file_menu.get_popup().add_item("Открыть…",1)
+	file_menu.get_popup().add_separator()
+	file_menu.get_popup().add_item("Проба 60 с",2)
+	file_menu.get_popup().add_item("Спуск со стапеля…",4)
+	file_menu.get_popup().add_item("Портовая проба…",5)
+	file_menu.get_popup().add_item("Штормовая проба…",6)
+	file_menu.get_popup().add_item("Проход через мелководье…",7)
+	file_menu.get_popup().add_item("Штормовой проход через бар…",8)
+	file_menu.get_popup().add_item("Два корпуса, один шторм…",9)
+	file_menu.get_popup().id_pressed.connect(_project_action)
+	bar.add_child(file_menu)
+	var space := Control.new()
+	space.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	bar.add_child(space)
 	var sim_b := Button.new()
-	sim_b.text = "В симуляцию →"
+	sim_b.text = "Спуск →"
+	var launch: StyleBoxFlat = theme.get_stylebox("normal","Button").duplicate()
+	launch.bg_color=Color("167361")
+	sim_b.add_theme_stylebox_override("normal",launch)
 	sim_b.pressed.connect(handoff_to_simulation)
 	bar.add_child(sim_b)
+	var walk_b := Button.new()
+	walk_b.name = "LaunchAndWalk"
+	walk_b.text = "Спуск и прогулка"
+	walk_b.pressed.connect(handoff_to_simulation.bind(true))
+	bar.add_child(walk_b)
+	start_blueprint.text="Начать по чертежу"
+	start_blueprint.tooltip_text="Открыть чертёж на пустом стапеле до постройки каркаса."
+	start_blueprint.pressed.connect(func():
+		_set_mode(0)
+		underlay_toggle.button_pressed=true)
+	bar.add_child(start_blueprint)
+	plate_button.name="PlateHull"
+	plate_button.pressed.connect(_plate_hull)
+	plate_button.hide()
+	bar.add_child(plate_button)
+	shape_view_button.text="Сечения ↔ 3D"
+	shape_view_button.pressed.connect(func(): _set_mode(0 if view_choice.selected==4 else 4))
+	shape_view_button.hide()
+	bar.add_child(shape_view_button)
+	stringer_button.name="AddStringers"
+	stringer_button.pressed.connect(func(): _edit_plan({"kind":"shell_stringers"}))
+	stringer_button.hide()
+	bar.add_child(stringer_button)
+	fair_frames.name="EvenFrameSpacing"
+	fair_frames.text="Выровнять шпации"
+	fair_frames.tooltip_text="Распределить шпангоуты равномерно от кормы до носа, сохранив их контуры и крайние станции."
+	fair_frames.pressed.connect(func(): _edit_plan({"kind":"shell_even"}))
+	fair_frames.hide()
+	bar.add_child(fair_frames)
+	fair_hull.name="FairHullShape"
+	fair_hull.text="Сгладить корпус"
+	fair_hull.tooltip_text="Мягкий проход по форме шпангоутов. Оконечности, киль и верхняя кромка сохраняются. Можно отменить."
+	fair_hull.pressed.connect(func(): _edit_plan({"kind":"shell_fair"}))
+	fair_hull.hide()
+	bar.add_child(fair_hull)
+
+	deck_button.name="DeckTool"
+	deck_button.text="Палубы"
+	deck_button.hide()
+	deck_button.pressed.connect(func():
+		deck_panel.visible=not deck_panel.visible
+		_view.deck_tools=deck_panel.visible
+		_view.queue_redraw()
+		if deck_panel.visible:
+			_set_mode(1))
+	bar.add_child(deck_button)
+	deck_panel.hide()
+	root.add_child(deck_panel)
+	deck_panel.selected.connect(func(i): _view.active_deck=i; _view.queue_redraw())
+	deck_panel.edited.connect(_edit_plan)
 
 	var frow := HBoxContainer.new()
+	frame_row=frow
 	frow.add_theme_constant_override("separation", 6)
 	root.add_child(frow)
 	frow.add_child(_lbl("Шпангоут:"))
@@ -162,23 +292,91 @@ func _build_ui() -> void:
 	frow.add_child(_weld_spin)
 	var add_b := Button.new()
 	add_b.text = "+ шпангоут"
+	add_b.tooltip_text = "У цельного каркаса новая рама встаёт посередине самого длинного пролёта."
 	add_b.pressed.connect(add_frame)
 	frow.add_child(add_b)
+	refine_points.name="RefineSectionPoints"
+	refine_points.tooltip_text="Добавить ручку в середину каждого ребра на всех станциях. Старые точки, положение стрингеров и поперечные контуры сохраняются."
+	refine_points.pressed.connect(func(): _edit_plan({"kind":"shell_refine"}))
+	frow.add_child(refine_points)
 	var del_b := Button.new()
 	del_b.text = "− шпангоут"
 	del_b.pressed.connect(remove_frame)
 	frow.add_child(del_b)
 
+	root.add_child(section_tools)
+	underlay_toggle.text="Подложка"
+	underlay_toggle.toggle_mode=true
+	section_tools.add_child(underlay_toggle)
+	root.add_child(underlay)
+	underlay.hide()
+	root.add_child(profile_underlay)
+	profile_underlay.hide()
+	underlay_toggle.toggled.connect(func(_on): _sync_underlay_panels())
+	station_pick.tooltip_text="Щёлкните на чертеже. Шаг берётся из настроек сетки."
+	station_pick.toggled.connect(func(on: bool):
+		if on and not _profile_ready():
+			station_pick.set_pressed_no_signal(false)
+			_view.pick_profile_station=false
+			_status.text="Сначала загрузите, откалибруйте и покажите подложку вида «Бок»."
+			return
+		_view.pick_profile_station=on
+		if on:
+			profile_underlay.reset_tool()
+			_status.text="Щёлкните на чертеже, чтобы взять координату X.")
+	section_tools.add_child(station_pick)
+	fit_section.text="Вписать"
+	fit_section.pressed.connect(func(): _view.fit_view())
+	section_tools.add_child(fit_section)
+	neighbors.text="Выбранный и два соседних"
+	neighbors.toggled.connect(func(on: bool):
+		_view.neighbors=on
+		_view.queue_redraw())
+	section_tools.add_child(neighbors)
+	trace_toggle.text="Начертить сечение"
+	trace_toggle.toggled.connect(func(active: bool):
+		underlay.reset_tool()
+		_view.set_trace(active)
+		_update_trace_panel())
+	section_tools.add_child(trace_toggle)
+	section_tools.add_child(_lbl("Колесо — масштаб у курсора   ·   Ctrl+Z — отмена   ·   Ctrl+Y — повтор"))
+	root.add_child(trace_row)
+	trace_row.add_child(_lbl("Первая станция X:"))
+	_trace_spin(trace_x,-10000.0,10000.0,0.0)
+	trace_row.add_child(_lbl("Шпация:"))
+	_trace_spin(trace_pitch,0.05,10000.0,1.5)
+	trace_remove.text="Убрать точку"
+	trace_remove.pressed.connect(func(): _view.undo_trace_point())
+	trace_row.add_child(trace_remove)
+	trace_commit.text="Поставить два шпангоута"
+	trace_commit.pressed.connect(_commit_trace)
+	trace_row.add_child(trace_commit)
+	trace_row.add_child(trace_count)
+	trace_row.hide()
 	var split := HSplitContainer.new()
 	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	split.split_offset = 700
 	root.add_child(split)
 	_view = ViewScript.new()
+	_view.underlay=underlay
+	_view.profile_underlay=profile_underlay
+	underlay.setup(_view)
+	profile_underlay.setup(_view,true)
+	profile_underlay.tools.item_selected.connect(func(_i: int): station_pick.button_pressed=false)
+	_view.profile_station_picked.connect(_place_profile_station)
+	trace_x.value_changed.connect(func(x: float):
+		_view.first_profile_station=x
+		_view.queue_redraw())
+	_view.clip_contents = true
 	_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_view.edit_started.connect(begin_edit)
+	_view.edit_finished.connect(end_edit)
 	_view.point_dragged.connect(func(fi: int, pi: int, pos: Vector2): move_point(fi, pi, pos, false))
 	_view.frame_clicked.connect(select_frame)
+	_view.deck_height_dragged.connect(_deck_drag)
+	_view.trace_changed.connect(func(_count): _update_trace_panel())
+	_view.trace_hint.connect(func(message): _status.text=message)
 	split.add_child(_view)
 
 	var panel := PanelContainer.new()
@@ -187,7 +385,16 @@ func _build_ui() -> void:
 	var pv := VBoxContainer.new()
 	pv.add_theme_constant_override("separation", 4)
 	panel.add_child(pv)
-	pv.add_child(_lbl("ЖИЗНЕСПОСОБНОСТЬ (проектная проба: 0.35·ρ·V, KG = D/2)"))
+	hull_controls.assign([split, frow, sym, snap_menu])
+	plan.hide()
+	root.add_child(plan)
+	plan.edit_requested.connect(_edit_plan)
+	root.add_child(bench)
+	bench.stage.handles = preload("res://scripts/bench/section_handles.gd").new()
+	bench.stage.handles.setup(self,bench.stage)
+	bench.edit_requested.connect(_edit_plan)
+	bench.notice.connect(func(msg):_status.text = msg)
+	pv.add_child(_lbl("ЖИЗНЕСПОСОБНОСТЬ · корпус и детали"))
 	for m in ["displacement", "draft", "kg", "kb", "bm", "gm"]:
 		var row := VBoxContainer.new()
 		var l := Label.new()
@@ -223,9 +430,205 @@ func _lbl(text: String) -> Label:
 	return l
 
 
+func _project_action(id: int) -> void:
+	match id:
+		0:
+			if project_path.is_empty():
+				_save_dialog()
+			else:
+				_save_project(project_path)
+		3: _save_dialog()
+		1: _load_dialog()
+		2: run_probe(60.0)
+		4:
+			handoff_to_simulation(false,true)
+		5:
+			handoff_to_simulation(false,false,true)
+		6:
+			handoff_to_simulation(false,false,false,true)
+		7:
+			handoff_to_simulation(false,false,false,false,true)
+		8:
+			handoff_to_simulation(false,false,false,true,true)
+
+		9:
+			_open_storm_comparison()
+
+func _open_storm_comparison() -> void:
+	if canonical.is_empty() or refresh_panel().is_empty():
+		_status.text="Для сравнения нужен готовый корпус."
+		return
+	if not is_instance_valid(storm_window):
+		storm_window=StormComparison.new()
+		storm_window.name="StormComparison"
+		add_child(storm_window)
+		storm_window.reference_changed.connect(func(data: Dictionary):
+			storm_reference=data
+			_status.text="Эталон закреплён. Ctrl+S сохраняет его вместе с проектом.")
+	storm_window.show_for(canonical,storm_reference)
+
+func _deck_drag(i: int, point: int, height: float) -> void:
+	var decks: Array = hull.get("decks",[])
+	if i<0 or i>=decks.size():
+		return
+	var deck: Dictionary = decks[i].duplicate(true)
+	if point==preload("res://scripts/deck_surface.gd").CAMBER_HANDLE:
+		deck.camber=0.0
+		var base: float = preload("res://scripts/deck_surface.gd").height(deck,hull.frames[selected_frame].station)
+		deck.camber=clampf(roundf((height-base)*100.)/100.,0.,0.6)
+	else:
+		var z := roundf(height/0.01)*0.01
+		if deck.get("profile",[]).is_empty():
+			deck.edge_z[point]=z
+		else:
+			var u: float = deck.profile[point][0]
+			deck.profile[point][1]=z
+			if u==0.0 or u==0.5 or u==1.0:
+				deck.edge_z[roundi(u*2.0)]=z
+	_apply_edit({"kind":"deck_set","index":i,"deck":deck})
+
+func _plate_hull() -> void:
+	_edit_plan({"kind":"shell_plate"})
+
+func _edit_plan(edit: Dictionary) -> void:
+	var previous := canonical
+	deck_panel.hold = true if edit.kind in ["deck_set","deck_remove"] else false
+	var applied := _apply_edit(edit)
+	deck_panel.hold=false
+	if applied:
+		deck_panel.set_hull(hull)
+		undo_stack.append(previous)
+		if undo_stack.size() > UNDO_CAP:
+			undo_stack.pop_front()
+		redo_stack.clear()
+		match edit.kind:
+			"trace_shell":
+				trace_toggle.set_pressed_no_signal(false)
+				_view.set_trace(false)
+				select_frame(0)
+				_set_mode(0)
+				_status.text="Первые два шпангоута готовы. Меняйте каждый отдельно или добавляйте следующие."
+			"shell_seed":
+				set_snap(0.1)
+				selected_frame = hull.frames.size()/2
+				_sync_frame_ui()
+				_view.selected_frame=selected_frame
+				_set_mode(0)
+				_status.text="Перетащите точки сечения, проверьте корпус в 3D, затем установите обшивку."
+			"deck_scuppers":
+				_status.text="Шпигаты включены для низких бортовых панелей плоского настила." if hull.get("deck_scuppers",false) else "Шпигаты отключены."
+			"deck_set":
+				_status.text="Палубный настил установлен. Высоты кромки можно тянуть на виде «Бок»; дополнительные ручки — кнопкой «+ точка»."
+			"deck_remove":
+				_status.text="Палубный настил снят."
+			"shell_fair":
+				_status.text="Сглажена геометрия корпуса. Оконечности, киль и кромка палубы сохранены."
+			"shell_refine":
+				set_snap(0.01)
+				_status.text="Добавлены точки на рёбрах всех сечений. Можно двигать их отдельно."
+			"shell_even":
+				_status.text="Шпангоуты распределены равномерно. Контуры сечений сохранены."
+			"outline":
+				_status.text="Контур обновлён. Проверьте открытые проёмы перед спуском."
+			"sheet":
+				_status.text = "Лист снят. Через открытый участок может поступать вода." if edit.mm==0 else "Лист установлен · %.1f мм" % edit.mm
+			"shell_paint":
+				_status.text="Покраска листов корпуса сохранена."
+			"shell_stringers":
+				_set_mode(4)
+				_status.text="Продольные стрингеры установлены." if hull.get("lofted_stringers",false) else "Продольные стрингеры сняты."
+			"shell_plate":
+				_set_mode(4)
+				refresh_panel()
+				if not hull.lofted_shell:
+					_status.text="Обшивка снята. Шпангоуты и внутренние детали сохранены."
+				elif not design.is_empty():
+					_status.text="Стальные листы установлены. Корпус готов к проектной пробе."
+			_:
+				_status.text = "Деталей в проекте  %d" % (hull.get("parts", []).size()+bench.part_count())
+
+
+func _trace_spin(spin: SpinBox, minimum: float, maximum: float, value: float) -> void:
+	spin.min_value=minimum
+	spin.max_value=maximum
+	spin.step=0.01
+	spin.value=value
+	spin.suffix=" м"
+	trace_row.add_child(spin)
+
+
+func _can_trace() -> bool:
+	return hull.get("block_hull",false) and hull.get("frames",[]).is_empty() and hull.get("parts",[]).is_empty() and hull.get("workbench",{}).get("blocks",[]).is_empty()
+
+
+func _update_trace_panel() -> void:
+	var count: int=_view.trace_points.size()
+	trace_row.visible=view_choice.selected==0 and _can_trace() and trace_toggle.button_pressed
+	trace_remove.disabled=count==0
+	trace_commit.disabled=count!=ViewScript.TRACE_POINTS
+	var instruction := "От киля вверх по правому борту" if count>0 else "Первая точка — киль на осевой"
+	trace_count.text="%d/%d · %s" % [count,ViewScript.TRACE_POINTS,instruction]
+
+
+func _commit_trace() -> void:
+	if not _can_trace() or _view.trace_points.size()!=ViewScript.TRACE_POINTS:
+		return
+	var half: Array=[]
+	for point in _view.trace_points:
+		half.append({"x":point.x,"y":point.y})
+	_edit_plan({"kind":"trace_shell","x0":trace_x.value,"pitch":trace_pitch.value,"half":half})
+
+
 func _set_mode(m: int) -> void:
-	_view.mode = m
-	_view.queue_redraw()
+	view_choice.select(m)
+	var blank: bool=hull.get("frames",[]).is_empty()
+	section_tools.visible=m<3
+	underlay_toggle.visible=m<2
+	station_pick.visible=m==1
+	station_pick.text="Первая станция по чертежу" if blank else "Перенести выбранный шпангоут"
+	if m!=1:
+		station_pick.button_pressed=false
+	neighbors.visible=m==0 and not blank
+	trace_toggle.visible=m==0 and _can_trace()
+	start_blueprint.visible=m==4 and _can_trace()
+	_sync_underlay_panels()
+	for control in hull_controls:
+		control.visible = m < 3
+	frame_row.visible=m<3 and not blank
+	symmetry_toggle.visible=m<3 and not blank
+	_update_trace_panel()
+	plan.visible = m == 3
+	bench.visible = m == 4
+	if m >= 3:
+		return
+	_view.set_projection(m)
+
+
+func _sync_underlay_panels() -> void:
+	var opened := underlay_toggle.button_pressed
+	underlay.visible=opened and view_choice.selected==0
+	profile_underlay.visible=opened and view_choice.selected==1
+
+
+func _profile_ready() -> bool:
+	return profile_underlay.calibrated and profile_underlay.texture!=null and profile_underlay.shown.button_pressed
+
+
+func _place_profile_station(x: float) -> void:
+	station_pick.button_pressed=false
+	if not _profile_ready():
+		_status.text="Сначала загрузите, откалибруйте и покажите подложку вида «Бок»."
+		return
+	if _can_trace():
+		var half_length: float=float(hull.workbench.bounds[0])*0.005
+		if x < -half_length or x > half_length:
+			_status.text="Станция за границами стапеля. Увеличьте его длину в «Габариты верфи»."
+			return
+		trace_x.value=x
+		_status.text="Первая станция: X = %.2f м. Перейдите в «Сечение», чтобы начертить контур." % x
+	elif not hull.frames.is_empty():
+		if _on_station(x):
+			_status.text="Шпангоут №%d перенесён на X = %.2f м." % [selected_frame,x]
 
 
 # ---------------- загрузка / канонический JSON ----------------
@@ -233,11 +636,28 @@ func _set_mode(m: int) -> void:
 func load_preset(name: String) -> bool:
 	if ship == null:
 		return false
-	var pj: String = ship.preset_json(name)
+	var pj: String = FileAccess.get_file_as_string("res://blueprints/%s.json" % BUILDS[name]) if name in BUILDS else ship.preset_json(name)
 	if pj == "":
 		_status.text = "Пресет: " + ship.last_error()
 		return false
-	return load_json(pj)
+	if not load_json(pj):
+		return false
+	for i in _preset_menu.item_count:
+		if _preset_menu.get_item_text(i)==name:
+			_preset_menu.select(i)
+	if name==LINER_LESSON:
+		_set_mode(0)
+		select_frame(48)
+		set_snap(0.01)
+		neighbors.button_pressed=true
+		underlay_toggle.button_pressed=true
+		_status.text="Учебный лайнер · доведите шпангоут №48 и обшейте нос."
+	if name=="Пустой стапель":
+		bench._select_type(0)
+		bench.brush_axes=[1,2,3]
+		for spin in bench.dimensions:
+			spin.value=bench.step.value
+	return true
 
 
 func load_json(json: String) -> bool:
@@ -251,12 +671,43 @@ func load_json(json: String) -> bool:
 		_status.text = "Чертёж: " + ship.last_error()
 		return false
 	hull = JSON.parse_string(canonical)
+	_view.hull = hull
+	_view.design_draft = 0.0
+	_view.waterline = []
+	project_path=""
+	trace_toggle.set_pressed_no_signal(false)
+	_view.set_trace(false)
+	trace_x.value=0.0
+	trace_pitch.value=1.5
+	underlay.clear()
+	profile_underlay.clear()
+	station_pick.button_pressed=false
+	bench.stage.handles.toggle.button_pressed = false
+	deck_panel.applying_new=false
+	_view.reset_views()
+	drag_before=""
 	undo_stack.clear()
 	redo_stack.clear()
 	selected_frame = hull.frames.size() >> 1
+	_view.selected_frame=selected_frame
 	_sync_frame_ui()
 	refresh_panel()
-	_status.text = "Чертёж «%s»: %d шпангоутов" % [hull.get("name", "?"), hull.frames.size()]
+	_status.text = "Чертёж «%s»" % hull.name
+	if not hull.get("block_hull",false):
+		_status.text += "  ·  %d шпангоутов" % hull.frames.size()
+	storm_reference={}
+	if '"section_underlay"' in json or '"profile_underlay"' in json or '"storm_reference"' in json:
+		var project: Dictionary=JSON.parse_string(json)
+		var saved_reference: Variant=project.get("storm_reference")
+		if StormComparison.valid_reference(saved_reference):
+			storm_reference=saved_reference
+		var bad: PackedStringArray=[]
+		if project.has("section_underlay") and not underlay.restore(project.section_underlay):
+			bad.append("Сечение")
+		if project.has("profile_underlay") and not profile_underlay.restore(project.profile_underlay):
+			bad.append("Бок")
+		if not bad.is_empty():
+			_status.text="Подложка повреждена: %s. Корпус открыт." % ", ".join(bad)
 	return true
 
 
@@ -286,17 +737,53 @@ func select_frame(i: int) -> void:
 
 func set_snap(step: float) -> void:
 	snap_step = step
+	var menu_index := SNAP_STEPS.find(step)
+	if menu_index>=0:
+		snap_menu.select(menu_index)
 	_view.snap_step = step
 	_view.queue_redraw()
 
 
 func begin_edit() -> void:
-	_push_undo()
+	drag_before=canonical
+
+func end_edit() -> void:
+	if drag_before!="" and drag_before!=canonical:
+		_record_edit(drag_before)
+	drag_before=""
+
+func _record_edit(previous: String) -> void:
+	undo_stack.append(previous)
+	if undo_stack.size()>UNDO_CAP:
+		undo_stack.pop_front()
+	redo_stack.clear()
+
+func _shortcut_input(event: InputEvent) -> void:
+	if not event is InputEventKey or not event.pressed or event.echo:
+		return
+	var code: int = event.physical_keycode if event.physical_keycode else event.keycode
+	if code==KEY_S and event.ctrl_pressed and not event.shift_pressed and not event.alt_pressed and not event.meta_pressed:
+		get_viewport().set_input_as_handled()
+		_project_action(0)
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if not event is InputEventKey or not event.pressed or event.echo or not event.ctrl_pressed or event.alt_pressed:
+		return
+	if get_viewport().gui_get_focus_owner() is LineEdit or drag_before!="":
+		return
+	var code: int=event.physical_keycode if event.physical_keycode else event.keycode
+	if code==KEY_Z and not event.shift_pressed:
+		undo()
+	elif code==KEY_Y or (code==KEY_Z and event.shift_pressed):
+		redo()
+	else:
+		return
+	get_viewport().set_input_as_handled()
 
 
 ## Правка точки сечения: снап к сетке (UI), симметрия — зеркальная пара
 ## (семантика mirror_starboard_half ядра). push_snapshot=false — непрерывное
-## перетаскивание (снимок undo уже сделан в begin_edit).
+## перетаскивание (история записывается в end_edit).
 func move_point(fi: int, pi: int, pos: Vector2, push_snapshot: bool = true) -> bool:
 	if ship == null:
 		return false
@@ -313,28 +800,34 @@ func move_point(fi: int, pi: int, pos: Vector2, push_snapshot: bool = true) -> b
 			np.x = 0.0   # точка на ДП движется только вертикально
 		else:
 			np.x = maxf(np.x, 0.0)
-	if push_snapshot:
-		_push_undo()
+	var previous := canonical
 	var edit := {
 		"kind": "point", "frame": fi, "point": pi,
 		"x": np.x, "y": np.y, "symmetry": symmetry,
 	}
-	return _apply_edit(edit)
+	var applied := _apply_edit(edit)
+	if applied and push_snapshot and previous!=canonical:
+		_record_edit(previous)
+	return applied
 
 
-func _on_station(v: float) -> void:
-	if hull.get("frames", []).is_empty():
-		return
-	_push_undo()
-	if _apply_edit({"kind": "frame_params", "frame": selected_frame, "station": v}):
-		# Сохраняем выбранный шпангоут после сортировки по станции.
-		for i in range(hull.frames.size()):
-			if absf(hull.frames[i].station - v) < 1e-9:
-				selected_frame = i
-				break
-		_sync_frame_ui()
-		_view.selected_frame = selected_frame
-		_view.queue_redraw()
+func _on_station(v: float) -> bool:
+	if hull.get("frames", []).is_empty() or is_equal_approx(hull.frames[selected_frame].station,v):
+		return false
+	var previous := canonical
+	if not _apply_edit({"kind": "frame_params", "frame": selected_frame, "station": v}):
+		_station_spin.set_value_no_signal(hull.frames[selected_frame].station)
+		return false
+	_record_edit(previous)
+	# Сохраняем выбранный шпангоут после сортировки по станции.
+	for i in range(hull.frames.size()):
+		if absf(hull.frames[i].station - v) < 1e-9:
+			selected_frame = i
+			break
+	_sync_frame_ui()
+	_view.selected_frame = selected_frame
+	_view.queue_redraw()
+	return true
 
 
 func _on_plate(v: float) -> void:
@@ -355,12 +848,22 @@ func add_frame() -> bool:
 	var frames: Array = hull.get("frames", [])
 	if frames.is_empty():
 		return false
-	var next_x: float = frames[selected_frame].station + 1.0
-	if selected_frame + 1 < frames.size():
-		next_x = (frames[selected_frame].station + frames[selected_frame + 1].station) * 0.5
-	_push_undo()
-	if not _apply_edit({"kind": "add_frame", "frame": selected_frame}):
+	var insert_after := selected_frame
+	if hull.has("lofted_shell"):
+		insert_after=0
+		for i in range(1,frames.size()-1):
+			if frames[i+1].station-frames[i].station > frames[insert_after+1].station-frames[insert_after].station+1e-8:
+				insert_after=i
+	var next_x: float = frames[insert_after].station + 1.0
+	if insert_after + 1 < frames.size():
+		next_x = (frames[insert_after].station + frames[insert_after + 1].station) * 0.5
+	var previous := canonical
+	if not _apply_edit({"kind": "add_frame", "frame": insert_after}):
 		return false
+	undo_stack.append(previous)
+	if undo_stack.size() > UNDO_CAP:
+		undo_stack.pop_front()
+	redo_stack.clear()
 	for i in range(hull.frames.size()):
 		if absf(hull.frames[i].station - next_x) < 1e-9:
 			selected_frame = i
@@ -387,7 +890,7 @@ func _apply_edit(edit: Dictionary) -> bool:
 		return false
 	canonical = res
 	hull = JSON.parse_string(canonical)
-	selected_frame = clampi(selected_frame, 0, hull.frames.size() - 1)
+	selected_frame = clampi(selected_frame, 0, maxi(0,hull.frames.size()-1))
 	_sync_frame_ui()
 	_view.hull = hull
 	_view.selected_frame = selected_frame
@@ -397,12 +900,46 @@ func _apply_edit(edit: Dictionary) -> bool:
 
 
 func _sync_frame_ui() -> void:
+	var free_build: bool = hull.get("block_hull",false)
+	plate_button.visible=hull.has("lofted_shell")
+	deck_button.visible=plate_button.visible
+	if not deck_button.visible:
+		deck_panel.hide()
+		_view.deck_tools=false
+	deck_panel.set_hull(hull)
+	_view.active_deck=deck_panel.index
+	shape_view_button.visible=plate_button.visible
+	stringer_button.visible=plate_button.visible
+	fair_frames.visible=plate_button.visible
+	fair_frames.disabled=hull.frames.size()<3
+	fair_hull.visible=fair_frames.visible
+	fair_hull.disabled=fair_frames.disabled
+	stringer_button.text="Снять стрингеры" if hull.get("lofted_stringers",false) else "Добавить стрингеры"
+	plate_button.text="Снять обшивку" if hull.get("lofted_shell",false) else "Обшить сталью"
+	for i in range(1,4):
+		view_choice.set_item_disabled(i,free_build)
+	view_choice.set_item_disabled(0,free_build and not _can_trace())
+	view_choice.set_item_disabled(1,free_build and not _can_trace())
+	if view_choice.is_item_disabled(view_choice.selected):
+		_set_mode(4)
+	else:
+		_set_mode(view_choice.selected)
+	if not free_build:
+		plan.set_hull(hull)
+	bench.load_data(hull,canonical,ship)
+	bench.stage.handles.sync()
 	var frames: Array = hull.get("frames", [])
+	refine_points.visible=plate_button.visible
+	if refine_points.visible and not frames.is_empty():
+		var count: int = frames[0].section.size()
+		refine_points.text="+ точки (%d)" % count
+		refine_points.disabled=count>32 or int(hull.get("lofted_refinements",0))>=2
 	_frame_spin.max_value = maxi(frames.size() - 1, 0)
 	_frame_spin.set_value_no_signal(selected_frame)
 	if frames.is_empty():
 		return
 	var f: Dictionary = frames[selected_frame]
+	_station_spin.step=0.05 if plate_button.visible else 0.25
 	_station_spin.set_value_no_signal(f.station)
 	_plate_spin.set_value_no_signal(f.plate_thickness)
 	_weld_spin.set_value_no_signal(f.weld_quality)
@@ -411,13 +948,13 @@ func _sync_frame_ui() -> void:
 # ---------------- undo/redo (снимки канонического JSON) ----------------
 
 func _push_undo() -> void:
-	undo_stack.append(canonical)
-	if undo_stack.size() > UNDO_CAP:
-		undo_stack.pop_front()
-	redo_stack.clear()
+	_record_edit(canonical)
 
 
 func undo() -> bool:
+	if _can_trace() and _view.trace_active and not _view.trace_points.is_empty():
+		_view.undo_trace_point()
+		return true
 	if undo_stack.is_empty():
 		return false
 	redo_stack.append(canonical)
@@ -437,7 +974,8 @@ func redo() -> bool:
 
 func _restore() -> void:
 	hull = JSON.parse_string(canonical)
-	selected_frame = clampi(selected_frame, 0, hull.frames.size() - 1)
+	deck_panel.scuppers.set_pressed_no_signal(hull.get("deck_scuppers",false))
+	selected_frame = clampi(selected_frame, 0, maxi(0,hull.frames.size()-1))
 	_sync_frame_ui()
 	_view.hull = hull
 	_view.selected_frame = selected_frame
@@ -449,11 +987,22 @@ func _restore() -> void:
 
 ## Синхронный пересчёт панели (DTO ядра). Возвращает design_hydro_report.
 func refresh_panel() -> Dictionary:
+	design = {}
+	plan.metrics.text = ""
+	bench.status.text = ""
+	bench.stage.centers({})
 	if ship == null or canonical == "":
+		return {}
+	if hull.has("lofted_shell") and not hull.lofted_shell:
+		bench.status.text="Каркас · %d станций. Для спуска установите обшивку." % hull.frames.size()
+		return {}
+	if hull.frames.is_empty():
+		bench.status.text = "Каркас  ·  %d дет.   Добавьте обшивку для спуска." % bench.part_count() if not bench.data.blocks.is_empty() else "Откройте «Каркас и шпангоуты» или начните с любой детали."
 		return {}
 	var rep = JSON.parse_string(ship.design_hydro_report(canonical))
 	if typeof(rep) != TYPE_DICTIONARY or rep.is_empty():
 		_status.text = "Проектная проба: " + ship.last_error()
+		bench.status.text = ship.last_error()
 		return {}
 	design = rep
 	var wl = JSON.parse_string(ship.design_waterline_report(canonical))
@@ -462,17 +1011,20 @@ func refresh_panel() -> Dictionary:
 	_view.hull = hull
 	_view.queue_redraw()
 	var depth := _depth()
-	var kg := depth * 0.5
+	var kg: float = design.kg_m
 	var reserve: float = design.get("reserve_buoyancy_pct", 0.0)
 	var full_t: float = design.displacement_t / maxf(0.05, 1.0 - reserve / 100.0)
 	_set_metric("displacement", "Водоизмещение %.2f т" % design.displacement_t,
 		design.displacement_t / full_t, Color("#1565C0"))
 	_set_metric("draft", "Осадка %.3f м" % design.draft_m, design.draft_m / maxf(depth, 1e-6),
 		Color("#1565C0"))
-	_set_metric("kg", "KG %.3f м (D/2)" % kg, kg / maxf(depth, 1e-6), Color("#6A1B9A"))
+	_set_metric("kg", "KG %.3f м" % kg, kg / maxf(depth, 1e-6), Color("#6A1B9A"))
 	_set_metric("kb", "KB %.3f м" % design.kb_m, design.kb_m / maxf(depth, 1e-6), Color("#00838F"))
 	_set_metric("bm", "BM %.3f м" % design.bm_t_m, design.bm_t_m / maxf(5.0, design.bm_t_m),
 		Color("#00838F"))
+	plan.metrics.text = "%.2f т   ·   Осадка %.2f м   ·   GM %.2f м" % [design.displacement_t, design.draft_m, design.gm_m]
+	bench.status.text = plan.metrics.text + "   ·   %d дет." % bench.part_count()
+	bench.stage.centers(design)
 	var gm: float = design.gm_m
 	var gm_color: Color = LEVEL_COLORS["green"]
 	if gm < 0.0:
@@ -512,9 +1064,27 @@ func save_to(path: String) -> bool:
 	if f == null:
 		_status.text = "Не удалось открыть %s для записи" % path
 		return false
-	f.store_string(canonical)
+	# Keep the original f64 and integer tokens of the Rust blueprint intact.
+	var payload := canonical
+	var images: Dictionary={}
+	if underlay.texture:
+		images.section_underlay=underlay.snapshot()
+	if profile_underlay.texture:
+		images.profile_underlay=profile_underlay.snapshot()
+	if StormComparison.valid_reference(storm_reference):
+		images.storm_reference=storm_reference
+	if not images.is_empty():
+		payload=canonical.left(canonical.rfind("}"))+", "+JSON.stringify(images,"",true,true).substr(1)
+	var written := f.store_string(payload)
+	f.flush()
+	var success := written and f.get_error()==OK
 	f.close()
-	_status.text = "Сохранено: %s (%d байт)" % [path, canonical.to_utf8_buffer().size()]
+	if not success:
+		_status.text="Ошибка записи проекта"
+		return false
+	project_path=path
+	preload("res://scripts/menu_hull_card.gd").remember(hull)
+	_status.text = "Сохранено: %s (%d байт)" % [path, payload.to_utf8_buffer().size()]
 	return true
 
 
@@ -522,26 +1092,34 @@ func load_from(path: String) -> bool:
 	if not FileAccess.file_exists(path):
 		_status.text = "Файл не найден: %s" % path
 		return false
-	return load_json(FileAccess.get_file_as_string(path))
+	if not load_json(FileAccess.get_file_as_string(path)):
+		return false
+	project_path=path
+	preload("res://scripts/menu_hull_card.gd").remember(hull)
+	return true
+
+func _save_project(path: String) -> void:
+	if save_to(path) and bench.visible and DisplayServer.get_name()!="headless":
+		await RenderingServer.frame_post_draw
+		var picture := bench.stage.viewport.get_texture().get_image()
+		if picture and picture.save_png(path.get_basename()+".preview.png")!=OK:
+			_status.text="Чертёж сохранён, ошибка записи превью"
 
 
 func _save_dialog() -> void:
-	var d := FileDialog.new()
-	d.file_mode = FileDialog.FILE_MODE_SAVE_FILE
-	d.access = FileDialog.ACCESS_FILESYSTEM
-	d.filters = PackedStringArray(["*.json ; Чертежи JSON"])
-	d.current_path = "user://blueprint.json"
-	d.file_selected.connect(func(path: String): save_to(path); d.queue_free())
+	var d := ProjectFileDialog.create(FileDialog.FILE_MODE_SAVE_FILE, PackedStringArray(["*.json ; Чертежи JSON"]))
+	d.title="Сохранить как"
+	d.current_path=ProjectSettings.globalize_path(project_path if project_path!="" else "user://blueprint.json")
+	d.file_selected.connect(func(path: String):
+		_save_project(path)
+		d.queue_free())
 	d.canceled.connect(func(): d.queue_free())
 	add_child(d)
 	d.popup_centered(Vector2i(720, 480))
 
 
 func _load_dialog() -> void:
-	var d := FileDialog.new()
-	d.file_mode = FileDialog.FILE_MODE_OPEN_FILE
-	d.access = FileDialog.ACCESS_FILESYSTEM
-	d.filters = PackedStringArray(["*.json ; Чертежи JSON"])
+	var d := ProjectFileDialog.create(FileDialog.FILE_MODE_OPEN_FILE, PackedStringArray(["*.json ; Чертежи JSON"]))
 	d.file_selected.connect(func(path: String): load_from(path); d.queue_free())
 	d.canceled.connect(func(): d.queue_free())
 	add_child(d)
@@ -560,9 +1138,7 @@ func run_probe(seconds: float) -> Dictionary:
 	if design.is_empty() or canonical == "":
 		_probe_label.text = "Проба: чертёж невалиден"
 		return {"ok": false}
-	var mass: float = design.displacement_t * 1000.0
-	var kg := _depth() * 0.5
-	if not ship.load_blueprint(canonical, mass, kg):
+	if not ship.load_design(canonical) or not ship.attach_build():
 		_probe_label.text = "Проба: " + ship.last_error()
 		return {"ok": false}
 	var ticks := int(round(seconds * 120.0))
@@ -571,7 +1147,7 @@ func run_probe(seconds: float) -> Dictionary:
 	var state = JSON.parse_string(ship.state_report())
 	var res := {
 		"ok": true, "draft": hydro.draft_m, "gm": hydro.gm_m,
-		"tick": state.tick, "hash": state.state_hash,
+		"tick": state.tick, "hash": ship.state_hash(),
 	}
 	_probe_label.text = "Проба %.0f с: осадка %.3f м · GM %.3f м · tick %d · hash %s" % [
 		seconds, res.draft, res.gm, res.tick, res.hash]
@@ -579,21 +1155,33 @@ func run_probe(seconds: float) -> Dictionary:
 
 
 ## Передача чертежа в greybox-сцену: проектная масса/KG + канонический JSON.
-func handoff_to_simulation() -> void:
-	if design.is_empty():
-		refresh_panel()
+func handoff_to_simulation(walk := false, slipway := false, port := false, storm := false, shoal := false) -> void:
+	_refresh_timer.stop()
+	refresh_panel()
 	if canonical == "" or design.is_empty():
-		_status.text = "В симуляцию: чертёж невалиден"
+		_status.text = "В симуляцию — " + bench.status.text
 		return
-	var payload := {
-		"blueprint": canonical,
-		"mass_kg": design.displacement_t * 1000.0,
-		"kg": _depth() * 0.5,
-	}
-	var f := FileAccess.open(HANDOFF_PATH, FileAccess.WRITE)
-	if f == null:
-		_status.text = "Не удалось записать %s" % HANDOFF_PATH
+	if not ship.load_design(canonical) or not ship.attach_build():
+		_status.text = "Проверьте проект — " + ship.last_error()
 		return
-	f.store_string(JSON.stringify(payload))
-	f.close()
-	get_tree().change_scene_to_file("res://scenes/damage_control.tscn")
+	var image := underlay.snapshot()
+	var side_image := profile_underlay.snapshot()
+	var result := TrialSession.launch(canonical, walk,deck_panel.index if not deck_panel.applying_new else -1,slipway,port,storm,shoal)
+	if result == OK:
+		TrialSession.section_image=image
+		TrialSession.profile_image=side_image
+		TrialSession.storm_reference=storm_reference.duplicate(true)
+		TrialSession.project_path=project_path
+	else:
+		_status.text = error_string(result)
+
+
+func _confirm_main_menu() -> void:
+	var dialog := ConfirmationDialog.new()
+	dialog.title = "Возврат в меню"
+	dialog.dialog_text = "Несохранённые изменения чертежа будут потеряны. Продолжить?"
+	dialog.confirmed.connect(func(): get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
+	dialog.confirmed.connect(dialog.queue_free)
+	dialog.canceled.connect(dialog.queue_free)
+	add_child(dialog)
+	dialog.popup_centered()

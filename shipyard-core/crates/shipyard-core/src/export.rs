@@ -62,9 +62,13 @@ pub struct HydroSnapshot {
     pub volume_m3: f64,
     /// Центр величины в корабельной СК (x в нос, y на правый борт, z вверх), м.
     pub cb: [f64; 3],
+    #[serde(default)]
+    pub cg: [f64; 3],
     pub kb_m: f64,
     pub bm_t_m: f64,
     pub km_t_m: f64,
+    #[serde(default)]
+    pub kg_m: f64,
     pub gm_m: f64,
     pub gm_fluid_m: f64,
     pub gm_longitudinal_m: f64,
@@ -118,9 +122,23 @@ pub struct BlackBoxReportDto {
 /// Схема отсеков для Damage Control Console.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FloodingSnapshot {
+    /// ЛБ, ПБ. Объёмы разделены плоскостью Y = 0.
+    #[serde(default)]
+    pub water_by_side_m3: [f64; 2],
+    #[serde(default)]
+    pub gunwale_clearance_m: [Option<f64>; 2],
+    #[serde(default)]
+    pub slosh_roll_knm: Option<f64>,
+    /// Поперечная реакция на корпус, плюс к правому борту.
+    #[serde(default)]
+    pub current_sway_kn: Option<f64>,
     pub time_s: f64,
     pub sea_level_m: f64,
     pub total_water_m3: f64,
+    #[serde(default)]
+    pub water_mass_t: f64,
+    #[serde(default)]
+    pub water_center_m: Option<[f64; 3]>,
     /// Свободные поверхности: потеря GM, м.
     /// Потеря GM на свободные поверхности, м (ΔGM = Σi/V).
     pub free_surface_loss_gm_m: f64,
@@ -146,6 +164,12 @@ pub struct FloodingSnapshot {
 /// Отверстие графа затопления для консоли (ПАКЕТ 009).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OpeningDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_hatch: Option<usize>,
+    #[serde(default)]
+    pub component_id: Option<u32>,
     pub index: usize,
     pub name: String,
     /// breach | door | hatch | valve | vent | bulkhead_rupture.
@@ -156,6 +180,18 @@ pub struct OpeningDto {
     pub patch_factor: f64,
     /// Эффективная площадь = area × patch_factor, м².
     pub effective_area_m2: f64,
+    #[serde(default)]
+    pub flow_m3s: f64,
+    #[serde(default)]
+    pub cracked: bool,
+    #[serde(default)]
+    pub operable: bool,
+    #[serde(default)]
+    pub shattered: bool,
+    #[serde(default)]
+    pub door_status: Option<String>,
+    #[serde(default)]
+    pub door_gap_mm: f64,
     /// Отметка центра отверстия, м (корабельная Z).
     pub z_m: f64,
     /// Порт A: −1 = море, иначе индекс отсека.
@@ -221,12 +257,28 @@ pub struct DebrisDto {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CompartmentDto {
+    #[serde(default)]
+    pub smoke_g: f64,
+    /// Границы расчётной ячейки для плана живучести.
+    #[serde(default)]
+    pub bounds_m: [f64; 6],
+    /// Свободная поверхность у торцов ячейки на её средней линии Y.
+    #[serde(default)]
+    pub surface_z_m: [f64; 2],
+    /// Контур открытого канала. Доля длины ячейки и отметка Z в метрах.
+    #[serde(default)]
+    pub channel_profile: Vec<[f64; 2]>,
+    /// Свободная поверхность на миделе ячейки от ЛБ к ПБ, затем
+    /// равновесный уровень в тех же двух точках для сравнения.
+    #[serde(default)]
+    pub transverse_z_m: [f64; 4],
     pub index: usize,
     pub name: String,
     pub level_m: f64,
     /// 0..1 — доля заполненного объёма.
     pub fill: f64,
     pub water_m3: f64,
+    pub current_m_s: [f64; 2],
     /// Приток (+) / откачка (−), м³/с.
     pub net_flow_m3s: f64,
     /// Избыточное давление воздуха, кПа.
@@ -304,9 +356,11 @@ pub fn hydro_snapshot(
         displacement_t: h.displacement_kg(rho) / 1000.0,
         volume_m3: h.volume,
         cb: [h.cb.x, h.cb.y, h.cb.z],
+        cg: [mass.lcg, mass.tcg, mass.kg],
         kb_m: h.kb,
         bm_t_m: h.bm_t,
         km_t_m: h.km_t,
+        kg_m: mass.kg,
         gm_m: h.gm(mass.kg),
         gm_fluid_m: crate::hydrostatics::gm_fluid(h.gm(mass.kg), free_surface_moment_sum, h.volume),
         gm_longitudinal_m: h.gm_longitudinal(mass.kg),
@@ -441,25 +495,88 @@ pub fn debris_dtos(world: &ShipWorld) -> Vec<DebrisDto> {
 /// сумму моментов свободных поверхностей в потерю GM).
 pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> FloodingSnapshot {
     let status = net.status();
+    let sheets = net.sheets();
     let fs_loss = crate::hydrostatics::free_surface_correction(
         net.free_surface_moment_sum(),
         submerged_volume,
     );
     FloodingSnapshot {
+        water_by_side_m3: net.water_by_side(),
+        gunwale_clearance_m: net.gunwale_clearance(),
+        current_sway_kn: net
+            .current_feedback
+            .then(|| net.current_load_at(Default::default()).0.y * 0.001),
+        slosh_roll_knm: (net.inertial && net.spatial).then(|| net.slosh_roll_nm() * 0.001),
         time_s: net.time,
         sea_level_m: net.sea_level,
         total_water_m3: net.total_water(),
+        water_mass_t: net.total_water() * net.rho / 1000.,
+        water_center_m: net.water_center().map(|v| [v.x, v.y, v.z]),
         // Потеря GM требует объёма погружения судна — движок передаёт его отдельно,
         // здесь даём только сумму моментов инерции, приведённую к воде.
         free_surface_loss_gm_m: fs_loss,
         compartments: status
             .iter()
             .map(|c| CompartmentDto {
+                smoke_g: net.compartments[c.index].smoke_kg * 1000.,
+                channel_profile: sheets
+                    .get(c.index)
+                    .filter(|s| s.active() && net.compartments[c.index].water > 0.)
+                    .map(|s| s.profile(&net.compartments[c.index]))
+                    .unwrap_or_default(),
+                transverse_z_m: {
+                    let cell = &net.compartments[c.index];
+                    if !net.spatial
+                        || net.up.z <= 1e-6
+                        || cell.water <= 0.
+                        || cell.free_volume() <= 0.
+                    {
+                        [cell.level(); 4]
+                    } else {
+                        let still = cell.water_surface(net.up);
+                        let z = |n: crate::hydrostatics::Vec3, head: f64, sign: f64| {
+                            let y = cell.y_center + sign * cell.breadth * 0.5;
+                            (head - n.x * cell.center().x - n.y * y) / n.z
+                        };
+                        let normal = net.surface_normal(c.index);
+                        let head = net.surface(c.index).elevation;
+                        [
+                            z(normal, head, -1.),
+                            z(normal, head, 1.),
+                            z(net.up, still.elevation, -1.),
+                            z(net.up, still.elevation, 1.),
+                        ]
+                    }
+                },
+                surface_z_m: {
+                    let cell = &net.compartments[c.index];
+                    let up = net.surface_normal(c.index);
+                    if !net.spatial || up.z <= 1e-6 || cell.water <= 0. || cell.free_volume() <= 0.
+                    {
+                        [cell.level(); 2]
+                    } else {
+                        let head = net.surface(c.index).elevation;
+                        [cell.x_start, cell.x_end()]
+                            .map(|x| (head - up.x * x - up.y * cell.y_center) / up.z)
+                    }
+                },
+                bounds_m: {
+                    let cell = &net.compartments[c.index];
+                    [
+                        cell.x_start,
+                        cell.y_center - 0.5 * cell.breadth,
+                        cell.base_z,
+                        cell.x_end(),
+                        cell.y_center + 0.5 * cell.breadth,
+                        cell.base_z + cell.height,
+                    ]
+                },
                 index: c.index,
                 name: c.name.clone(),
                 level_m: c.level,
                 fill: c.fill,
                 water_m3: c.water,
+                current_m_s: net.current(c.index),
                 net_flow_m3s: c.net_flow,
                 air_overpressure_kpa: (c.air_pressure - crate::P_ATM) / 1e3,
                 bulkhead_load: c.bulkhead_head_ratio,
@@ -483,7 +600,15 @@ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> Floodi
         pumps_on: net.pumps.iter().filter(|p| p.on).count(),
         power_used_kwh: net.energy_j / 3.6e6,
         breach_inflow_m3s: net.breach_inflow(),
-        events: Vec::new(),
+        events: net
+            .history
+            .iter()
+            .map(|(time, message)| EventDto {
+                time_s: *time,
+                kind: "flood".into(),
+                message: message.clone(),
+            })
+            .collect(),
         impact_log: net
             .impact_log
             .iter()
@@ -504,6 +629,8 @@ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> Floodi
             .iter()
             .enumerate()
             .map(|(i, o)| OpeningDto {
+                span_index: o.span_index,
+                profile_hatch: o.profile_hatch,
                 index: i,
                 name: o.name.clone(),
                 kind: o.kind.as_str().to_string(),
@@ -511,6 +638,29 @@ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> Floodi
                 area_m2: o.area,
                 patch_factor: o.patch_factor,
                 effective_area_m2: o.effective_area(),
+                flow_m3s: o.moved,
+                cracked: o.cracked,
+                operable: o.operable,
+                shattered: o.shattered,
+                door_status: o.door_seal.map(|s| {
+                    (if o.open {
+                        "open"
+                    } else if s.cabin {
+                        "cabin"
+                    } else if s.jam_m > 0. {
+                        "jammed"
+                    } else if s.obstruction_m > 0. {
+                        "obstructed"
+                    } else {
+                        "sealed"
+                    })
+                    .to_string()
+                }),
+                door_gap_mm: o
+                    .door_seal
+                    .filter(|_| !o.open)
+                    .map_or(0., |s| s.gap_m() * 1000.),
+                component_id: o.component_id,
                 z_m: o.z,
                 a: port_code(o.a),
                 b: port_code(o.b),

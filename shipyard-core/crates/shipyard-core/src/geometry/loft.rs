@@ -10,6 +10,8 @@ use crate::error::{CoreError, Result};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoftMesh {
+    /// Original triangle per clipped face, for material and mass lookup.
+    pub sources: Vec<[u32; 3]>,
     /// Вершины в корабельной СК: `[x_в_нос, y_на_борт, z_вверх]`.
     pub vertices: Vec<[f64; 3]>,
     /// Индексы треугольников, обход против часовой стрелки при взгляде снаружи.
@@ -113,16 +115,51 @@ fn resample(section: &[Point2D], n: usize) -> Vec<Point2D> {
 /// Строит водонепроницаемый меш корпуса: боковая поверхность из квадов
 /// + веерные заглушки на оконечностях.
 pub fn loft(hull: &Hull, samples_per_section: usize) -> Result<LoftMesh> {
+    loft_impl(hull, samples_per_section, false)
+}
+
+/// Физическая обшивка: борта, днище и торцы. Верх расчётного
+/// объёма — вспомогательная граница, а не лист металла на палубе.
+pub fn loft_skin(hull: &Hull, samples_per_section: usize) -> Result<LoftMesh> {
+    let mut m = full_skin(hull, samples_per_section)?;
+    if !hull.outlines.is_empty() {
+        return Ok(hull.trimmed(m, false));
+    }
+    if !hull.sheets.is_empty() {
+        m.indices = m
+            .indices
+            .chunks_exact(3)
+            .filter(|t| hull.sheet_density(t) != Some(0.))
+            .flatten()
+            .copied()
+            .collect();
+    }
+    Ok(m)
+}
+pub(super) fn full_skin(hull: &Hull, samples_per_section: usize) -> Result<LoftMesh> {
+    loft_impl(hull, samples_per_section, hull.lofted_shell.is_some())
+}
+
+fn loft_impl(hull: &Hull, samples_per_section: usize, open_top: bool) -> Result<LoftMesh> {
     hull.validate()?;
     let s = hull.frames.len();
-    let n = samples_per_section.max(3);
-
+    let matched = hull.lofted_shell.is_some();
+    let n = if matched {
+        hull.frames[0].section.len()
+    } else {
+        samples_per_section.max(3)
+    };
     let rings: Vec<Vec<Point2D>> = hull
         .frames
         .iter()
-        .map(|f| resample(&canonical(&f.section), n))
+        .map(|f| {
+            if matched {
+                f.section.clone()
+            } else {
+                resample(&canonical(&f.section), n)
+            }
+        })
         .collect();
-
     let mut vertices = Vec::with_capacity(s * n);
     for (si, f) in hull.frames.iter().enumerate() {
         for p in &rings[si] {
@@ -132,9 +169,29 @@ pub fn loft(hull: &Hull, samples_per_section: usize) -> Result<LoftMesh> {
     let idx = |si: usize, i: usize| (si * n + i) as u32;
 
     let mut indices: Vec<u32> = Vec::with_capacity((s - 1) * n * 6 + n * 6);
+    let deck_edge = |j: usize| {
+        if !open_top {
+            return false;
+        }
+        let split = 1 << hull.lofted_refinements.unwrap_or(0);
+        if n == 11 * split {
+            // Ряды 5 и 6 — две кромки борта. После уточнения контура
+            // между ними может быть несколько коллинеарных отрезков.
+            return (5 * split..6 * split).contains(&j);
+        }
+        // Для простых вручную заданных сечений: горизонтальная верхняя грань.
+        rings.iter().all(|ring| {
+            let top = ring.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
+            ring[j].y >= top - 1e-8 && ring[(j + 1) % n].y >= top - 1e-8
+        })
+    };
+    let top_edges: Vec<bool> = (0..n).map(deck_edge).collect();
     // Борта: секции CCW в плоскости (Y,Z), станции растут по +X → нормали наружу.
     for si in 0..s - 1 {
-        for i in 0..n {
+        for (i, &skip) in top_edges.iter().enumerate() {
+            if skip {
+                continue;
+            }
             let j = (i + 1) % n;
             indices.extend_from_slice(&[
                 idx(si, i),
@@ -147,15 +204,28 @@ pub fn loft(hull: &Hull, samples_per_section: usize) -> Result<LoftMesh> {
         }
     }
     // Заглушки: корма (нормаль −X) — обратный обход, нос (+X) — прямой.
-    for i in 1..n - 1 {
-        indices.extend_from_slice(&[idx(0, 0), idx(0, i + 1), idx(0, i)]);
-        indices.extend_from_slice(&[idx(s - 1, 0), idx(s - 1, i), idx(s - 1, i + 1)]);
+    if matched {
+        for t in super::shell::cap(&rings[0])? {
+            indices.extend_from_slice(&[idx(0, t[0]), idx(0, t[2]), idx(0, t[1])]);
+        }
+        for t in super::shell::cap(&rings[s - 1])? {
+            indices.extend_from_slice(&[idx(s - 1, t[0]), idx(s - 1, t[1]), idx(s - 1, t[2])]);
+        }
+    } else {
+        for i in 1..n - 1 {
+            indices.extend_from_slice(&[idx(0, 0), idx(0, i + 1), idx(0, i)]);
+            indices.extend_from_slice(&[idx(s - 1, 0), idx(s - 1, i), idx(s - 1, i + 1)]);
+        }
     }
 
     if s < 2 {
         return Err(CoreError::TooFewPoints { need: 2, got: s });
     }
-    Ok(LoftMesh { vertices, indices })
+    Ok(LoftMesh {
+        vertices,
+        indices,
+        sources: Vec::new(),
+    })
 }
 
 /// Проверка, что меш замкнут и ориентируем: каждое направленное ребро встречается

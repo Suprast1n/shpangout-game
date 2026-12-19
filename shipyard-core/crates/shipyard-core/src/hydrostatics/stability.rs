@@ -324,8 +324,20 @@ pub struct Warning {
 /// Это конвенция проектирования, не новая физика: равновесие считает `solve_float`.
 pub fn design_float(hull: &Hull) -> Result<(FloatState, MassProperties)> {
     hull.validate()?;
-    let mass = crate::RHO_SEAWATER * hull.enclosed_volume() * 0.35;
-    let mp = MassProperties::new(mass, hull.depth() * 0.5);
+    hull.check_shell()?;
+    let mass = if hull.block_hull || hull.lofted_shell.is_some() {
+        0.
+    } else {
+        crate::RHO_SEAWATER * hull.enclosed_volume() * 0.35
+    };
+    let (extra, [mx, my, mz]) = hull.equipment_load();
+    let mut mp = MassProperties::new(mass, hull.depth() * 0.5);
+    if extra > 0. {
+        mp.mass += extra;
+        mp.kg = (mp.kg * mass + mz) / mp.mass;
+        mp.tcg = my / mp.mass;
+        mp.lcg = mx / mp.mass;
+    }
     let st = solve_float(hull, &mp, crate::RHO_SEAWATER, IntegrationRule::Trapezoid)?;
     Ok((st, mp))
 }

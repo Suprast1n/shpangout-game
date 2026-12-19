@@ -1,0 +1,119 @@
+name: Windows portable build
+
+on:
+  push:
+    branches: [feature/phase6-menu]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-portable-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portable:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: "2"
+      GODOT_VERSION: "4.5-stable"
+      RUSTFLAGS: "-C target-feature=+crt-static"
+      WINDOWS_TARGET: "x86_64-pc-windows-msvc"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-portable
+          workspaces: shipyard-core/crates/shipyard-gdext -> target
+
+      - name: Fetch Godot and install the matching Windows release template
+        shell: pwsh
+        run: |
+          $base = "https://github.com/godotengine/godot-builds/releases/download/$env:GODOT_VERSION"
+          $editorZip = Join-Path $env:RUNNER_TEMP "godot-editor.zip"
+          $editorDir = Join-Path $env:RUNNER_TEMP "godot-editor"
+          curl.exe -fL --retry 3 "$base/Godot_v$($env:GODOT_VERSION)_win64.exe.zip" -o $editorZip
+          if ($LASTEXITCODE -ne 0) { throw "Editor download failed" }
+          Expand-Archive $editorZip $editorDir
+          $godot = Join-Path $editorDir "Godot_v$($env:GODOT_VERSION)_win64_console.exe"
+          if (!(Test-Path $godot)) { throw "Godot console executable is missing" }
+          "GODOT_EXE=$godot" >> $env:GITHUB_ENV
+          $templates = Join-Path $env:RUNNER_TEMP "godot-templates.tpz"
+          $templatesDir = Join-Path $env:APPDATA "Godot/export_templates/4.5.stable"
+          $archiveDir = Join-Path $env:RUNNER_TEMP "godot-templates"
+          curl.exe -fL --retry 3 "$base/Godot_v$($env:GODOT_VERSION)_export_templates.tpz" -o $templates
+          if ($LASTEXITCODE -ne 0) { throw "Template download failed" }
+          New-Item -ItemType Directory -Force $archiveDir,$templatesDir | Out-Null
+          tar.exe -xf $templates -C $archiveDir templates/windows_release_x86_64.exe
+          if ($LASTEXITCODE -ne 0) { throw "Template extraction failed" }
+          Copy-Item (Join-Path $archiveDir "templates/windows_release_x86_64.exe") $templatesDir
+
+      - name: Build the native simulation library
+        shell: pwsh
+        run: |
+          $crate = "shipyard-core/crates/shipyard-gdext"
+          cargo build --locked --release --target $env:WINDOWS_TARGET --manifest-path "$crate/Cargo.toml"
+          if ($LASTEXITCODE -ne 0) { throw "Cargo build failed" }
+          New-Item -ItemType Directory -Force shipyard-godot/bin,shipyard-godot/.godot | Out-Null
+          Copy-Item "$crate/target/$env:WINDOWS_TARGET/release/shipyard_gdext.dll" shipyard-godot/bin/
+          Set-Content -Encoding ascii shipyard-godot/.godot/extension_list.cfg 'res://shipyard_gdext.gdextension'
+
+      - name: Exercise the workbench, first-person walk, and comparison on Windows
+        shell: pwsh
+        run: |
+          & $env:GODOT_EXE --headless --path shipyard-godot --import
+          if ($LASTEXITCODE -ne 0) { throw "Godot import failed" }
+          foreach ($scene in @("phase3", "phase6", "walk", "comparison", "deep_flood", "shaped_hull", "profiled_decks", "liner_lesson", "save", "project_menu", "view_navigation", "blank_trace", "profile_underlay", "frame_pick_3d", "slipway", "hull_resistance", "passing", "maneuvering", "propeller", "added_inertia", "installed_drives", "telegraph", "port_trial", "storm_trial", "bar_trial", "storm_bar", "slam_spray", "weather_steel", "storm_visibility", "wave_interaction", "weather_deck", "profile_hatch", "bow_wave", "port_current", "port_mooring", "deck_scupper", "hull_comparison")) {
+            & $env:GODOT_EXE --headless --path shipyard-godot "res://tests/acceptance_$scene.tscn"
+            if ($LASTEXITCODE -ne 0) { throw "Acceptance failed: $scene" }
+          }
+
+      - name: Export a portable preview
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "Shpangout-Windows-x64"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          & $env:GODOT_EXE --headless --path shipyard-godot --export-release "Windows Portable" "$out/Shpangout.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Godot export failed" }
+          foreach ($file in @("Shpangout.exe", "Shpangout.pck", "shipyard_gdext.dll")) {
+            if (!(Test-Path "$out/$file")) { throw "Incomplete export: $file is missing" }
+          }
+          Copy-Item docs/windows-preview-readme.txt "$out/README.txt"
+          "Сборка: $env:GITHUB_SHA" | Add-Content -Encoding utf8 "$out/README.txt"
+          curl.exe -fL --retry 3 "https://raw.githubusercontent.com/godotengine/godot/$env:GODOT_VERSION/COPYRIGHT.txt" -o "$out/Godot-COPYRIGHT.txt"
+          if ($LASTEXITCODE -ne 0) { throw "Godot notices download failed" }
+          curl.exe -fL --retry 3 "https://raw.githubusercontent.com/godotengine/godot/$env:GODOT_VERSION/LICENSE.txt" -o "$out/Godot-LICENSE.txt"
+          if ($LASTEXITCODE -ne 0) { throw "Godot license download failed" }
+          "PORTABLE_DIR=$out" >> $env:GITHUB_ENV
+
+      - name: Smoke-test the exported EXE outside the source tree
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP "shpangout-launch.log"
+          $process = Start-Process -FilePath "$env:PORTABLE_DIR/Shpangout.exe" -WorkingDirectory $env:PORTABLE_DIR -ArgumentList @("--headless", "--quit-after", "100", "--log-file", ('"' + $log + '"')) -PassThru
+          if (!$process.WaitForExit(45000)) {
+            Stop-Process -Id $process.Id -Force
+            throw "The exported EXE timed out"
+          }
+          if (!(Test-Path $log)) { throw "The exported EXE produced no startup log (exit $($process.ExitCode))" }
+          $lines = Get-Content $log
+          $lines | Write-Output
+          if ($process.ExitCode -ne 0 -or ($lines -match '^\s*(SCRIPT ERROR|ERROR):') -or !($lines -match 'Godot Engine')) {
+            throw "The exported EXE did not start cleanly"
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shpangout-Windows-x64
+          path: ${{ env.PORTABLE_DIR }}
+          if-no-files-found: error
+          retention-days: 30

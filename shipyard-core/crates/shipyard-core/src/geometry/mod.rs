@@ -2,16 +2,32 @@
 //! полуплоскостью. Собственный простой клиппер (Sutherland–Hodgman), без
 //! внешних геометрических библиотек — как согласовано в стеке.
 
+mod block_hull;
 mod clip;
+pub(crate) mod deck;
+pub use deck::{Deck, DeckHatch};
 mod hull;
+mod member;
+pub use member::Profile;
+mod span;
+pub use span::{Finish, Span, SpanBox};
+mod workbench;
+pub use workbench::{Block, Channel, Component, DriveChannel, DriveSettings, Link, Workbench, GRID};
 mod loft;
+mod outline;
+mod plating;
+pub use outline::{Cut, Outline};
+mod shell;
+pub use shell::ShellSeed;
+mod part;
+pub use part::{panel_load, Part, Stock, Tool};
 mod point;
 mod polygon;
 mod presets;
 
 pub use clip::{chord_eps, clip_half_plane, waterline_chords, HalfPlane};
 pub use hull::{CompartmentId, Frame, Hull};
-pub use loft::{is_watertight, loft, LoftMesh};
+pub use loft::{is_watertight, loft, loft_skin, LoftMesh};
 pub use point::Point2D;
 pub use polygon::{
     area, bounds, centroid, mirror_starboard_half, perimeter, second_moments, section_properties,

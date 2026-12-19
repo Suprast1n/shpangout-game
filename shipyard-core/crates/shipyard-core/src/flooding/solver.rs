@@ -4,6 +4,7 @@
 //! число подшагов вычисляется из величин (не из времени), лимит подшагов постоянен.
 
 use super::{BulkheadState, Compartment, FloodingNetwork, Opening, OpeningKind, Port};
+use crate::hydrostatics::Vec3;
 use crate::GRAVITY;
 use serde::{Deserialize, Serialize};
 
@@ -69,8 +70,36 @@ impl FloodingNetwork {
     /// Расход через отверстие, м³/с (положительный = из `a` в `b`).
     /// MVP: точечное отверстие на отметке z; сухо, если оба уровня ниже z.
     pub fn opening_flow(&self, o: &Opening) -> f64 {
-        if !o.open || o.area <= 0.0 {
+        self.channel_flow(o)
+            .unwrap_or_else(|| self.hydraulic_flow(o))
+    }
+
+    fn hydraulic_flow(&self, o: &Opening) -> f64 {
+        if o.has_door_seal() {
+            return o
+                .door_leaks()
+                .iter()
+                .flatten()
+                .map(|leak| self.hydraulic_flow(leak))
+                .sum();
+        }
+        if (!o.open && !o.cracked) || o.area <= 0.0 {
             return 0.0;
+        }
+        // Обратная створка: на этом ребре вода может уйти только из
+        // палубной ячейки в море, даже если внешняя волна зальёт выход.
+        if o.kind == OpeningKind::Scupper {
+            if !matches!((o.a, o.b), (Port::Compartment(_), Port::Sea)) {
+                return 0.0;
+            }
+            return if self.spatial {
+                self.local_flow(o).max(0.0)
+            } else {
+                self.orifice_flow(o.a, o.b, o.effective_area(), o.cd, o.z).max(0.0)
+            };
+        }
+        if self.spatial {
+            return self.local_flow(o);
         }
         let la = self.level_of(o.a);
         let lb = self.level_of(o.b);
@@ -100,6 +129,10 @@ impl FloodingNetwork {
     /// Расход через переборку с учётом её состояния, м³/с (a → b).
     pub fn bulkhead_flow(&self, i: usize) -> f64 {
         let b = &self.bulkheads[i];
+        if self.spatial {
+            let dh = self.wall_head(i);
+            return b.cd * b.effective_area() * dh.signum() * (2. * GRAVITY * dh.abs()).sqrt();
+        }
         self.orifice_flow(
             Port::Compartment(b.a),
             Port::Compartment(b.b),
@@ -111,9 +144,13 @@ impl FloodingNetwork {
 
     /// Доступная для перетекания вода на стороне-доноре, м³.
     #[inline]
-    fn donor_available(&self, p: Port, z: f64) -> f64 {
+    fn donor_available(&self, p: Port, z: f64, at: Vec3) -> f64 {
         match p {
             Port::Sea => f64::INFINITY,
+            Port::Compartment(i) if self.spatial => {
+                let c = &self.compartments[i];
+                (c.water - c.below(self.surface_normal(i), z + self.plane_offset(i, at))).max(0.)
+            }
             Port::Compartment(i) => self.compartments[i].water_above(z),
         }
     }
@@ -126,18 +163,52 @@ impl FloodingNetwork {
         }
     }
 
+    /// На открытом проходе поток за один шаг не должен менять знак
+    /// перепада высот. Особенно важно над узким верхом переборки.
+    fn equalization_limit(&self, a: Port, b: Port, dv: f64, at: Vec3) -> f64 {
+        let (Port::Compartment(i), Port::Compartment(j)) = (a, b) else {
+            return dv;
+        };
+        let (p, r) = (&self.compartments[i], &self.compartments[j]);
+        if !self.is_vented(i) || !self.is_vented(j) {
+            return dv;
+        }
+        let (ha, hb) = (self.level_at(i, at), self.level_at(j, at));
+        let target = (ha * p.plan_area() + hb * r.plan_area()) / (p.plan_area() + r.plan_area());
+        // Клиппинг учитывает клин воды при крене и дифференте.
+        // Если уровень ниже дна приёмника, свободное падение не ограничиваем.
+        let left = (p.water - p.below(self.surface_normal(i), target + self.plane_offset(i, at)))
+            * dv.signum();
+        let right = (r.below(self.surface_normal(j), target + self.plane_offset(j, at)) - r.water)
+            * dv.signum();
+        if left <= 0. || right <= 0. {
+            return dv;
+        }
+        dv.signum() * dv.abs().min(left.min(right))
+    }
+
     /// Перенос объёма с ограничением по донору и приёмнику. Возвращает перенесённый объём.
-    fn transfer(&mut self, a: Port, b: Port, mut dv: f64, z: f64) -> f64 {
+    fn transfer(&mut self, a: Port, b: Port, mut dv: f64, z: f64, at: Vec3) -> f64 {
         if dv > 0.0 {
             dv = dv
-                .min(self.donor_available(a, z))
+                .min(self.donor_available(a, z, at))
                 .min(self.receiver_free(b));
         } else if dv < 0.0 {
             dv = -((-dv)
-                .min(self.donor_available(b, z))
+                .min(self.donor_available(b, z, at))
                 .min(self.receiver_free(a)));
         } else {
             return 0.0;
+        }
+        // Стоки в море, насосы и узкие отверстия уносят локальный импульс.
+        // Входная струя не задаёт горизонтальную скорость всей ячейке.
+        if let Port::Compartment(i) = if dv > 0. { a } else { b } {
+            if let Some(q) = self.momentum.get_mut(i) {
+                let v = self.compartments[i].water;
+                if v > 0. {
+                    *q = q.map(|p| p * (1. - dv.abs() / v).max(0.));
+                }
+            }
         }
         match a {
             Port::Compartment(i) => self.compartments[i].water -= dv,
@@ -150,20 +221,97 @@ impl FloodingNetwork {
         dv
     }
 
+    fn transfer_opening(
+        &mut self,
+        k: usize,
+        o: &Opening,
+        h: f64,
+        dt: f64,
+        overflow_paths: Option<&mut Option<super::overflow::OverflowPaths>>,
+    ) -> f64 {
+        let q = self.hydraulic_flow(o);
+        if q == 0. {
+            return 0.;
+        }
+        let center = self.opening_center(o);
+        let dv = if self.spatial {
+            self.equalization_limit(o.a, o.b, q * h, center)
+        } else {
+            q * h
+        };
+        let moved = self.transfer(
+            o.a,
+            o.b,
+            dv,
+            if self.spatial { self.sill(o) } else { o.z },
+            center,
+        );
+        let moved = if moved == 0. && self.spatial {
+            overflow_paths.map_or(0., |paths| self.overflow(k, q, h, dt, paths))
+        } else {
+            moved
+        };
+        if self.spatial && moved != 0. {
+            for port in [o.a, o.b] {
+                if let Port::Compartment(i) = port {
+                    self.refresh_surface(i);
+                }
+            }
+        }
+        moved
+    }
+
+    pub(super) fn record_flow(&mut self, k: usize, moved: f64, dt: f64) {
+        self.openings[k].moved += moved / dt;
+        let o = &self.openings[k];
+        if self.spatial && !o.first_flow && moved.abs() > 1e-12 {
+            let name = |port| match port {
+                Port::Sea => "Море",
+                Port::Compartment(i) => self.compartments[i].name.as_str(),
+            };
+            let (src, dst) = if moved > 0. { (o.a, o.b) } else { (o.b, o.a) };
+            self.history.push((
+                self.time,
+                format!("{} → {} через «{}»", name(src), name(dst), o.name),
+            ));
+            self.openings[k].first_flow = true;
+        }
+    }
+
     /// Один шаг затопления. `dt` — фиксированный шаг симуляции, с.
     /// Возвращает события (срыв переборки, заполнение отсека) в порядке времени.
     pub fn step(&mut self, dt: f64) -> Vec<FloodEvent> {
         assert!(dt > 0.0, "шаг должен быть положительным");
+        self.current_load = Default::default();
         let mut events = Vec::new();
         if self.compartments.is_empty() {
             self.time += dt;
             return events;
         }
 
-        // Оценка числа подшагов по максимальному расходу.
+        self.invalidate_surface_keys();
+        self.advance_slosh(dt);
+        for o in &mut self.openings {
+            o.moved = 0.;
+        }
+        self.refresh_surfaces();
+        if self.spatial {
+            for i in 0..self.compartments.len() {
+                if self.is_vented(i) {
+                    self.compartments[i].air_volume0 = self.compartments[i].air_volume();
+                }
+            }
+            self.update_glazing();
+            self.update_door_strain();
+        }
+        self.cache_vents();
+        let mut grid = super::shallow::Grid::new(self, dt);
+        let mut overflow_paths = None;
         let mut max_q: f64 = 0.0;
-        for o in &self.openings {
-            max_q = max_q.max(self.opening_flow(o).abs());
+        for (k, o) in self.openings.iter().enumerate() {
+            if !grid.handles(k) {
+                max_q = max_q.max(self.hydraulic_flow(o).abs());
+            }
         }
         for i in 0..self.bulkheads.len() {
             max_q = max_q.max(self.bulkhead_flow(i).abs());
@@ -179,20 +327,50 @@ impl FloodingNetwork {
             .map(|c| c.volume())
             .fold(f64::INFINITY, f64::min)
             .max(1e-6);
-        let n_sub =
-            (((max_q * dt) / (MAX_FILL_STEP * min_vol)).ceil() as usize).clamp(1, MAX_SUBSTEPS);
-        let h = dt / n_sub as f64;
+        let n_sub = (((max_q * dt) / (MAX_FILL_STEP * min_vol)).ceil() as usize)
+            .max(grid.steps)
+            .clamp(1, MAX_SUBSTEPS);
+        let mut h = dt / n_sub as f64;
 
         let start_water: Vec<f64> = self.compartments.iter().map(|c| c.water).collect();
         let power_factor = self.pump_power_factor();
+        let pumps_off = !self.pumps.iter().any(|p| p.on);
 
-        for _ in 0..n_sub {
+        let mut remaining = n_sub;
+        let mut sub = 0;
+        while remaining > 0 {
+            // Пересматриваем режим при пересечении верхней кромки.
+            if sub > 0 && self.shallow_water {
+                grid = super::shallow::Grid::new(self, h);
+                // После прихода фронта на сухую грань скорость может вырасти.
+                let refined = remaining.saturating_mul(grid.steps).min(MAX_SUBSTEPS - sub);
+                if refined > remaining {
+                    h *= remaining as f64 / refined as f64;
+                    remaining = refined;
+                }
+            }
+            sub += 1;
+            remaining -= 1;
+            grid.advance(self, h, dt);
+            let mut quiet = grid.is_empty() && pumps_off;
             // 1. Потоки через отверстия (порядок фиксирован → детерминизм).
             for k in 0..self.openings.len() {
+                if grid.handles(k) {
+                    continue;
+                }
                 let o = self.openings[k].clone();
-                let q = self.opening_flow(&o);
-                if q != 0.0 {
-                    self.transfer(o.a, o.b, q * h, o.z);
+                let moved = if o.has_door_seal() {
+                    o.door_leaks().iter().flatten().fold(0., |total, leak| {
+                        let moved = self.transfer_opening(k, leak, h, dt, None);
+                        quiet &= moved == 0.;
+                        total + moved
+                    })
+                } else {
+                    self.transfer_opening(k, &o, h, dt, Some(&mut overflow_paths))
+                };
+                if moved != 0. {
+                    quiet = false;
+                    self.record_flow(k, moved, dt);
                 }
             }
             // 2. Переборки: сначала течение через существующие проломы.
@@ -203,7 +381,13 @@ impl FloodingNetwork {
                 };
                 let q = self.bulkhead_flow(k);
                 if q != 0.0 {
-                    self.transfer(Port::Compartment(a), Port::Compartment(b), q * h, z);
+                    quiet &= self.transfer(
+                        Port::Compartment(a),
+                        Port::Compartment(b),
+                        q * h,
+                        if self.spatial { self.wall_sill(k) } else { z },
+                        self.wall_point(k),
+                    ) == 0.;
                 }
             }
             // 3. Насосы.
@@ -214,22 +398,28 @@ impl FloodingNetwork {
                 }
                 let cap = p.capacity_m3s * power_factor;
                 let from = Port::Compartment(p.from);
-                let z = self.compartments[p.from].base_z;
-                let moved = self.transfer(from, p.to, cap * h, z);
+                let z = if self.spatial {
+                    f64::NEG_INFINITY
+                } else {
+                    self.compartments[p.from].base_z
+                };
+                let moved = self.transfer(from, p.to, cap * h, z, Vec3::zeros());
                 self.energy_j += p.power_w * power_factor * h;
                 if moved <= 0.0 {
                     continue;
                 }
             }
+            self.refresh_surfaces();
             // 4. Проверка напора на переборки → деформация → срыв (каскад).
             for k in 0..self.bulkheads.len() {
-                let (a, b, limit, name) = {
+                let (b, limit, name) = {
                     let bh = &self.bulkheads[k];
-                    (bh.a, bh.b, bh.limit_head, bh.name.clone())
+                    (bh.b, bh.limit_head, bh.name.clone())
                 };
-                let dh = (self.compartments[a].level() - self.compartments[b].level()).abs();
+                let dh = self.wall_head(k).abs();
                 let state = self.bulkheads[k].state;
                 if dh > limit && state != BulkheadState::Ruptured {
+                    quiet = false;
                     self.bulkheads[k].state = BulkheadState::Ruptured;
                     events.push(FloodEvent {
                         time: self.time,
@@ -240,6 +430,7 @@ impl FloodingNetwork {
                         ),
                     });
                 } else if dh > 0.7 * limit && state == BulkheadState::Intact {
+                    quiet = false;
                     self.bulkheads[k].state = BulkheadState::Deformed;
                     events.push(FloodEvent {
                         time: self.time,
@@ -253,8 +444,20 @@ impl FloodingNetwork {
                 }
             }
             self.time += h;
+            if quiet {
+                // На этой итерации не изменились ни объёмы, ни проходы.
+                // Без волн по ячейкам и работающих насосов остальные
+                // подшаги повторят те же нулевые расходы. Сохраняем
+                // даже порядок сложений времени для старых replay.
+                for _ in 0..remaining {
+                    self.time += h;
+                }
+                break;
+            }
         }
 
+        self.vent_cache.clear();
+        self.edge_slosh(dt);
         // 5. Инварианты и события заполнения.
         for (i, c) in self.compartments.iter_mut().enumerate() {
             c.water = c.water.clamp(0.0, c.volume());
@@ -275,6 +478,11 @@ impl FloodingNetwork {
         }
         for (i, c) in self.compartments.iter().enumerate() {
             self.last_net_flow[i] = (c.water - start_water[i]) / dt;
+        }
+        if self.spatial {
+            self.exchange_air(dt);
+            self.history
+                .extend(events.iter().map(|e| (e.time, e.detail.clone())));
         }
         events
     }
@@ -626,5 +834,27 @@ mod tests {
         assert!(net.breach_inflow() > 0.0);
         let ttf = net.time_to_full(c).expect("должен заполняться");
         assert!(ttf > 0.0 && ttf.is_finite());
+    }
+}
+
+#[test]
+fn thin_crest_cannot_reverse_the_head_in_one_step() {
+    use super::{Compartment, Opening};
+    let mut n = FloodingNetwork::new(0.);
+    n.spatial = true;
+    let a = n.add_compartment(Compartment::new("трюм", 2., 2., 0., 3.).with_water(6.004));
+    let b = n.add_compartment(Compartment::new("гребень", 0.02, 2., 1., 2.).with_water(0.02));
+    n.add_opening(Opening::new(
+        "верх",
+        Port::Compartment(a),
+        Port::Compartment(b),
+        1.,
+        1.,
+        OpeningKind::Passage,
+    ));
+    let mean = 6.064 / 4.04;
+    n.step(1. / 120.);
+    for c in &n.compartments {
+        assert!((c.level() - mean).abs() < 1e-10);
     }
 }

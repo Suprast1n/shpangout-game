@@ -10,20 +10,23 @@ use godot::builtin::{
     Array, PackedFloat32Array, PackedFloat64Array, PackedInt32Array, PackedStringArray,
     PackedVector3Array, Variant,
 };
-use godot::classes::{ArrayMesh, Node3D};
+use godot::classes::{ArrayMesh, Engine, Node3D};
 use godot::prelude::*;
 use shipyard_core::export;
 use shipyard_core::hydrostatics::{FloatState, SeaSurface};
 use shipyard_core::prelude::*;
-use shipyard_core::simulation::{Controls, Damping};
+use shipyard_core::simulation::{Controls, Damping, PassingMode, TrialSave, WorldRecipe};
+use std::time::{Duration, Instant};
 // Spectrum/SpectrumModel/WaveField приходят из shipyard_core::prelude::*.
 
 // Индексы массивов Mesh (стабильные константы Godot; ArrayType в gdext — newtype
 // с приватным ord, поэтому берём числовые значения напрямую).
 const ARRAY_VERTEX: usize = 0;
 const ARRAY_NORMAL: usize = 1;
+const ARRAY_TEX_UV: usize = 4;
 const ARRAY_INDEX: usize = 12;
 const ARRAY_MAX: usize = 13;
+const LIVE_FRAME_BUDGET: Duration = Duration::from_millis(6);
 
 #[derive(GodotClass)]
 #[class(base = Node3D)]
@@ -35,6 +38,8 @@ pub struct ShipSim {
     /// удвоить тики, кадры нарезаются ОТДЕЛЬНЫМИ часами, а тики мира считает только
     /// `step()`. (Пример в docs/godot_integration.md содержал эту ошибку.)
     frame_clock: FixedClock,
+    live_frame: u64,
+    live_work: Duration,
     last_error: String,
     /// JSON последнего `ImpactOutcome` (ПАКЕТ 009): лента пробоев/«время смерти».
     last_impact: Option<String>,
@@ -42,6 +47,7 @@ pub struct ShipSim {
     blackbox: BlackBox,
     /// Шаг записи самописца в тиках (1 — каждый тик; 12 — 10 Гц для длинных сессий).
     blackbox_stride: u64,
+    comparison: Option<crate::storm_comparison::StormMetrics>,
     /// Рецепт мира для replay (ПАКЕТ 010): чертёж/масса/граф/груз/разлом.
     recipe: Option<WorldRecipe>,
     /// Входы сессии по тикам (удары/тяга/приказы/груз/море) — запись replay.
@@ -52,19 +58,6 @@ pub struct ShipSim {
     last_controls: Option<Controls>,
 }
 
-/// Рецепт пересборки мира для replay (ПАКЕТ 010): всё, что нужно, чтобы
-/// воспроизвести сессию с нуля тем же конструктором. Волна/море — не часть
-/// рецепта: их изменения записываются как входы (`ReplayInput::Sea`/`WaveSpectrum`).
-#[derive(Clone)]
-struct WorldRecipe {
-    blueprint_json: String,
-    mass_kg: f64,
-    kg: f64,
-    flooding_json: Option<String>,
-    cargo_json: Option<String>,
-    breakup: bool,
-}
-
 #[godot_api]
 impl INode3D for ShipSim {
     fn init(base: Base<Node3D>) -> Self {
@@ -72,10 +65,13 @@ impl INode3D for ShipSim {
             base,
             world: None,
             frame_clock: FixedClock::new(1.0 / 120.0),
+            live_frame: 0,
+            live_work: Duration::ZERO,
             last_error: String::new(),
             last_impact: None,
             blackbox: BlackBox::new(),
             blackbox_stride: 1,
+            comparison: None,
             recipe: None,
             replay_inputs: Vec::new(),
             replay_hashes: Vec::new(),
@@ -88,9 +84,24 @@ impl INode3D for ShipSim {
         if n == 0 || self.world.is_none() {
             return;
         }
+        // Godot может вызвать physics_process несколько раз перед отрисовкой
+        // одного кадра. Не догоняем реальное время ценой зависания интерфейса.
+        let frame = Engine::singleton().get_process_frames();
+        if self.live_frame != frame {
+            self.live_frame = frame;
+            self.live_work = Duration::ZERO;
+        }
+        if self.live_work >= LIVE_FRAME_BUDGET {
+            return;
+        }
+        let start = Instant::now();
         for _ in 0..n {
             self.step_recorded();
+            if self.live_work + start.elapsed() >= LIVE_FRAME_BUDGET {
+                break;
+            }
         }
+        self.live_work += start.elapsed();
         if let Some(w) = self.world.as_ref() {
             let tr = Self::world_transform(w);
             self.base_mut().set_transform(tr);
@@ -100,11 +111,166 @@ impl INode3D for ShipSim {
 
 #[godot_api]
 impl ShipSim {
+    #[func]
+    fn begin_storm_comparison(&mut self, json: GString) -> bool {
+        self.comparison = None;
+        if !self.load_storm_design(json) || !self.attach_build() || !self.attach_structure("[]".into())
+            || !self.set_directed_spectrum("jonswap".into(),24.0,125000.0,613,0.0) {
+            return false;
+        }
+        self.set_blackbox_stride(30);
+        self.comparison = self.world.as_ref().map(crate::storm_comparison::StormMetrics::new);
+        self.comparison.is_some()
+    }
+
+    #[func]
+    fn advance_storm_comparison(&mut self, ticks: i64, budget_us: i64) -> i64 {
+        let start = Instant::now();
+        let mut done = 0;
+        while done < ticks.clamp(0, 960) {
+            if self.comparison.as_ref().is_none_or(|m| !m.stop.is_empty()) { break; }
+            self.step_recorded();
+            if let (Some(m), Some(w)) = (&mut self.comparison, &self.world) {
+                m.sample(w);
+            }
+            done += 1;
+            if start.elapsed() >= Duration::from_micros(budget_us.max(0) as u64) { break; }
+        }
+        done
+    }
+
+    #[func]
+    fn storm_comparison_initial(&self) -> PackedFloat64Array {
+        let Some(w) = &self.world else { return PackedFloat64Array::new(); };
+        PackedFloat64Array::from(&[w.hull.length(), w.hull.breadth(), w.draft(), w.mass.mass*0.001][..])
+    }
+
+    #[func]
+    fn storm_comparison_stopped(&self) -> bool {
+        self.comparison.as_ref().is_none_or(|m| !m.stop.is_empty())
+    }
+
+    #[func]
+    fn storm_comparison_metrics(&self) -> GString {
+        let (Some(m),Some(w)) = (&self.comparison,&self.world) else { return "{}".into(); };
+        let strongest = serde_json::json!(w.slam_monitor.as_ref().and_then(|s| s.strongest));
+        let stamp = format!("{:016x}",w.state_hash());
+        let data = serde_json::json!({
+            "heel":m.heel, "trim":m.trim, "water_peak":m.water_peak,"water":m.water_now,
+            "stop":m.stop, "seconds":w.clock.time(), "hash":stamp,
+            "hits":w.slam_monitor.as_ref().map_or(0, |s| s.count),
+            "breaches":w.slam_loads.as_ref().map_or(0, |s| s.breach_count),
+            "head":strongest["velocity_head_kpa"].as_f64().unwrap_or(0.0),
+            "contact_speed":strongest["closing_m_s"].as_f64().unwrap_or(0.0),
+        });
+        GString::from(data.to_string().as_str())
+    }
+
+    /// JSON читается только в Rust, чтобы Godot не округлил 64-битные хеши.
+    #[func]
+    fn trial_save(&mut self) -> GString {
+        self.last_error.clear();
+        let (Some(recipe), Some(world)) = (&self.recipe, &self.world) else {
+            self.last_error = "Нет активного испытания".into();
+            return GString::new();
+        };
+        let save = TrialSave {
+            version: TrialSave::VERSION,
+            recipe: recipe.clone(),
+            log: ReplayLog {
+                inputs: self.replay_inputs.clone(),
+                hashes: self.replay_hashes.clone(),
+            },
+            stride: self.blackbox_stride,
+            frame_remainder: self.frame_clock.accumulator,
+            current_hash: world.state_hash(),
+            last_impact: self.last_impact.clone(),
+        };
+        match serde_json::to_string(&save) {
+            Ok(json) => GString::from(json.as_str()),
+            Err(e) => {
+                self.last_error = e.to_string();
+                GString::new()
+            }
+        }
+    }
+
+    /// При ошибке загрузки живой мир должен остаться без изменений.
+    #[func]
+    fn load_trial(&mut self, json: GString) -> bool {
+        self.last_error.clear();
+        let result = TrialSave::decode(&json.to_string()).and_then(|save| {
+            let (world, recorder) = save.restore(Self::build_world(&save.recipe)?)?;
+            Ok((save, world, recorder))
+        });
+        let (save, world, recorder) = match result {
+            Ok(data) => data,
+            Err(e) => {
+                self.last_error = e;
+                return false;
+            }
+        };
+        self.frame_clock = FixedClock::new(world.clock.dt);
+        self.frame_clock.accumulator = save.frame_remainder;
+        self.blackbox = recorder;
+        self.blackbox_stride = save.stride;
+        self.last_impact = save.last_impact;
+        self.recipe = Some(save.recipe);
+        self.replay_inputs = save.log.inputs;
+        self.replay_hashes = save.log.hashes;
+        self.last_controls = self.replay_inputs.iter().rev().find_map(|item| match &item.input {
+            ReplayInput::Controls(c) => Some(*c),
+            _ => None,
+        });
+        let tr = Self::world_transform(&world);
+        self.world = Some(world);
+        self.base_mut().set_transform(tr);
+        true
+    }
+
+    #[func]
+    fn trial_blueprint(&self) -> GString {
+        self.recipe.as_ref().map(|r| GString::from(r.blueprint_json.as_str())).unwrap_or_default()
+    }
+
+    #[func]
+    fn simulation_time(&self) -> f64 {
+        self.world.as_ref().map(|w| w.clock.time()).unwrap_or_default()
+    }
+
+    #[func]
+    fn active_weather(&self) -> GString {
+        if let Some(w) = &self.world {
+            if w.wave_field.is_none() && w.wind_world.norm() > 0.001 {
+                let degrees = w.wind_world.y.atan2(w.wind_world.x).to_degrees().rem_euclid(360.0);
+                return GString::from(serde_json::json!({
+                    "wind": w.wind_world.norm(), "direction": degrees, "wind_only": true
+                }).to_string().as_str());
+            }
+        }
+        let Some(field) = self.world.as_ref().and_then(|w| w.wave_field.as_ref()) else {
+            return "{}".into();
+        };
+        for item in self.replay_inputs.iter().rev() {
+            if let ReplayInput::WaveSpectrum(spec) = &item.input {
+                return GString::from(serde_json::json!({
+                    "wind": spec.wind_speed, "direction": spec.mean_direction.to_degrees(),
+                    "seed": spec.seed.to_string(), "height": field.significant_height()
+                }).to_string().as_str());
+            }
+        }
+        "{}".into()
+    }
+
     /// Загрузка чертежа (JSON-строка) и постановка в равновесие.
     /// Возвращает false при ошибке; текст ошибки — в `last_error()`.
     /// Новая сессия: самописец и запись replay начинаются с нуля (ПАКЕТ 010).
     #[func]
     fn load_blueprint(&mut self, json: GString, mass_kg: f64, kg: f64) -> bool {
+        self.start_blueprint(json, mass_kg, kg, false, "")
+    }
+
+    fn start_blueprint(&mut self, json: GString, mass_kg: f64, kg: f64, hull_resistance: bool, scenario: &str) -> bool {
         self.last_error.clear();
         let recipe = WorldRecipe {
             blueprint_json: json.to_string(),
@@ -113,6 +279,17 @@ impl ShipSim {
             flooding_json: None,
             cargo_json: None,
             breakup: false,
+            hull_resistance,
+            wave_drag: hull_resistance,
+            wave_side: hull_resistance,
+            maneuvering: hull_resistance,
+            propeller: hull_resistance,
+            added_inertia: hull_resistance,
+            editable_drives: hull_resistance,
+            port_trial: scenario == "port",
+            storm_trial: matches!(scenario, "storm" | "storm_bar"),
+            slam_loads: matches!(scenario, "storm" | "storm_bar"),
+            bar_trial: matches!(scenario, "bar" | "storm_bar"),
         };
         match Self::build_world(&recipe) {
             Ok(world) => {
@@ -124,6 +301,7 @@ impl ShipSim {
                 self.replay_inputs.clear();
                 self.replay_hashes.clear();
                 self.last_controls = None;
+                self.last_impact = None;
                 self.base_mut().set_transform(tr);
                 true
             }
@@ -134,7 +312,226 @@ impl ShipSim {
         }
     }
 
+    /// Use exactly the design mass and KG for both the probe and the trial.
+    #[func]
+    fn load_design(&mut self, json: GString) -> bool {
+        self.start_design(json, false, "")
+    }
+
+    #[func]
+    fn load_trial_design(&mut self, json: GString) -> bool {
+        self.start_design(json, true, "")
+    }
+
+    #[func]
+    fn load_port_design(&mut self, json: GString) -> bool {
+        self.start_design(json, true, "port")
+    }
+
+    #[func]
+    fn load_storm_design(&mut self, json: GString) -> bool {
+        self.start_design(json, true, "storm")
+    }
+
+    #[func]
+    fn load_bar_design(&mut self, json: GString) -> bool {
+        self.start_design(json, true, "bar")
+    }
+
+    #[func]
+    fn load_storm_bar_design(&mut self, json: GString) -> bool {
+        self.start_design(json, true, "storm_bar")
+    }
+
+    #[func]
+    fn bar_trial_report(&self) -> GString {
+        let Some(w) = self.world.as_ref() else { return "{}".into(); };
+        let Some(b) = &w.bar_trial else { return "{}".into(); };
+        let position = w.origin_world();
+        let bed: Vec<f64> = (0..=48).map(|i| {
+            let x = b.entry + f64::from(i) / 48.0 * (b.exit - b.entry);
+            b.water_level - b.bed(x, position.y)
+        }).collect();
+        serde_json::json!({
+            "length": b.length, "entry": b.entry, "crest": b.crest, "exit": b.exit,
+            "center_z": -b.center_y, "half_channel": b.half_channel, "water_y": b.water_level,
+            "fairway": b.fairway, "deep": b.deep, "bed": bed,
+            "x": position.x, "lateral": position.y - b.center_y,
+            "bow_x": b.sample.bow_x, "stern_x": b.sample.stern_x,
+            "gap": b.sample.gap, "gap_x": b.sample.point.x,
+            "minimum": b.minimum, "minimum_x": b.minimum_point.x,
+            "stage": b.stage, "contacts": b.contacts, "elapsed": b.elapsed,
+        }).to_string().as_str().into()
+    }
+
+    /// Render packet: [time, world X/Y/Z in Godot, forward X/Z, local half beam, closing speed].
+    #[func]
+    fn slam_visual_events(&self) -> PackedFloat64Array {
+        let mut events = PackedFloat64Array::new();
+        if let Some(m) = self.world.as_ref().and_then(|w| w.slam_monitor.as_ref()) {
+            for event in m.visuals.iter().flatten() {
+                let p = event.point_world;
+                let d = event.forward_world;
+                for v in [event.time_s, p.x, p.z, -p.y, d.x, -d.y, event.half_beam, event.closing_m_s] {
+                    events.push(v);
+                }
+            }
+        }
+        events
+    }
+
+    #[func]
+    fn slamming_report(&self) -> GString {
+        let Some(m) = self.world.as_ref().and_then(|w| w.slam_monitor.as_ref()) else {
+            return "{}".into();
+        };
+        let loads = self.world.as_ref().and_then(|w| w.slam_loads.as_ref());
+        serde_json::json!({
+            "count": m.count, "latest": m.latest, "strongest": m.strongest,
+            "loads_enabled": loads.is_some(),
+            "load": loads.and_then(|l| l.last),
+            "breach_count": loads.map_or(0, |l| l.breach_count),
+            "last_breach": loads.and_then(|l| l.last_breach.as_ref())
+        })
+            .to_string().as_str().into()
+    }
+
+    fn start_design(&mut self, json: GString, hull_resistance: bool, scenario: &str) -> bool {
+        let design = Self::parse_hull(&json.to_string()).and_then(|hull| {
+            shipyard_core::hydrostatics::design_float(&hull).map_err(|e| e.to_string())
+        });
+        match design {
+            Ok((_, mp)) => self.start_blueprint(json, mp.mass, mp.kg, hull_resistance, scenario),
+            Err(e) => {
+                self.last_error = e;
+                false
+            }
+        }
+    }
+
+    /// Считывается вместе с мешем даже при ускоренной перемотке между отчётами HUD.
+    #[func]
+    fn flood_volume_m3(&self) -> f64 {
+        self.world
+            .as_ref()
+            .and_then(|w| w.flooding.as_ref())
+            .map_or(0.0, |net| net.total_water())
+    }
+
+    /// Неизменные локальные границы воздушных и водяных ячеек для маски моря.
+    /// Пары углов в осях Godot; включаются и сухие ячейки.
+    #[func]
+    fn flood_render_boxes(&self) -> PackedVector3Array {
+        let Some(net) = self.world.as_ref().and_then(|w| w.flooding.as_ref()) else {
+            return PackedVector3Array::new();
+        };
+        let mut points = Vec::with_capacity(net.compartments.len() * 2);
+        for c in &net.compartments {
+            points.push(Vector3::new(
+                c.x_start as f32,
+                c.base_z as f32,
+                (-c.y_center - c.breadth * 0.5) as f32,
+            ));
+            points.push(Vector3::new(
+                c.x_end() as f32,
+                (c.base_z + c.height) as f32,
+                (-c.y_center + c.breadth * 0.5) as f32,
+            ));
+        }
+        PackedVector3Array::from(points.as_slice())
+    }
+
+    #[func]
+    fn deck_scupper_lps(&self) -> f64 {
+        use shipyard_core::flooding::OpeningKind;
+        self.world.as_ref().and_then(|w| w.flooding.as_ref()).map_or(0.0, |net|
+            1000. * net.openings.iter().filter(|o| o.kind == OpeningKind::Scupper)
+                .map(|o| o.moved.max(0.0)).sum::<f64>())
+    }
+
+    #[func]
+    fn deck_water_m3(&self) -> f64 {
+        self.world.as_ref().and_then(|w| w.flooding.as_ref()).map_or(0.0, |net| {
+            net.compartments.iter().filter(|c| c.weather_deck).map(|c| c.water).sum()
+        })
+    }
+
+    /// Геометрия последнего шага в локальной СК корабля. Пустой трюм
+    /// возвращает null. Вызов не изменяет мир и журнал повторов.
+    #[func]
+    fn flood_mesh(&self) -> Option<Gd<ArrayMesh>> {
+        let w = self.world.as_ref()?;
+        let data = w.flooding.as_ref()?.water_triangles();
+        if data.is_empty() {
+            return None;
+        }
+        let convert = |p: &shipyard_core::hydrostatics::Vec3| {
+            Vector3::new(p.x as f32, p.z as f32, -p.y as f32)
+        };
+        let mut positions = Vec::with_capacity(data.len());
+        let mut normals = Vec::with_capacity(data.len());
+        let mut uv = Vec::with_capacity(data.len());
+        for tri in data.chunks(3) {
+            for i in [0, 2, 1] {
+                let v = &tri[i];
+                positions.push(convert(&v.position));
+                normals.push(convert(&v.normal));
+                uv.push(Vector2::new(v.uv[0], v.uv[1]));
+            }
+        }
+        let mut arrays = Array::<Variant>::new();
+        arrays.resize_default(ARRAY_MAX);
+        arrays.set(ARRAY_VERTEX, &PackedVector3Array::from(positions.as_slice()).to_variant());
+        arrays.set(ARRAY_NORMAL, &PackedVector3Array::from(normals.as_slice()).to_variant());
+        arrays.set(
+            ARRAY_TEX_UV,
+            &godot::builtin::PackedVector2Array::from(uv.as_slice()).to_variant(),
+        );
+        let mut mesh = ArrayMesh::new_gd();
+        mesh.add_surface_from_arrays(godot::classes::mesh::PrimitiveType::TRIANGLES, &arrays);
+        Some(mesh)
+    }
+
+    /// Проба одной детали с нагрузкой Н/м. Не изменяет симуляцию.
+    #[func]
+    fn member_report(&mut self, json:GString, id:i64, line_load:f64)->GString {
+        let result=Self::parse_hull(&json.to_string()).and_then(|h|{
+            h.check_member(id as u32,line_load).map_err(|e|e.to_string())
+        });
+        match result {
+            Ok(report)=>GString::from(export::to_json(&report).as_str()),
+            Err(e)=>{self.last_error=e;"{}".into()}
+        }
+    }
+
     /// Серый меш корпуса из лофта ядра. Конверсия осей + наружные нормали.
+    #[func]
+    fn design_mesh(&mut self, json:GString)->Option<Gd<ArrayMesh>>{
+        let hull=Self::parse_hull(&json.to_string()).ok()?;
+        Self::mesh_from_hull(&hull,32)
+    }
+
+    #[func]
+    fn span_layout(&mut self, json: GString) -> GString {
+        let Ok(hull) = Self::parse_hull(&json.to_string()) else { return "[]".into(); };
+        let Some(w) = hull.workbench else { return "[]".into(); };
+        serde_json::to_string(&w.span_boxes().unwrap_or_default()).unwrap_or_default().as_str().into()
+    }
+
+    #[func]
+    fn deck_mesh(&mut self, json: GString, index: i64) -> Option<Gd<ArrayMesh>> {
+        let hull = Self::parse_hull(&json.to_string()).ok()?;
+        let deck = hull.decks.get(usize::try_from(index).ok()?)?;
+        Self::array_mesh(deck.mesh(), None)
+    }
+
+    #[func]
+    fn deck_hatch_mesh(&self, json: GString, index: i64) -> Option<Gd<ArrayMesh>> {
+        let hull = Self::parse_hull(&json.to_string()).ok()?;
+        let deck = hull.decks.get(usize::try_from(index).ok()?)?;
+        Self::array_mesh(deck.hatch_mesh()?, None)
+    }
+
     #[func]
     fn build_mesh(&self, samples: i64) -> Option<Gd<ArrayMesh>> {
         let w = self.world.as_ref()?;
@@ -185,7 +582,7 @@ impl ShipSim {
             .as_ref()
             .map(|n| n.free_surface_moment_sum())
             .unwrap_or(0.0);
-        let snap = export::hydro_snapshot(&w.hull, &w.mass, &st, fs_sum, w.rho);
+        let snap = export::hydro_snapshot(&w.hull, &w.loaded_mass(), &st, fs_sum, w.rho);
         GString::from(export::to_json(&snap).as_str())
     }
 
@@ -196,6 +593,282 @@ impl ShipSim {
             return "{}".into();
         };
         GString::from(export::to_json(&export::ship_state(w)).as_str())
+    }
+
+    /// Временная тяга для ходовой пробы, пока игрок не устанавливает движитель.
+    #[func]
+    fn trial_thrust_limit(&self) -> f64 {
+        self.world.as_ref().map_or(20_000.0, |w| {
+            w.propeller.map_or_else(|| w.nominal_trial_thrust(), |p| p.max_thrust)
+        })
+    }
+
+    /// Скорость (м/с), сопротивление горизонтальному движению (Н), смоченная
+    /// поверхность (м²). Старые испытания используют прежнее демпфирование.
+    #[func]
+    fn resistance_report(&self) -> PackedFloat64Array {
+        let Some(w) = self.world.as_ref() else {
+            return PackedFloat64Array::new();
+        };
+        let Some(model) = w.hull_resistance.filter(|_| w.debris.is_none()) else {
+            return PackedFloat64Array::new();
+        };
+        let v = w.body.velocity;
+        PackedFloat64Array::from(&[
+            v.x.hypot(v.y),
+            w.hull_resistance_force(w.last_hydro.volume).norm(),
+            model.wetted_area,
+        ][..])
+    }
+
+    /// Продольная скорость относительно воды без вертикальной качки.
+    #[func]
+    fn forward_water_speed(&self) -> f64 {
+        let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else { return 0.; };
+        let axis = w.body.orientation.transform_vector(&shipyard_core::hydrostatics::Vec3::x());
+        let horizontal = axis.x.hypot(axis.y);
+        if horizontal < 0.1 {
+            0.
+        } else {
+            let v = w.velocity_through_water();
+            (v.x * axis.x + v.y * axis.y) / horizontal
+        }
+    }
+
+    #[func]
+    fn wave_side_load_n(&self) -> f64 {
+        self.world.as_ref().and_then(|w| w.wave_side.as_ref()).map_or(0.0, |side| side.last_side_n)
+    }
+
+    #[func]
+    fn wave_drag_n(&self) -> f64 {
+        self.world.as_ref().map_or(0.0, |w| w.wave_drag_force(w.last_hydro.volume).norm())
+    }
+
+    #[func]
+    fn rudder_report(&self) -> PackedFloat64Array {
+        let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else {
+            return PackedFloat64Array::new();
+        };
+        let Some(r) = w.rudder else { return PackedFloat64Array::new(); };
+        let (force, torque) = w.rudder_load(w.last_hydro.volume);
+        PackedFloat64Array::from(&[r.angle.to_degrees(), force.norm(), torque.z][..])
+    }
+
+    #[func]
+    fn windage_report(&self) -> PackedFloat64Array {
+        let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else {
+            return PackedFloat64Array::new();
+        };
+        let Some(wind) = w.windage else { return PackedFloat64Array::new(); };
+        let (force, torque) = w.windage_load();
+        PackedFloat64Array::from(&[wind.area[0], wind.area[1], force.norm(), torque.x, torque.z][..])
+    }
+
+    #[func]
+    fn propeller_report(&self) -> PackedFloat64Array {
+        let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else {
+            return PackedFloat64Array::new();
+        };
+        if let Some(drives) = &w.installed_drives {
+            let mut selected = None;
+            let mut thrust = 0.0;
+            let mut strongest = -1.0;
+            for drive in drives.iter().filter(|d| d.shaft_id.is_some()) {
+                let load = w.drive_sample(drive,w.last_hydro.volume);
+                thrust += load.thrust;
+                if load.thrust.abs() > strongest {
+                    strongest = load.thrust.abs();
+                    selected = Some((drive, load));
+                }
+            }
+            let Some((drive, load)) = selected else { return PackedFloat64Array::new(); };
+            let p = drive.propeller;
+            let origin = w.origin_world() + w.body.orientation.transform_vector(&p.center);
+            let heading = w.body.orientation.transform_vector(&drive.axis);
+            return PackedFloat64Array::from(&[60.0*p.rps, thrust, load.jet_delta, load.wet, p.diameter,
+                (strongest/p.max_thrust).clamp(0.0,1.0), origin.x, -origin.y, heading.x, -heading.y, load.thrust][..]);
+        }
+        let Some(p) = w.propeller else { return PackedFloat64Array::new(); };
+        let load = w.propeller_sample(w.last_hydro.volume);
+        let origin = w.origin_world() + w.body.orientation.transform_vector(&p.center);
+        let heading = w.body.orientation.transform_vector(&shipyard_core::hydrostatics::Vec3::x());
+        PackedFloat64Array::from(&[
+            60.0 * p.rps, load.thrust, load.jet_delta, load.wet, p.diameter,
+            (load.thrust.abs() / p.max_thrust).clamp(0.0, 1.0),
+            origin.x, -origin.y, heading.x, -heading.y,
+        ][..])
+    }
+
+    #[func]
+    fn added_inertia_report(&self) -> PackedFloat64Array {
+        let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else {
+            return PackedFloat64Array::new();
+        };
+        let Some(a) = w.added_inertia else { return PackedFloat64Array::new(); };
+        let comparison = a.compare(&w.body, w.mass.cg().x);
+        PackedFloat64Array::from(&[a.sway_kg, a.yaw_center_kg_m2,
+            comparison[0], comparison[1], comparison[2], comparison[3]][..])
+    }
+
+    /// По одному ряду на винт: ID, ID вала (−1 если нет), обороты для
+    /// изображения (с учётом руки винта), тяга и доля диска под водой.
+    #[func]
+    fn installed_drive_report(&self) -> PackedFloat64Array {
+        let mut result = PackedFloat64Array::new();
+        let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else { return result; };
+        let Some(drives) = &w.installed_drives else { return result; };
+        for d in drives {
+            let sample = w.drive_sample(d,w.last_hydro.volume);
+            for v in [f64::from(d.id),d.shaft_id.map_or(-1.,f64::from),
+                d.propeller.rps*60.0*if d.left_hand {-1.0} else {1.0},
+                sample.thrust,sample.wet] {
+                result.push(v);
+            }
+        }
+        result
+    }
+
+    #[func]
+    fn set_telegraph(&mut self, independent: bool, port: f64, center: f64, starboard: f64) -> bool {
+        let Some(w) = self.world.as_mut() else { return false; };
+        let request = independent.then_some([port, center, starboard]);
+        if w.telegraph == request { return true; }
+        if !w.set_telegraph(request) { return false; }
+        self.record_input(ReplayInput::Telegraph(request));
+        true
+    }
+
+    /// [Раздельно, три задания, три числа активных валов, три суммы
+    /// тяг, три средних оборота]. Порядок: левый, средний, правый.
+    #[func]
+    fn telegraph_report(&self) -> PackedFloat64Array {
+        let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else {
+            return PackedFloat64Array::new();
+        };
+        let Some(drives) = &w.installed_drives else { return PackedFloat64Array::new(); };
+        let mut data = [0.0; 13];
+        data[0] = if w.telegraph.is_some() {1.0} else {0.0};
+        data[1..4].copy_from_slice(&w.telegraph.unwrap_or([0.0; 3]));
+        for d in drives.iter().filter(|d| d.shaft_id.is_some()) {
+            let i = d.channel;
+            data[4+i] += 1.0;
+            data[7+i] += w.drive_sample(d,w.last_hydro.volume).thrust;
+            data[10+i] += 60.0*d.propeller.rps;
+        }
+        for i in 0..3 {
+            data[10+i] /= data[4+i].max(1.0);
+        }
+        PackedFloat64Array::from(&data[..])
+    }
+
+    #[func]
+    fn design_shaft(&self, json: GString, prop_id: i64) -> i64 {
+        Self::parse_hull(&json.to_string()).ok().and_then(|h| {
+            let bench = h.workbench?;
+            let prop = bench.blocks.iter().find(|b| i64::from(b.id) == prop_id)?;
+            bench.shaft_for(prop).map(|s| i64::from(s.id))
+        }).unwrap_or(-1)
+    }
+
+    #[func]
+    fn set_port_current(&mut self, east: f64, godot_z: f64) -> bool {
+        let Some(w) = self.world.as_mut() else { return false; };
+        let vy = -godot_z;
+        if !w.set_port_current(east, vy) { return false; }
+        self.record_input(ReplayInput::PortCurrent { vx: east, vy });
+        true
+    }
+
+    #[func]
+    fn port_current_at(&self, x: f64, z: f64) -> Vector2 {
+        let Some(p) = self.world.as_ref().and_then(|w| w.port_trial.as_ref()) else {
+            return Vector2::ZERO;
+        };
+        if !x.is_finite() || !z.is_finite() {
+            return Vector2::ZERO;
+        }
+        let flow = p.current_at(shipyard_core::hydrostatics::Vec3::new(x, -z, 0.));
+        Vector2::new(flow.x as f32, -flow.y as f32)
+    }
+
+    #[func]
+    fn set_port_mooring(&mut self, end: i64, secure: bool) -> bool {
+        let Ok(end) = usize::try_from(end) else { return false; };
+        let Some(w) = self.world.as_mut() else { return false; };
+        if !w.set_port_mooring(end, secure) { return false; }
+        self.record_input(ReplayInput::PortMooring { end, secure });
+        true
+    }
+
+    #[func]
+    fn port_trial_report(&self) -> GString {
+        let Some(w) = self.world.as_ref() else { return "{}".into(); };
+        let Some(p) = &w.port_trial else { return "{}".into(); };
+        let s = p.sample(&w.body,w.origin_world());
+        let cfg = p.configured_current();
+        let flow = p.current_at(w.body.position);
+        let water_speed = w.velocity_through_water();
+        let godot = |v: shipyard_core::hydrostatics::Vec3| [v.x,v.z,-v.y];
+        let bollards = p.mooring_bollards(w.water_level).map(godot);
+        let lines = p.mooring_samples(&w.body,w.origin_world(),w.water_level).map(|s| serde_json::json!({
+            "from":godot(s.fairlead), "to":godot(s.bollard), "rest":s.rest_length,
+            "tension":s.tension,"available":s.available,
+        }));
+        let data = serde_json::json!({
+            "berth_x":p.berth_x, "x_min":p.x_min, "x_max":p.x_max,
+            "shore_z":-p.quay_y, "outer_z":-p.y_min,
+            "length":p.length, "breadth":p.breadth, "dock_gap":p.dock_gap, "turn_gap":p.turn_gap,
+            "stage":p.stage as u8, "gap":s.gap, "along":s.along, "speed":s.speed,
+            "side_speed":s.lateral, "error_deg":s.heading_cos.abs().acos().to_degrees(),
+            "hold":p.dock_time, "elapsed":p.elapsed, "contacts":p.contacts, "touching":p.touching,
+            "done_hold":shipyard_core::simulation::NEED_DOCK_SECONDS,
+            "dock_speed":shipyard_core::simulation::DOCK_SPEED,
+            "broken":w.debris.is_some(), "water_y":w.water_level,
+            "current_setting":[cfg.x,-cfg.y], "current_here":[flow.x,-flow.y],
+            "through_water":water_speed.x.hypot(water_speed.y), "bollards":bollards, "moorings":lines
+        });
+        GString::from(data.to_string().as_str())
+    }
+
+    #[func]
+    fn set_passing_trial(&mut self, mode: i64) -> bool {
+        let mode = match mode {
+            0 => PassingMode::Stop,
+            1 => PassingMode::NearDeep,
+            2 => PassingMode::FarDeep,
+            3 => PassingMode::NearShallow,
+            _ => return false,
+        };
+        let Some(w) = self.world.as_mut() else { return false; };
+        if !w.set_passing(mode) { return false; }
+        self.record_input(ReplayInput::Passing(mode));
+        true
+    }
+
+    /// Положение и курс соседа преобразуются в оси Godot только в мосте.
+    #[func]
+    fn passing_report(&self) -> PackedFloat64Array {
+        let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else {
+            return PackedFloat64Array::new();
+        };
+        let Some(p) = w.passing else {
+            return PackedFloat64Array::new();
+        };
+        let world_pos = p.position(w.clock.tick, w.clock.dt);
+        let load = w.passing_load();
+        let direction = shipyard_core::hydrostatics::Vec3::z().cross(&p.forward);
+        PackedFloat64Array::from(&[
+            world_pos.x, w.water_level - p.draft, -world_pos.y,
+            p.forward.x, -p.forward.y, p.length, p.depth, f64::from(p.end),
+            load.gap, load.force.dot(&direction), load.yaw, p.speed,
+        ][..])
+    }
+
+    #[func]
+    fn passing_mesh(&self) -> Option<Gd<ArrayMesh>> {
+        let hull = shipyard_core::geometry::preset("Лайнер · 270 м")?;
+        Self::mesh_from_hull(&hull, 24)
     }
 
     /// Тяга (Н, вдоль ДП в нос) и руль (рад, + вправо).
@@ -237,6 +910,23 @@ impl ShipSim {
         self.record_input(ReplayInput::Sea(SeaSurface::Calm));
     }
 
+    /// Heights at Godot world X/Z. Read-only game objects can follow the same sea.
+    #[func]
+    fn wave_surface_heights(&self, points: PackedVector2Array) -> PackedFloat64Array {
+        let mut heights = PackedFloat64Array::new();
+        let Some(w) = &self.world else { return heights; };
+        let time = w.clock.time();
+        for p in points.as_slice() {
+            let (x, y) = (f64::from(p.x), -f64::from(p.y));
+            let elevation = w.wave_field.as_ref().map_or_else(
+                || w.sea.elevation(x),
+                |waves| waves.elevation(x, y, time),
+            );
+            heights.push(w.water_level + elevation);
+        }
+        heights
+    }
+
     /// Параметры волны для шейдера: [amplitude, length, phase]. Единый источник — SeaSurface.
     #[func]
     fn wave_params(&self) -> PackedFloat64Array {
@@ -255,6 +945,16 @@ impl ShipSim {
     /// для физики и шейдера; один seed → один и тот же набор компонент (детерминизм реплея).
     #[func]
     fn set_wave_spectrum(&mut self, model: GString, wind_speed: f64, fetch: f64, seed: i64) -> bool {
+        self.set_directed_spectrum(model, wind_speed, fetch, seed, 0.0)
+    }
+
+    #[func]
+    fn set_directed_spectrum(&mut self, model: GString, wind_speed: f64, fetch: f64, seed: i64, degrees: f64) -> bool {
+        self.last_error.clear();
+        if !wind_speed.is_finite() || !fetch.is_finite() || !degrees.is_finite() {
+            self.last_error = "Проверьте параметры волнения".into();
+            return false;
+        }
         let Some(w) = self.world.as_mut() else {
             self.last_error = "мир не загружен".to_string();
             return false;
@@ -263,9 +963,19 @@ impl ShipSim {
             "jonswap" | "jonswap_lite" => SpectrumModel::JonswapLite,
             _ => SpectrumModel::PiersonMoskowitz,
         };
-        let spec = Spectrum::new(m, wind_speed, fetch, seed as u64);
-        w.set_wave_field(spec.generate());
+        let mut spec = Spectrum::new(m, wind_speed, fetch, seed as u64);
+        spec.mean_direction = degrees.to_radians();
+        w.set_spectrum(&spec);
         self.record_input(ReplayInput::WaveSpectrum(spec));
+        true
+    }
+
+    #[func]
+    fn set_wind_only(&mut self, speed: f64, degrees: f64) -> bool {
+        let radians = degrees.to_radians();
+        let Some(w) = self.world.as_mut() else { return false; };
+        if !w.set_wind_only(speed, radians) { return false; }
+        self.record_input(ReplayInput::WindOnly { speed, radians });
         true
     }
 
@@ -342,7 +1052,35 @@ impl ShipSim {
         for _ in 0..n {
             self.step_recorded();
         }
+        if let Some(w) = self.world.as_ref() {
+            let tr = Self::world_transform(w);
+            self.base_mut().set_transform(tr);
+        }
         n
+    }
+
+    /// Перемотка в пользовательском интерфейсе. Ограничиваем работу на кадр,
+    /// но не пропускаем модельные тики. Хотя бы один тик выполняется всегда.
+    #[func]
+    fn advance_ticks_budgeted(&mut self, ticks: i64, budget_us: i64) -> i64 {
+        if self.world.is_none() {
+            return 0;
+        }
+        let start = Instant::now();
+        let budget = Duration::from_micros(budget_us.max(0) as u64);
+        let mut done = 0;
+        while done < ticks {
+            self.step_recorded();
+            done += 1;
+            if start.elapsed() >= budget {
+                break;
+            }
+        }
+        if let Some(w) = self.world.as_ref() {
+            let tr = Self::world_transform(w);
+            self.base_mut().set_transform(tr);
+        }
+        done
     }
 
     /// Прогнать `seconds` модельного времени (округление до тиков).
@@ -379,6 +1117,54 @@ impl ShipSim {
 
     // ============ ПАКЕТ 009: Damage Control Console (Фаза 4) ============
     // Мост не считает физику: передаёт граф/удары/приказы в ядро и возвращает DTO.
+
+    /// Разбить корпус на помещения до начала записи.
+    #[func]
+    fn attach_design_layout(&mut self, template: GString) -> bool {
+        self.attach_template(template, false)
+    }
+
+    #[func]
+    fn attach_build(&mut self) -> bool {
+        let Some(world) = self.world.as_ref() else {
+            self.last_error = "мир не загружен".into();
+            return false;
+        };
+        let net = match FloodingNetwork::from_design(&world.hull,world.draft()) {
+            Ok(n) => n,
+            Err(e) => { self.last_error=e.to_string(); return false; }
+        };
+        if net.compartments.is_empty() {return true;}
+        match serde_json::to_string(&net).map_err(|e|e.to_string()) {
+            Ok(json) => self.attach_flooding(GString::from(json.as_str())),
+            Err(e) => { self.last_error=e; false }
+        }
+    }
+
+    #[func]
+    fn attach_template(&mut self, template: GString, sandbox: bool) -> bool {
+        let Some(world) = self.world.as_ref() else {
+            self.last_error = "мир не загружен".into();
+            return false;
+        };
+        let layout = serde_json::from_str::<FloodingNetwork>(&template.to_string())
+            .map_err(|e| e.to_string())
+            .and_then(|mut net| {
+                if sandbox {
+                    net.fit_interior(&world.hull,world.draft(),shipyard_core::flooding::Layout::Passages)
+                } else {
+                    net.fit_dry_layout(&world.hull,world.draft())
+                }.map_err(|e|e.to_string())?;
+                serde_json::to_string(&net).map_err(|e| e.to_string())
+            });
+        match layout {
+            Ok(json) => self.attach_flooding(GString::from(json.as_str())),
+            Err(e) => {
+                self.last_error = e;
+                false
+            }
+        }
+    }
 
     /// Подключить граф затопления из JSON (`FloodingNetwork` ядра, ПАКЕТ 009).
     /// Уровень моря выставляется по текущей осадке (`with_flooding`).
@@ -509,7 +1295,12 @@ impl ShipSim {
         let outcome = w.queue_impact(ev);
         match outcome {
             Some(outcome) => {
-                self.last_impact = Some(export::to_json(&outcome));
+                let mut report = serde_json::to_value(&outcome).unwrap_or_default();
+                if let Some(fields)=report.as_object_mut() {
+                    fields.insert("hit_m".into(), serde_json::json!([p_ship.x,p_ship.y,p_ship.z]));
+                    fields.insert("energy_j".into(), serde_json::json!(0.5*mass_kg*speed_ms*speed_ms));
+                }
+                self.last_impact = Some(report.to_string());
                 self.record_input(ReplayInput::Impact(ev));
                 true
             }
@@ -530,6 +1321,14 @@ impl ShipSim {
     /// Пробоина напрямую (сценарии/отладка, ПАКЕТ 009): отсек, площадь м²,
     /// отметка центра Z (корабельная СК). Тонкая обёртка `FloodingNetwork::breach`
     /// (Cd 0.7). Возвращает индекс отверстия в графе (для приказов) или −1.
+    #[func]
+    fn smoke_test(&mut self, index:i64)->bool {
+        let cell=index as usize;
+        if !self.world.as_mut().and_then(|w|w.flooding.as_mut()).is_some_and(|net|net.smoke_test(cell)){return false;}
+        self.record_input(ReplayInput::SmokeTest{cell});
+        true
+    }
+
     #[func]
     fn make_breach(&mut self, compartment: i64, area_m2: f64, z_m: f64) -> i64 {
         self.last_error.clear();
@@ -988,14 +1787,208 @@ impl ShipSim {
                 return GString::new();
             }
         };
-        let fi = edit.get("frame").and_then(|v| v.as_i64()).unwrap_or(-1);
-        if fi < 0 || fi as usize >= hull.frames.len() {
+        let kind = edit.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+        let global = matches!(kind, "workbench" | "shell_seed" | "trace_shell" | "shell_plate" | "shell_stringers" | "shell_even" | "shell_paint" | "shell_refine" | "shell_fair" | "deck_set" | "deck_remove" | "deck_scuppers");
+        let fi = if global || matches!(kind, "place" | "erase") {
+            0
+        } else {
+            edit.get("frame").and_then(|v| v.as_i64()).unwrap_or(-1)
+        };
+        if !global && (fi < 0 || fi as usize >= hull.frames.len()) {
             self.last_error = "индекс шпангоута вне диапазона".to_string();
             return GString::new();
         }
         let fi = fi as usize;
-        let kind = edit.get("kind").and_then(|v| v.as_str()).unwrap_or("");
         match kind {
+            "trace_shell" => {
+                let Ok(half) = serde_json::from_value::<Vec<Point2D>>(edit["half"].clone()) else {
+                    self.last_error = "Не удалось прочитать точки сечения".into();
+                    return GString::new();
+                };
+                if let Err(e) = hull.trace_shell(
+                    edit["x0"].as_f64().unwrap_or(f64::NAN),
+                    edit["pitch"].as_f64().unwrap_or(f64::NAN),
+                    &half,
+                ) {
+                    self.last_error = e.to_string();
+                    return GString::new();
+                }
+            }
+            "shell_seed" => {
+                let seed = match serde_json::from_value(edit["seed"].clone()) {
+                    Ok(seed) => seed,
+                    Err(e) => { self.last_error = format!("Форма каркаса: {e}"); return GString::new(); }
+                };
+                if !edit["workbench"].is_null() {
+                    match serde_json::from_value(edit["workbench"].clone()) {
+                        Ok(data) => hull.workbench = Some(data),
+                        Err(e) => { self.last_error = format!("Верфь: {e}"); return GString::new(); }
+                    }
+                }
+                if let Err(e) = hull.shape_shell(seed) {
+                    self.last_error = e.to_string();
+                    return GString::new();
+                }
+                if let Some(profile) = edit.get("keel_rise") {
+                    let Ok(rise) = serde_json::from_value::<Vec<f64>>(profile.clone()) else {
+                        self.last_error = "Некорректная линия киля".into();
+                        return GString::new();
+                    };
+                    if let Err(e) = hull.profile_keel(&rise) {
+                        self.last_error = e.to_string();
+                        return GString::new();
+                    }
+                }
+            }
+            "deck_scuppers" => {
+                let Some(on) = edit.get("enabled").and_then(serde_json::Value::as_bool) else {
+                    self.last_error = "Нужен переключатель шпигатов".into();
+                    return GString::new();
+                };
+                hull.deck_scuppers = on;
+            }
+            "deck_set" => {
+                let Some(i)=edit["index"].as_u64().map(|n| n as usize).filter(|&i| i<=hull.decks.len() && i<8) else {
+                    self.last_error = "индекс палубы вне диапазона".into(); return GString::new();
+                };
+                let deck = match serde_json::from_value(edit["deck"].clone()) {
+                    Ok(d) => d,
+                    Err(e) => { self.last_error = format!("Палуба: {e}"); return GString::new(); }
+                };
+                if i==hull.decks.len() {
+                    hull.decks.push(deck);
+                } else {
+                    hull.decks[i]=deck;
+                }
+            }
+            "deck_remove" => {
+                let Some(i)=edit["index"].as_u64().map(|n| n as usize).filter(|&i| i<hull.decks.len()) else {
+                    self.last_error = "нет такой палубы".into(); return GString::new();
+                };
+                hull.decks.remove(i);
+            }
+            "shell_fair" => {
+                if let Err(e) = hull.fair_lofted_shell() {
+                    self.last_error = e.to_string();
+                    return GString::new();
+                }
+            }
+            "shell_refine" => {
+                if let Err(e) = hull.refine_lofted_sections() {
+                    self.last_error = e.to_string();
+                    return GString::new();
+                }
+            }
+            "shell_even" => {
+                if let Err(e) = hull.even_frame_spacing() {
+                    self.last_error = e.to_string();
+                    return GString::new();
+                }
+            }
+            "shell_paint" => {
+                if hull.lofted_shell != Some(true) {
+                    self.last_error = "сначала обшейте каркас сталью".into();
+                    return GString::new();
+                }
+                let paint: [String; 2] = match serde_json::from_value(edit["paint"].clone()) {
+                    Ok(paint) => paint,
+                    Err(e) => { self.last_error = format!("Покраска: {e}"); return GString::new(); }
+                };
+                hull.shell_paint = Some(paint);
+            }
+            "shell_stringers" => {
+                if hull.lofted_shell.is_none() {
+                    self.last_error = "сначала задайте форму шпангоутов".into();
+                    return GString::new();
+                }
+                hull.lofted_stringers = !hull.lofted_stringers;
+            }
+            "outline" => {
+                let Some(row)=edit["row"].as_u64().filter(|v|*v<11) else{return GString::new();};
+                let key=fi*11+row as usize;
+                if edit["outline"].is_null(){hull.outlines.remove(&key);}else if let Ok(o)=serde_json::from_value(edit["outline"].clone()){hull.outlines.insert(key,o);}else{self.last_error="Некорректный контур".into();return GString::new();}
+                if let Some(copies) = edit["copies"].as_array() {
+                    for copy in copies {
+                        let Some(frame) = copy["frame"].as_u64() else { return GString::new(); };
+                        let Ok(outline) = serde_json::from_value(copy["outline"].clone()) else { return GString::new(); };
+                        let dst = frame as usize * 11 + row as usize;
+                        if frame as usize >= hull.frames.len() || hull.outlines.contains_key(&dst) {
+                            self.last_error = "Ряд пересекает изменённый лист".into();
+                            return GString::new();
+                        }
+                        hull.outlines.insert(dst, outline);
+                    }
+                }
+            }
+            "steel_wear" => {
+                let Some(wear) = edit["percent"].as_u64().filter(|v| *v<=100) else {
+                    self.last_error="Износ от 0 до 100".into();
+                    return GString::new();
+                };
+                hull.steel_wear=wear as u8;
+            }
+            "sheet" => {
+                let row=edit["row"].as_u64().unwrap_or(99) as usize;
+                let mat=edit["material"].as_u64().unwrap_or(0) as usize;
+                let panels = if let Some(list)=edit.get("panels") {
+                    let Ok(batch)=serde_json::from_value::<Vec<(usize,usize)>>(list.clone()) else {return GString::new();};
+                    batch
+                } else {vec![(fi,row)]};
+                for (n,j) in panels {
+                    if let Err(e)=hull.edit_sheet(n,j,mat,edit["mm"].as_f64().unwrap_or(-1.)) {
+                        self.last_error=e.to_string();return GString::new();
+                    }
+                }
+            }
+            "shell_plate" => {
+                let Some(plate) = hull.lofted_shell else {
+                    self.last_error = "сначала задайте форму шпангоутов".into();
+                    return GString::new();
+                };
+                if !plate {
+                    if let Err(e) = loft(&hull, 24) {
+                        self.last_error = e.to_string();
+                        return GString::new();
+                    }
+                }
+                hull.sheets.clear();
+                hull.outlines.clear();
+                hull.lofted_shell = Some(!plate);
+            }
+            "workbench" => match serde_json::from_value(edit["data"].clone()){
+                Ok(data)=>hull.workbench=Some(data),
+                Err(e)=>{self.last_error=format!("Верфь: {e}");return GString::new();}
+            },
+            "place" => match serde_json::from_value(edit["part"].clone()) {
+                Ok(p) => hull.parts.push(p),
+                Err(e) => {self.last_error=format!("Деталь: {e}");return GString::new();}
+            },
+            "erase" => {
+                let Some(i)=edit["index"].as_u64().filter(|&i|i<hull.parts.len() as u64) else {
+                    self.last_error="Нет такой детали".into();return GString::new();
+                };
+                hull.parts.remove(i as usize);
+            }
+            "section_drag" => {
+                // All positions come from the preview. Validate the entire hull once below.
+                let Some(points) = edit["points"].as_array() else {
+                    self.last_error = "Не заданы точки сечения".into();
+                    return GString::new();
+                };
+                for point in points {
+                    let parsed = serde_json::from_value::<(usize, usize, f64, f64)>(point.clone());
+                    let Ok((station, index, x, y)) = parsed else {
+                        self.last_error = "Некорректная точка сечения".into();
+                        return GString::new();
+                    };
+                    let Some(slot) = hull.frames.get_mut(station)
+                        .and_then(|frame| frame.section.get_mut(index)) else {
+                        self.last_error = "Точка вне сечения".into();
+                        return GString::new();
+                    };
+                    *slot = Point2D::new(x, y);
+                }
+            }
             "point" => {
                 let pi = edit.get("point").and_then(|v| v.as_i64()).unwrap_or(-1);
                 if pi < 0 || pi as usize >= hull.frames[fi].section.len() {
@@ -1034,6 +2027,13 @@ impl ShipSim {
                         self.last_error = "станция должна быть конечна".to_string();
                         return GString::new();
                     }
+                    if hull.lofted_shell.is_some()
+                        && ((fi > 0 && st < hull.frames[fi - 1].station + 0.05 - 1e-9)
+                            || (fi + 1 < hull.frames.len() && st > hull.frames[fi + 1].station - 0.05 + 1e-9))
+                    {
+                        self.last_error = "не пересекайте соседние шпангоуты; оставьте не меньше 5 см".into();
+                        return GString::new();
+                    }
                     hull.frames[fi].station = st;
                 }
                 if let Some(t) = edit.get("plate").and_then(|v| v.as_f64()) {
@@ -1043,6 +2043,35 @@ impl ShipSim {
                     hull.frames[fi].weld_quality = w;
                 }
                 hull.frames.sort_by(|a, b| a.station.total_cmp(&b.station));
+            }
+            "local_station" if hull.lofted_shell.is_some() => {
+                let x = edit["station"].as_f64().unwrap_or(f64::NAN);
+                if let Err(e) = hull.insert_station(x) {
+                    self.last_error = e.to_string();
+                    return GString::new();
+                }
+                if let Some(section) = edit.get("end_section") {
+                    let end = if x == hull.frames[0].station {
+                        0
+                    } else {
+                        hull.frames.len() - 1
+                    };
+                    let Ok(points) = serde_json::from_value::<Vec<Point2D>>(section.clone()) else {
+                        self.last_error = "Не удалось прочитать профиль торца".into();
+                        return GString::new();
+                    };
+                    if hull.frames[end].station != x || points.len() != hull.frames[end].section.len() {
+                        self.last_error = "Профиль допустим только на новой оконечности".into();
+                        return GString::new();
+                    }
+                    hull.frames[end].section = points;
+                }
+            }
+            "add_frame" if hull.lofted_shell.is_some() => {
+                if let Err(e) = hull.add_frame_in_largest_gap() {
+                    self.last_error = e.to_string();
+                    return GString::new();
+                }
             }
             "add_frame" => {
                 let mut f = hull.frames[fi].clone();
@@ -1055,6 +2084,7 @@ impl ShipSim {
                 hull.frames.sort_by(|a, b| a.station.total_cmp(&b.station));
             }
             "remove_frame" => {
+                if !hull.sheets.is_empty() || !hull.outlines.is_empty(){self.last_error="Перед удалением шпангоута снимите ручную обшивку".into();return GString::new();}
                 if hull.frames.len() <= 2 {
                     self.last_error = "нужно минимум 2 шпангоута".to_string();
                     return GString::new();
@@ -1066,7 +2096,7 @@ impl ShipSim {
                 return GString::new();
             }
         }
-        if let Err(e) = hull.validate() {
+        if let Err(e) = hull.rebuild_blocks().and_then(|_|hull.validate_draft()) {
             self.last_error = format!("Чертёж: {e}");
             return GString::new();
         }
@@ -1132,7 +2162,7 @@ impl ShipSim {
     /// Разбор чертежа для статических отчётов редактора (мир не строится).
     fn parse_hull(json: &str) -> std::result::Result<Hull, String> {
         let hull = Hull::from_json(json).map_err(|e| format!("JSON чертежа: {e}"))?;
-        hull.validate().map_err(|e| format!("Чертёж: {e}"))?;
+        hull.validate_draft().map_err(|e| format!("Чертёж: {e}"))?;
         Ok(hull)
     }
 
@@ -1142,13 +2172,19 @@ impl ShipSim {
         let hull =
             Hull::from_json(&r.blueprint_json).map_err(|e| format!("JSON чертежа: {e}"))?;
         hull.validate().map_err(|e| format!("Чертёж: {e}"))?;
-        let mp = MassProperties::new(r.mass_kg, r.kg);
+        let mut mp = MassProperties::new(r.mass_kg, r.kg);
+        if !hull.parts.is_empty() || hull.workbench.is_some() {
+            let (_, [mx, my, _]) = hull.equipment_load();
+            mp.tcg = my / r.mass_kg;
+            mp.lcg = mx / r.mass_kg;
+        }
+        let rule = IntegrationRule::for_stations(&hull.stations());
         let mut world = ShipWorld::at_equilibrium(
             hull,
             mp,
             RHO_SEAWATER,
             1.0 / 120.0,
-            IntegrationRule::Simpson,
+            rule,
         )
         .map_err(|e| format!("Равновесие: {e}"))?;
         let mass = world.mass.mass;
@@ -1158,6 +2194,43 @@ impl ShipSim {
         world.damping.linear.y = mass * 0.5;
         world.damping.angular =
             shipyard_core::hydrostatics::Vec3::new(mass * 25.0, mass * 25.0, mass * 10.0);
+        if r.hull_resistance {
+            world.enable_hull_resistance().map_err(|e| format!("Сопротивление корпуса: {e}"))?;
+            if r.wave_drag {
+                world.enable_wave_drag().map_err(|e| format!("Сопротивление волн: {e}"))?;
+            }
+        }
+        if r.wave_side {
+            world.wave_side = Some(shipyard_core::simulation::WaveSideLoad::from_hull(
+                &world.hull, &world.plane_now(),
+            ).map_err(|e| format!("Боковая нагрузка от волн: {e}"))?);
+        }
+        if r.maneuvering {
+            world.enable_maneuvering();
+            if r.propeller {
+                world.enable_propeller();
+            }
+        }
+        if r.added_inertia {
+            world.enable_added_inertia();
+        }
+        if r.editable_drives && r.propeller {
+            world.enable_installed_drives();
+        }
+        if r.port_trial {
+            world.enable_port_trial();
+        }
+        if r.bar_trial {
+            world.bar_trial = Some(shipyard_core::simulation::BarTrial::new(
+                &world.hull, &world.body, world.origin_world(), world.water_level,
+            ));
+        }
+        if r.storm_trial {
+            world.slam_monitor = Some(shipyard_core::simulation::SlamMonitor::new(&world.hull));
+            if r.slam_loads && !world.hull.block_hull && world.hull.lofted_shell != Some(false) {
+                world.slam_loads = Some(shipyard_core::simulation::SlamLoads::new(&world.hull));
+            }
+        }
         if let Some(fj) = &r.flooding_json {
             let net: FloodingNetwork =
                 serde_json::from_str(fj).map_err(|e| format!("JSON графа затопления: {e}"))?;
@@ -1210,8 +2283,11 @@ impl ShipSim {
     // (документированный allow, как neg_cmp в ПАКЕТЕ 006).
     #[allow(clippy::chunks_exact_to_as_chunks)]
     fn mesh_from_hull(hull: &Hull, samples: i64) -> Option<Gd<ArrayMesh>> {
-        let m = loft(hull, samples.max(3) as usize).ok()?;
+        Self::array_mesh(shipyard_core::geometry::loft_skin(hull, samples.max(3) as usize).ok()?, Some(hull))
+    }
 
+    #[allow(clippy::chunks_exact_to_as_chunks)]
+    fn array_mesh(m: shipyard_core::geometry::LoftMesh, hull: Option<&Hull>) -> Option<Gd<ArrayMesh>> {
         // Вершины в Godot-осях: (X, Z, −Y).
         let verts: Vec<Vector3> = m
             .vertices
@@ -1238,15 +2314,36 @@ impl ShipSim {
             let n = norms[i];
             normals.push(if n.length_squared() > 1e-20 { n.normalized() } else { Vector3::UP });
         }
-        // Godot: передняя грань — clockwise. Лофт CCW → меняем порядок (a, c, b).
-        for t in m.indices.chunks_exact(3) {
-            indices.push(t[0] as i32);
-            indices.push(t[2] as i32);
-            indices.push(t[1] as i32);
+        // Duplicate only aluminium faces so their alloy marker never bleeds into steel.
+        let mut uv = godot::builtin::PackedVector2Array::new();
+        let painted = hull.filter(|h| h.sheets.values().any(|v| v.0==2));
+        if painted.is_some() {
+            for _ in &verts { uv.push(Vector2::ZERO); }
+        }
+        for (face,t) in m.indices.chunks_exact(3).enumerate() {
+            let aluminum = painted.is_some_and(|h| {
+                let t=m.sources.get(face).map(|a|a.as_slice()).unwrap_or(t);
+                let n = h.frames[0].section.len();
+                let a = t[0] as usize;
+                let key = a/n*11 + ((a%n) >> h.lofted_refinements.unwrap_or(0));
+                a/n != t[2] as usize/n && h.sheets.get(&key).is_some_and(|s| s.0==2)
+            });
+            for id in [t[0],t[2],t[1]] {
+                if aluminum {
+                    indices.push(vertices.len() as i32);
+                    vertices.push(verts[id as usize]);
+                    let normal = normals[id as usize];
+                    normals.push(normal);
+                    uv.push(Vector2::RIGHT);
+                } else {
+                    indices.push(id as i32);
+                }
+            }
         }
 
         let mut arrays: Array<Variant> = Array::new();
         arrays.resize_default(ARRAY_MAX);
+        if painted.is_some() { arrays.set(ARRAY_TEX_UV, &uv.to_variant()); }
         let v_verts = vertices.to_variant();
         let v_norms = normals.to_variant();
         let v_idx = indices.to_variant();

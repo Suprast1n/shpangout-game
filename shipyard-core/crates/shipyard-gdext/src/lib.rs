@@ -3,6 +3,7 @@
 use godot::prelude::*;
 
 mod ship_body;
+mod storm_comparison;
 
 struct ShipyardExtension;
 

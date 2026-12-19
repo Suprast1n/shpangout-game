@@ -1,0 +1,109 @@
+extends Node3D
+## Один меш Rust используется на верстаке, на воде и для коллизии игрока.
+var meshes: Array[Mesh] = []
+var hatches := {}
+
+static func hatch_id(index: int) -> int:
+	# Отдельный диапазон от индексов стен и штатных деталей.
+	return -1000001-index
+
+func sync_hatches(openings: Array) -> void:
+	for o in openings:
+		if o.get("profile_hatch")==null:
+			continue
+		var id := hatch_id(int(o.profile_hatch))
+		if hatches.has(id):
+			var leaf: Dictionary=hatches[id]
+			leaf.open=bool(o.open)
+			leaf.pivot.basis=Basis(leaf.axis,deg_to_rad(100.) if leaf.open else 0.)
+
+
+const CAMBER_HANDLE := 100
+const MAX_PROFILE_POINTS := 17
+
+static func controls(d: Dictionary) -> Array:
+	var profile: Array=d.get("profile",[])
+	return profile if not profile.is_empty() else [[0.0,d.edge_z[0]],[0.5,d.edge_z[1]],[1.0,d.edge_z[2]]]
+
+static func _slope(points: Array,i: int) -> float:
+	var p: Array = points[i]
+	if i==0:
+		return (points[1][1]-p[1])/(points[1][0]-p[0])
+	var h0: float = p[0]-points[i-1][0]
+	var d0: float = (p[1]-points[i-1][1])/h0
+	if i+1==points.size():
+		return d0
+	var h1: float = points[i+1][0]-p[0]
+	var d1: float = (points[i+1][1]-p[1])/h1
+	if d0*d1<=0.0:
+		return 0.0
+	var a := 2.0*h1+h0
+	var b := h1+2.0*h0
+	return (a+b)/(a/d0+b/d1)
+
+static func edge_height(d: Dictionary,x: float) -> float:
+	var u := clampf((x-d.x[0])/(d.x[1]-d.x[0]),0.0,1.0)
+	var points := controls(d)
+	var i := 0
+	while i+1<points.size()-1 and u>points[i+1][0]:
+		i+=1
+	var a: Array = points[i]
+	var b: Array = points[i+1]
+	var h: float = b[0]-a[0]
+	var t: float = (u-a[0])/h
+	if d.get("straight",false):
+		return lerpf(a[1],b[1],t)
+	var m0 := _slope(points,i)
+	var m1 := _slope(points,i+1)
+	return a[1]+t*((b[1]-a[1])*(3.0-2.0*t)*t+h*(1.0-t)*(m0*(1.0-t)-m1*t))
+
+# Оценка для меток чертежа и начальной точки игрока. Сам контакт идёт по мешу.
+static func height(d: Dictionary, x: float, y: float=0.0) -> float:
+	var side := clampf(2.0*y/d.width,-1.0,1.0)
+	return edge_height(d,x)+d.camber*(1.0-side*side)
+
+func rebuild(design: Dictionary, json: String, ship: Node) -> void:
+	meshes.clear()
+	hatches.clear()
+	for child in get_children():
+		remove_child(child)
+		child.queue_free()
+	var decks: Array=design.get("decks",[])
+	for i in decks.size():
+		var m: Mesh = ship.deck_mesh(json,i)
+		meshes.append(m)
+		if m==null:
+			continue
+		var node := MeshInstance3D.new()
+		node.name="Deck%d" % i
+		node.mesh=m
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color=Color("a3a097") if i%2==0 else Color("8ba3ae")
+		mat.metallic=0.13
+		mat.roughness=0.78
+		node.material_override=mat
+		add_child(node)
+		if not decks[i].has("hatch"):
+			continue
+		var hatch_mesh: Mesh=ship.deck_hatch_mesh(json,i)
+		if hatch_mesh==null:
+			continue
+		var d: Dictionary=decks[i]
+		var h: Dictionary=d.hatch
+		var x: float=h.x[0]
+		var a:=Vector3(x,height(d,x,h.y[1]),-float(h.y[1]))
+		var b:=Vector3(x,height(d,x,h.y[0]),-float(h.y[0]))
+		var pivot:=Node3D.new()
+		pivot.name="DeckHatch%d" % i
+		add_child(pivot)
+		pivot.position=a
+		var lid:=MeshInstance3D.new()
+		lid.mesh=hatch_mesh
+		pivot.add_child(lid)
+		lid.position=-a
+		var finish:=StandardMaterial3D.new()
+		finish.albedo_color=Color("51656a")
+		finish.metallic=0.38
+		finish.roughness=0.62
+		lid.material_override=finish
+		hatches[hatch_id(i)]={"pivot":pivot,"axis":(b-a).normalized(),"mesh":lid,"open":false}

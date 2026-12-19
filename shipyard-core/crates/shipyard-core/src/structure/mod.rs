@@ -11,6 +11,10 @@
 //! * `σ_палуба = −M/Z_палуба`, `σ_киль = +M/Z_киль`, растяжение положительно.
 
 mod beam;
+mod framing;
+#[cfg(test)]
+mod framing_tests;
+pub use framing::MemberCheck;
 mod section;
 
 pub use beam::{

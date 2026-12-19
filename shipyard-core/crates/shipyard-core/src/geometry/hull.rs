@@ -60,22 +60,106 @@ impl Frame {
 /// Корпус однокорпусного судна (MVP).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Hull {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub outlines: std::collections::BTreeMap<usize, super::Outline>,
+    #[serde(default, skip_serializing_if = "is_fresh")]
+    pub steel_wear: u8,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub sheets: std::collections::BTreeMap<usize, (usize, f64)>,
     pub name: String,
     /// Шпангоуты, отсортированы по возрастанию `station`.
     pub frames: Vec<Frame>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<super::Part>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workbench: Option<super::Workbench>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub block_hull: bool,
+    /// None — старый чертёж, Some(false) — каркас, Some(true) — стальная оболочка.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lofted_shell: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lofted_stringers: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub profiled_keel: bool,
+    /// Число делений сетки контура пополам; сечения сохраняют соответствие.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lofted_refinements: Option<u8>,
+    /// Два цвета: верх корпуса и подводная часть. Не участвуют в физике.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_paint: Option<[String; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decks: Vec<super::Deck>,
+    /// Водоотводные створки в низких фальшбортах плоских открытых настилов.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deck_scuppers: bool,
 }
 
+fn is_fresh(wear: &u8) -> bool {
+    *wear == 0
+}
 impl Hull {
     pub fn new(name: impl Into<String>, mut frames: Vec<Frame>) -> Self {
         frames.sort_by(|a, b| a.station.total_cmp(&b.station));
         Self {
             name: name.into(),
             frames,
+            parts: Vec::new(),
+            workbench: None,
+            block_hull: false,
+            lofted_shell: None,
+            lofted_stringers: false,
+            profiled_keel: false,
+            steel_wear: 0,
+            outlines: Default::default(),
+            sheets: Default::default(),
+            lofted_refinements: None,
+            shell_paint: None,
+            decks: Vec::new(),
+            deck_scuppers: false,
         }
     }
 
     /// Проверка чертежа. Ошибки формулируются так, чтобы UI показал их человеку.
     pub fn validate(&self) -> Result<()> {
+        if self.outlines.iter().any(|(key, o)| {
+            self.lofted_shell != Some(true)
+                || key / 11 >= self.frames.len().saturating_sub(1)
+                || key % 11 == 5
+                || self.sheets.get(key).is_some_and(|s| s.1 == 0.)
+                || !o.valid()
+        }) {
+            return Err(CoreError::Invalid(
+                "нужен выпуклый лист и вырез строго внутри него",
+            ));
+        }
+        if self.steel_wear > 100 {
+            return Err(CoreError::Invalid("износ от 0 до 100"));
+        }
+        if self.sheets.iter().any(|(key, (mat, mm))| {
+            self.lofted_shell != Some(true)
+                || key / 11 >= self.frames.len().saturating_sub(1)
+                || key % 11 == 5
+                || !(1..=2).contains(mat)
+                || !(0.0..=100.).contains(mm)
+        }) {
+            return Err(CoreError::Invalid("некорректная обшивка"));
+        }
+        if self.shell_paint.as_ref().is_some_and(|paint| {
+            paint
+                .iter()
+                .any(|c| c.len() != 6 || !c.bytes().all(|b| b.is_ascii_hexdigit()))
+        }) {
+            return Err(CoreError::Invalid(
+                "цвет корпуса должен содержать шесть цифр RGB",
+            ));
+        }
+        if let Some(w) = &self.workbench {
+            w.validate()?;
+        }
+        for part in &self.parts {
+            part.validate()?;
+        }
         if self.frames.len() < 2 {
             return Err(CoreError::TooFewPoints {
                 need: 2,
@@ -86,6 +170,24 @@ impl Hull {
             if !(w[1].station > w[0].station) {
                 return Err(CoreError::StationsNotSorted);
             }
+        }
+        if self.lofted_shell.is_some()
+            && (self.block_hull
+                || self.lofted_refinements.unwrap_or(0) > 2
+                || self.frames.len() > 128
+                || self.frames[0].section.len() > 64
+                || self.frames.iter().any(|f| {
+                    f.section.len() != self.frames[0].section.len()
+                        || f.section.len() < 3
+                        || !f.station.is_finite()
+                        || !f.plate_thickness.is_finite()
+                        || super::signed_area(&f.section) <= 1e-8
+                        || !super::shell::simple_ring(&f.section)
+                }))
+        {
+            return Err(CoreError::Invalid(
+                "контур должен быть замкнутым, без самопересечений",
+            ));
         }
         for f in &self.frames {
             if f.section.len() < 3 {
@@ -106,7 +208,7 @@ impl Hull {
                 ));
             }
         }
-        Ok(())
+        self.check_decks()
     }
 
     pub fn stations(&self) -> Vec<f64> {
@@ -182,7 +284,9 @@ impl Hull {
     }
 
     pub fn from_json(s: &str) -> serde_json::Result<Self> {
-        serde_json::from_str(s)
+        let mut hull: Self = serde_json::from_str(s)?;
+        hull.rebuild_blocks().map_err(serde::de::Error::custom)?;
+        Ok(hull)
     }
 }
 
