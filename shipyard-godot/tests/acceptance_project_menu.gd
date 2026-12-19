@@ -3,6 +3,7 @@ extends Node
 const MENU := "res://scenes/main_menu.tscn"
 const EDITOR := "res://scenes/editor.tscn"
 var ok := true
+const Sleeves := preload("res://scripts/player_sleeves.gd")
 const Appearance := preload("res://scripts/player_appearance.gd")
 const HullCard := preload("res://scripts/menu_hull_card.gd")
 var backup: Dictionary = {}
@@ -54,13 +55,26 @@ func exercise() -> void:
 	menu.get_node("%Appearance").pressed.emit()
 	var dialog: Control=menu.appearance
 	await settle()
-	check(dialog.visible and dialog.options.item_count==4 and Appearance.current()==0,
-		"appearance opens with four selectable 3D outfits, default shipwright")
+	check(dialog.visible and dialog.options.item_count==8 and Appearance.current()==0,
+		"appearance opens with eight selectable 3D outfits, default shipwright")
 	dialog.options.select(1)
 	dialog.options.item_selected.emit(1)
 	check(dialog.model.get_child_count()>20 and dialog.pending==1,"selecting a kit changes the 3D preview")
 	dialog.cancel_button.pressed.emit()
 	check(Appearance.current()==0,"cancel does not change player preference")
+	for i in range(4,8):
+		menu.get_node("%Appearance").pressed.emit()
+		dialog.options.select(i)
+		dialog.options.item_selected.emit(i)
+		var kit: Dictionary=Appearance.KITS[i]
+		check(dialog.model.name==kit.id and dialog.model.get_child_count()>20
+			and dialog.description.text==kit.detail,"distinct outfit preview: "+str(kit.id))
+		dialog.get_ok_button().pressed.emit()
+		var sleeve := Sleeves.new()
+		add_child(sleeve)
+		check(Appearance.current()==i and sleeve.kit.id==kit.id and sleeve.kit.coat==kit.coat,
+			"chosen outfit supplies first-person sleeve: "+str(kit.id))
+		sleeve.free()
 	menu.get_node("%Appearance").pressed.emit()
 	dialog.options.select(2)
 	dialog.options.item_selected.emit(2)

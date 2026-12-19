@@ -42,6 +42,26 @@ func tower_footings_are_seated(slip: Node3D) -> bool:
 	return true
 
 
+func spectators_stay_on_shore(slip: Node3D) -> bool:
+	var crowd = slip.spectators
+	if crowd.pens.size()<3 or crowd.feet.size()<24 or crowd.get_child_count()!=3:
+		return false
+	var kept_clear: Array[Rect2] = []
+	for areas in [slip.stock.pads,slip.stock.service_lanes,slip.yard_detail.landing_drives,
+			slip.riverbank.gate_lanes,slip.riverbank.workshop_drives]:
+		kept_clear.append_array(areas)
+	for pen in crowd.pens:
+		if not slip.walk.blockers.has(pen) or kept_clear.any(func(area: Rect2): return area.intersects(pen)):
+			return false
+	for person in crowd.feet:
+		var point := Vector2(person.x,person.z)
+		if not crowd.pens.any(func(pen: Rect2): return pen.has_point(point)):
+			return false
+		if not is_equal_approx(person.y,slip.walk.ground(point)+0.015):
+			return false
+	return true
+
+
 func foundations_have_cast_concrete(slip: Node3D) -> bool:
 	if slip.foundations.get_child_count()!=6:
 		return false
@@ -258,6 +278,13 @@ func exercise() -> void:
 		"actual shore and two wide wooden ways at the same scale")
 	check(slip.portal.paired_spans==2 and slip.portal.stairs_count==2 and slip.portal.tower_count>=15 and
 		slip.portal.member_count>200 and slip.portal.get_child_count()<=6,"two laced bays and stairs rendered in a few batches")
+	check(spectators_stay_on_shore(slip),"16 m: bank spectators stand on land, outside both ways and access paths")
+	var small_crowd: int=slip.spectators.feet.size()
+	var resting_arm: Transform3D=slip.spectators.wave_transforms(0,slip.spectators.launch_progress)[0]
+	slip.spectators.pose(0.55)
+	check(not resting_arm.is_equal_approx(slip.spectators.wave_transforms(0,slip.spectators.launch_progress)[0]),
+		"some spectators wave during the slide")
+	slip.spectators.pose(0.0)
 	check(foundations_have_cast_concrete(slip),"16 m: material covers all foundation faces and caps")
 	small_reserve=slip.yard_reserve
 	check(small_reserve.x>slip.bounds.size.x and small_reserve.y>slip.bounds.size.z,"small hull gets room to prepare around it")
@@ -375,6 +402,8 @@ func exercise() -> void:
 	var almost: Transform3D=trial.hull.global_transform
 	check(almost.origin.distance_to(slip.rest_world.origin)<0.02 and almost.basis.is_equal_approx(slip.rest_world.basis),"cinematic approaches equilibrium pose before handoff")
 	slip._process(0.02)
+	check(slip.spectators.visible and slip.spectators.launch_progress==1.0 and resting_arm.is_equal_approx(slip.spectators.wave_transforms(0,slip.spectators.launch_progress)[0]),
+		"crowd remains on the shore and waves settle after launch")
 	check(slip.phase==Slipway.Phase.AFLOAT and trial.hull.transform==slip.rest_local and trial.get_node("HUD").visible,
 		"exact handoff transform; regular trial controls restored")
 	check(not fx.slide_audio.playing and fx.foam.visible and contact==fx.contact_point and fx.contact_count==1,
@@ -414,6 +443,8 @@ func exercise() -> void:
 	var dry_liner: AABB=trial.hull.global_transform*slip.bounds
 	check(slip.portal.y_top>dry_liner.end.y and slip.portal.lower_girder_depth>=5.0,
 		"deep overhead girder clears the full hull")
+	check(spectators_stay_on_shore(slip) and slip.spectators.feet.size()>small_crowd,
+		"270 m: larger groups without blocking either slip or the workshop road")
 	check(foundations_have_cast_concrete(slip),"270 m: concrete does not revert to a flat material")
 	check(tower_footings_are_seated(slip),"liner: 132 separate pedestals meet the steel and level concrete strips")
 	check(not slip.has_node("RemovableScaffolding"),"shipbuilding scaffold is already cleared before launch preview")

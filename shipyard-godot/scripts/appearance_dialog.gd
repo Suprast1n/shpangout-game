@@ -101,8 +101,8 @@ func _ready() -> void:
 	caption.modulate=Color("#dba67e")
 	caption.add_theme_font_size_override("font_size",14)
 	column.add_child(caption)
-	options.custom_minimum_size.y=158
-	options.add_theme_constant_override("v_separation",11)
+	options.custom_minimum_size.y=218
+	options.add_theme_constant_override("v_separation",6)
 	for kit in Appearance.KITS:
 		options.add_item(kit.name)
 	options.item_selected.connect(show_kit)

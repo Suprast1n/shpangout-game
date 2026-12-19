@@ -13,6 +13,7 @@ const Ground := preload("res://scripts/yard_ground.gd")
 const YardDetail := preload("res://scripts/yard_detail.gd")
 const Riverbank := preload("res://scripts/shipyard_riverbank.gd")
 const LaunchEffects := preload("res://scripts/slipway_effects.gd")
+const LaunchSpectators := preload("res://scripts/launch_spectators.gd")
 const YardConcrete := preload("res://shaders/yard_concrete.gdshader")
 const SLOPE := 0.075
 const INCLINE := atan(SLOPE)
@@ -33,6 +34,7 @@ var elapsed := 0.0
 var cradle := Node3D.new()
 var standing_ways := Node3D.new()
 var effects := LaunchEffects.new()
+var spectators := LaunchSpectators.new()
 var portal := Gantry.new()
 var stock := Stock.new()
 var riverbank := Riverbank.new()
@@ -261,8 +263,26 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 		walk.blockers.append(Rect2(Vector2(sign_position.x-0.85,sign_position.z-1.42),Vector2(1.7,2.84)))
 	for route in portal.stair_routes:
 		walk.add_stair(route)
+	_place_spectators(length,xmax,shoulders)
 	var sign_left := yard_detail.sign_centers[0]
 	walk.setup(Vector2(sign_left.x+2.35,sign_left.z-3.20),maxf(1300.0,length*7.0))
+
+
+func _place_spectators(length: float, xmax: float, shoulders: PackedVector3Array) -> void:
+	var keep_clear: Array[Rect2] = []
+	for areas in [stock.pads,stock.service_lanes,yard_detail.landing_drives,
+			riverbank.gate_lanes,riverbank.workshop_drives,walk.blockers]:
+		keep_clear.append_array(areas)
+	for i in shoulders.size():
+		var bank := shoulders[i]
+		var path_z := bank.x+bank.z*6.6
+		keep_clear.append(Rect2(Vector2(coast_x,path_z-3.45),Vector2(xmax-coast_x,6.9)))
+		var foot := portal.stair_feet[i]
+		keep_clear.append(Rect2(Vector2(foot.x-5.0,foot.z-3.0),Vector2(12.0,6.0)))
+	spectators.name="LaunchSpectators"
+	add_child(spectators)
+	spectators.populate(coast_x,SLOPE,xmax,length,shoulders,keep_clear,walk.ground)
+	walk.blockers.append_array(spectators.pens)
 
 
 func _grow_berms(xmax: float, shoulders: PackedVector3Array, soils: Array[ShaderMaterial]) -> void:
@@ -403,6 +423,7 @@ func _process(delta: float) -> void:
 		return
 	var previous := hull.global_transform
 	elapsed=minf(duration,elapsed+delta)
+	spectators.pose(elapsed/duration)
 	if elapsed>=duration:
 		hull.transform=rest_local
 		effects.observe(previous,hull.global_transform,1.0)
@@ -435,6 +456,7 @@ func finish(skipped := true) -> void:
 	phase=Phase.AFLOAT
 	skipped_launch=skipped
 	effects.stop(skipped)
+	spectators.pose(1.0)
 	hull.transform=rest_local
 	cradle.hide()
 	controls.hide()
