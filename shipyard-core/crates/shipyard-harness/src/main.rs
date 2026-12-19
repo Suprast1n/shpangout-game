@@ -74,6 +74,20 @@ fn main() {
 
     {
         use shipyard_core::hydrostatics::Vec3;
+        use shipyard_core::simulation::{PortTrial, RigidBody6};
+        let h = barge();
+        let mut b = RigidBody6::new(120_000.,Vec3::repeat(100_000.));
+        let p = PortTrial::new(&h,&b,Vec3::zeros());
+        // От стенки оставлено 0.20 м: 0.25 м сжатия, сближение 0.10 м/с.
+        b.position.y=p.quay_y-3.0-0.20;
+        b.velocity.y=0.10;
+        let (f, yaw)=p.contact(&b,b.position);
+        add("Порт", "Сжатие кранца при сближении", "Н",f.y,-270_600.,1e-7);
+        add("Порт", "Момент параллельного касания", "Н·м",yaw,0.,1e-7);
+    }
+
+    {
+        use shipyard_core::hydrostatics::Vec3;
         use shipyard_core::simulation::{InstalledDrive,Propeller};
         let propeller = Propeller {
             center: Vec3::new(-8.,2.,1.), diameter: 2., max_thrust: 15_744.,

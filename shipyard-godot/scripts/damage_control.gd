@@ -24,6 +24,8 @@ const LoftVolume := preload("res://scripts/loft_volume.gd")
 const MESH_SAMPLES := 24
 const Slipway := preload("res://scripts/slipway.gd")
 var slipway: Slipway
+var harbor: Node3D
+var _trial_column: VBoxContainer
 var river_camera: Camera3D
 var river_trial_view := CheckButton.new()
 var yard_trial_walk := Button.new()
@@ -155,6 +157,9 @@ func _ready() -> void:
 	_build_compartment_rows()
 	_update_hud()
 
+	var port_report: Dictionary=JSON.parse_string(ship.port_trial_report())
+	if not port_report.is_empty():
+		_setup_harbor(port_report)
 	if TrialSession.start_slipway and not resuming:
 		_setup_slipway(design)
 	elif resuming:
@@ -166,8 +171,34 @@ func _ready() -> void:
 	elif TrialSession.start_onboard:
 		onboard.request_start()
 	TrialSession.start_slipway = false
+	TrialSession.start_port = false
 	TrialSession.start_onboard = false
 	TrialSession.start_deck = -1
+
+func _setup_harbor(report: Dictionary) -> void:
+	harbor=preload("res://scripts/harbor_trial.gd").new()
+	harbor.name="HarborTrial"
+	add_child(harbor)
+	harbor.build(report)
+	var camera := $Camera
+	harbor.bind_map(_trial_column,camera)
+	passing.menu.hide()
+	inside.button.toggled.connect(func(on: bool):
+		if on and harbor.map_button.button_pressed:
+			harbor.map_button.button_pressed=false)
+	var length: float=report.length
+	camera.distance=maxf(28.0,length*1.14)
+	camera.max_distance=maxf(210.0,length*3.0)
+	camera.far=maxf(camera.far,length*9.0+350.0)
+	camera.yaw=-1.05
+	camera.pitch=0.56
+	var size:=maxf(512.0,10.5*length+120.0)
+	ocean.mesh.size=Vector2(size,size)
+	ocean.mesh.material.set_shader_parameter("yard_ripple",true)
+	ocean.mesh.material.set_shader_parameter("deep_color",Color(0.026,0.091,0.131))
+	ocean.mesh.material.set_shader_parameter("shallow_color",Color(0.07,0.20,0.22))
+	_update_hud()
+
 
 func _setup_slipway(design: Dictionary) -> void:
 	ship.process_mode=Node.PROCESS_MODE_DISABLED
@@ -286,7 +317,11 @@ func _start_new() -> bool:
 	if json.is_empty():
 		json = FileAccess.get_file_as_string("res://blueprints/barge.json")
 	var custom := not TrialSession.blueprint.is_empty()
-	var loaded: bool = ship.load_trial_design(json) if custom else ship.load_blueprint(json, 123000.0, 1.5)
+	var loaded: bool
+	if custom:
+		loaded=ship.load_port_design(json) if TrialSession.start_port else ship.load_trial_design(json)
+	else:
+		loaded=ship.load_blueprint(json,123000.0,1.5)
 	if not loaded:
 		return false
 	var net_json := FileAccess.get_file_as_string("res://blueprints/barge_flooding.json")
@@ -410,6 +445,8 @@ func _physics_process(_delta: float) -> void:
 		_sync_debris()
 
 func _walk_visibility(walking: bool) -> void:
+	if walking and harbor:
+		harbor.map_button.set_pressed_no_signal(false)
 	if walking and river_camera:
 		river_trial_view.set_pressed_no_signal(false)
 		slipway.river_view.set_pressed_no_signal(false)
@@ -558,6 +595,7 @@ func _build_trial_controls() -> void:
 	$HUD.add_child(panel)
 	var column := VBoxContainer.new()
 	panel.add_child(column)
+	_trial_column=column
 	var row := HBoxContainer.new()
 	column.add_child(row)
 	save_button.text = "Сохранить"
@@ -801,6 +839,9 @@ func _update_hud() -> void:
 		return
 	var gm: float = h.get("gm_fluid_m", 0.0)
 	var txt := "[color=#95D8ED][b]ИСПЫТАНИЕ СУДНА[/b][/color]\n"
+	if harbor:
+		var port: Dictionary=JSON.parse_string(ship.port_trial_report())
+		txt+=harbor.update_port(port)+"\n\n"
 	txt += "Осадка: %.3f м\n" % h.get("draft_m", 0.0)
 	txt += "Крен: %+.2f°   Дифферент: %+.2f°\n" % [h.get("heel_deg", 0.0), h.get("trim_deg", 0.0)]
 	txt += "GM с водой: [color=%s]%.3f м[/color]\n" % [_gm_color(gm), gm]

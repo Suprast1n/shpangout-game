@@ -24,6 +24,8 @@ pub struct WorldRecipe {
     pub added_inertia: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub editable_drives: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub port_trial: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

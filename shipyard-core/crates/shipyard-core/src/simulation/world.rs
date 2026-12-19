@@ -8,7 +8,7 @@ use super::debris::DebrisField;
 use super::orders::{Order, OrderRecord, ScheduledOrder};
 use super::{
     box_inertia, AddedInertia, FixedClock, HullResistance, InstalledDrive, PassingLoad, PassingMode, PassingTarget, PassingVessel,
-    Propeller, PropellerSample, RigidBody6, Rudder, WaveDrag, Windage,
+    PortTrial, Propeller, PropellerSample, RigidBody6, Rudder, WaveDrag, Windage,
 };
 use crate::error::{CoreError, Result};
 use crate::flooding::{
@@ -140,6 +140,7 @@ pub struct ShipWorld {
     pub propeller: Option<Propeller>,
     pub installed_drives: Option<Vec<InstalledDrive>>,
     pub telegraph: Option<[f64; 3]>,
+    pub port_trial: Option<PortTrial>,
     pub added_inertia: Option<AddedInertia>,
     pub wind_world: Vec3,
     pub windage: Option<Windage>,
@@ -256,6 +257,7 @@ impl ShipWorld {
             propeller: None,
             installed_drives: None,
             telegraph: None,
+            port_trial: None,
             added_inertia: None,
             wind_world: Vec3::zeros(),
             windage: None,
@@ -347,6 +349,7 @@ impl ShipWorld {
             propeller: None,
             installed_drives: None,
             telegraph: None,
+            port_trial: None,
             added_inertia: None,
             wind_world: Vec3::zeros(),
             windage: None,
@@ -1151,6 +1154,10 @@ impl ShipWorld {
         })
     }
 
+    pub fn enable_port_trial(&mut self) {
+        self.port_trial = Some(PortTrial::new(&self.hull, &self.body, self.origin_world()));
+    }
+
     pub fn set_passing(&mut self, mode: PassingMode) -> bool {
         if mode == PassingMode::Stop {
             self.passing = None;
@@ -1285,7 +1292,11 @@ impl ShipWorld {
         let damp_body = Vec3::new(
             -self.damping.angular.x * w_body.x,
             -self.damping.angular.y * w_body.y,
-            -self.damping.angular.z * w_body.z,
+            if self.port_trial.is_some() {
+                -0.08 * self.damping.angular.z * w_body.z
+            } else {
+                -self.damping.angular.z * w_body.z
+            },
         );
         torque += self.body.orientation.transform_vector(&damp_body);
 
@@ -1347,6 +1358,11 @@ impl ShipWorld {
             force += lateral;
             torque.z += yaw;
         }
+        if let Some(port) = &self.port_trial {
+            let (f, m) = port.contact(&self.body, self.origin_world());
+            force += f;
+            torque.z += m + port.crossflow_yaw(&self.body, self.mass.cg().x, self.draft(), self.rho);
+        }
         let before = self.body;
         self.integrate_loaded(dt, force, torque, h.volume);
         if let Some(net) = self.flooding.as_mut().filter(|n| n.inertial && n.spatial) {
@@ -1357,6 +1373,12 @@ impl ShipWorld {
                 local(self.body.angular_velocity),
                 self.mass.cg(),
             );
+        }
+        if self.port_trial.is_some() {
+            let origin = self.origin_world();
+            if let Some(port) = self.port_trial.as_mut() {
+                port.step(port.sample(&self.body, origin), dt);
+            }
         }
         self.clock.tick += 1;
         self.last_hydro = h;
@@ -1417,6 +1439,13 @@ impl ShipWorld {
         if let Some(a) = self.added_inertia {
             for v in [a.sway_kg, a.center_x, a.yaw_center_kg_m2] {
                 h ^= v.to_bits();
+                h = h.wrapping_mul(0x100000001b3);
+            }
+        }
+        if let Some(port) = &self.port_trial {
+            for v in [port.stage as u64, port.dock_time.to_bits(), port.elapsed.to_bits(), u64::from(port.contacts),
+                u64::from(port.touching)] {
+                h ^= v;
                 h = h.wrapping_mul(0x100000001b3);
             }
         }
