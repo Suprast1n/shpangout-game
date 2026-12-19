@@ -556,6 +556,19 @@ impl ShipSim {
         ][..])
     }
 
+    /// Продольная скорость относительно воды без вертикальной качки.
+    #[func]
+    fn forward_water_speed(&self) -> f64 {
+        let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else { return 0.; };
+        let axis = w.body.orientation.transform_vector(&shipyard_core::hydrostatics::Vec3::x());
+        let horizontal = axis.x.hypot(axis.y);
+        if horizontal < 0.1 {
+            0.
+        } else {
+            (w.body.velocity.x * axis.x + w.body.velocity.y * axis.y) / horizontal
+        }
+    }
+
     #[func]
     fn wave_side_load_n(&self) -> f64 {
         self.world.as_ref().and_then(|w| w.wave_side.as_ref()).map_or(0.0, |side| side.last_side_n)

@@ -3,6 +3,7 @@ shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_schlick_ggx;
 
 #include "res://shaders/loft_volume.gdshaderinc"
+#include "res://shaders/bow_wave.gdshaderinc"
 #include "res://shaders/hull_wake.gdshaderinc"
 
 uniform bool inspecting = false;
@@ -145,6 +146,15 @@ void vertex() {
 		normal.x = k * amplitude * sin(psi);
 	}
 	VERTEX.y += h;
+	// Узкие гребни на небольшой лодке не могут быть точно представлены
+	// грубой сеткой океана. Деталь добавляется нормалями в fragment().
+	if (!inspecting && bow_dims.w > 0.001 && bow_dims.x > 1.45 && point.x < wake_coast) {
+		vec2 q = bow_coordinates(point);
+		if (bow_local(q)) {
+			VERTEX.y += bow_elevation(q,1.52)*smoothstep(1.45,3.3,bow_dims.x)
+				*(1.0-smoothstep(wake_coast-1.6,wake_coast,point.x));
+		}
+	}
 	wave_height = h;
 	world_point = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	vec2 across = vec2(-wind_axis.y,wind_axis.x);
@@ -197,6 +207,31 @@ void fragment() {
 		float white = rough_crest_foam(flow,crest,sea_patches.z,gust,pixel_m);
 		ALBEDO = mix(ALBEDO,vec3(0.70,0.79,0.77), min(0.52,white*0.85));
 		ROUGHNESS = mix(ROUGHNESS,0.62,white);
+	}
+	if (!inspecting && bow_dims.w > 0.001 && world_point.x < wake_coast) {
+		vec2 q = bow_coordinates(world_point.xz);
+		if (bow_local(q)) {
+			float w = bow_dims.x;
+			float resolved = 1.0-smoothstep(0.16,1.35,pixel_m/w);
+			float coast_fade = 1.0-smoothstep(wake_coast-1.6,wake_coast,world_point.x);
+			float e = max(0.04,0.15*w);
+			float dx = (bow_elevation(q+vec2(e,0),1.0)-bow_elevation(q-vec2(e,0),1.0))/(2.0*e);
+			float dy = (bow_elevation(q+vec2(0,e),1.0)-bow_elevation(q-vec2(0,e),1.0))/(2.0*e);
+			vec2 ds = (-bow_heading*dx+vec2(-bow_heading.y,bow_heading.x)*dy)
+				*resolved*coast_fade;
+			NORMAL = normalize(NORMAL - (VIEW_MATRIX*vec4(ds.x,0.0,ds.y,0.0)).xyz);
+			vec2 h = bow_profile(q,1.0);
+			vec2 detail = vec2(q.x*1.56 + sim_time*2.00,abs(q.y)*3.02)/max(w,0.38);
+			float streaks = wake_noise(detail)*0.61 + wake_noise(detail*2.35+1.6)*0.39;
+			streaks = mix(streaks,0.52,1.0-resolved);
+			float white = smoothstep(0.50,0.90,h.x)*smoothstep(0.31,0.76,streaks)
+				*bow_dims.w*coast_fade;
+			ALBEDO *= 1.0 + coast_fade*bow_dims.w*(0.29*h.x - 0.35*h.y);
+			ALBEDO = mix(ALBEDO,vec3(0.66,0.78,0.77),min(0.65,white*0.88));
+			float churn = clamp(0.55*h.x*bow_dims.w*coast_fade + 0.62*white,0.0,0.84);
+			ROUGHNESS = mix(ROUGHNESS,0.61,churn);
+			SPECULAR *= 1.0-0.58*churn;
+		}
 	}
 	if (!inspecting && wake_strength > 0.001 && world_point.x < wake_coast) {
 		vec2 trail = hull_wake(world_point.xz);

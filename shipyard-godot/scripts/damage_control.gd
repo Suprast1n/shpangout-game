@@ -39,6 +39,7 @@ var legacy_hull_skin: Material
 var telegraph: VBoxContainer
 var passing := preload("res://scripts/passing_view.gd").new()
 var wake := preload("res://scripts/hull_wake.gd").new()
+var bow_wave := preload("res://scripts/bow_wave.gd").new()
 var slam_spray := preload("res://scripts/slam_spray.gd").new()
 var has_loft_mask := false
 var sea_mask := preload("res://scripts/sea_mask.gd").new()
@@ -122,6 +123,7 @@ func _ready() -> void:
 			sea_mask.build(ship.flood_render_boxes())
 		_sync_sea_mask(true)
 	wake.setup(rings,Slipway.design_bounds(design,hull.mesh),ocean.mesh.material,hull.global_transform)
+	bow_wave.setup(ocean.mesh.material,wake)
 	inside.show_outside_surface(design.get("lofted_shell",false) or design.get("block_hull",false))
 	if design.has("workbench"):
 		var spans := preload("res://scripts/bench/span_mesh.gd").new()
@@ -405,6 +407,12 @@ func _steel_state() -> void:
 		dent=Vector4(p[0],p[1],p[2],minf(2.5,sqrt(float(data.energy_j)/900000.0)))
 	skin_steel.set_shader_parameter("dent",dent)
 
+func _sync_bow_wave() -> void:
+	var afloat := slipway==null or slipway.phase==Slipway.Phase.AFLOAT
+	bow_wave.sync(hull.global_transform,ship.forward_water_speed(),ship.simulation_time(),
+		afloat and not ship.is_broken(),slipway.coast_x if slipway else INF)
+
+
 func _sync_prop_foam() -> void:
 	var mat := ocean.mesh.material as ShaderMaterial
 	var prop: PackedFloat64Array=ship.propeller_report()
@@ -450,6 +458,7 @@ func _process(delta: float) -> void:
 		skip_ticks-=ship.advance_ticks_budgeted(mini(skip_ticks,240),5000)
 		if skip_ticks==0:
 			_update_hud()
+	_sync_bow_wave()
 	# Fast-forward advances the visible hull inside this callback. Bind the
 	# ocean cutout afterwards so it never remains at the previous pose.
 	if has_loft_mask or sea_mask.count > 0:

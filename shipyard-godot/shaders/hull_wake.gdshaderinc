@@ -58,7 +58,7 @@ vec2 hull_wake(vec2 point) {
 	float churn=transom*(1.0-smoothstep(churn_width*0.23,churn_width,y));
 	float rings=0.5+0.5*cos((tail*0.72+y*0.43)/scale-wake_time*(1.2+wake_speed*0.15));
 	rings=mix(rings,0.5,smoothstep(0.22,0.92,detail/scale));
-	float foam=(lead*0.86+fade*arm*0.58+churn*(0.46+0.34*rings))*flecks;
+	float foam=(lead*mix(0.86,0.23,bow_dims.w)+fade*arm*0.58+churn*(0.46+0.34*rings))*flecks;
 	float ripple=fade*(arm*0.24+second*0.34)+churn*rings*0.28;
 	return vec2(foam,ripple)*wake_strength;
 }
