@@ -19,6 +19,11 @@ var _chart_flow := Vector2(INF,INF)
 var orbit: Camera3D
 var basin := Rect2()
 var map_y := 0.0
+const ROPE_LINKS := 8
+const ROPE_NAMES := ["Носовой", "Кормовой"]
+var rope_buttons: Array[Button] = []
+var ropes: Array[Node3D] = []
+var rope_materials: Array[StandardMaterial3D] = []
 
 func build(p: Dictionary) -> void:
 	var a: float=p.x_min
@@ -60,7 +65,12 @@ func build(p: Dictionary) -> void:
 	for i in range(-ceili(half/spacing),ceili(half/spacing)+1):
 		var at:=x+i*spacing
 		_box(self,Vector3(at,water_y+0.4*edge,coast+0.13),Vector3(spacing*0.26,edge*0.95,0.26),rubber)
-		_post(Vector3(at,water_y+edge+0.32,coast-0.7),0.7,0.23,steel,self)
+		if absf(absf(at-x)-0.60*length)>0.56:
+			_post(Vector3(at,water_y+edge+0.32,coast-0.7),0.7,0.23,steel,self)
+	for raw in p.bollards:
+		var bollard := _xyz(raw)
+		_post(bollard-Vector3.UP*0.17,0.58,0.23,steel,self)
+		_post(bollard+Vector3.UP*0.17,0.14,0.32,paint,self)
 	# Складские корпуса, дорожная полоса и ориентиры масштаба за краем
 	# учебной площадки. Их геометрия не влияет на физику воды.
 	for i in 5:
@@ -105,6 +115,85 @@ func bind_current(container: Control,ship: Node) -> void:
 	current_arrows.name="CurrentArrows"
 	add_child(current_arrows)
 	current_arrows.hide()
+
+func bind_moorings(container: Control, ship: Node) -> void:
+	var row := HBoxContainer.new()
+	row.name="PortMooring"
+	container.add_child(row)
+	var mesh := CylinderMesh.new()
+	mesh.top_radius=1.0
+	mesh.bottom_radius=1.0
+	mesh.height=1.0
+	mesh.radial_segments=6
+	for i in 2:
+		var b := Button.new()
+		b.name=["BowMooring","SternMooring"][i]
+		b.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		b.focus_mode=Control.FOCUS_NONE
+		row.add_child(b)
+		rope_buttons.append(b)
+		b.pressed.connect(func():
+			var p: Dictionary=JSON.parse_string(ship.port_trial_report())
+			var lines: Array=p.get("moorings",[])
+			if lines.size()==2:
+				ship.set_port_mooring(i,lines[i].rest==null)
+				update_port(JSON.parse_string(ship.port_trial_report())))
+		var rope := Node3D.new()
+		rope.name=["BowRope","SternRope"][i]
+		add_child(rope)
+		ropes.append(rope)
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode=BaseMaterial3D.SHADING_MODE_UNSHADED
+		rope_materials.append(mat)
+		for j in ROPE_LINKS:
+			var segment := MeshInstance3D.new()
+			segment.mesh=mesh
+			segment.material_override=mat
+			segment.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			rope.add_child(segment)
+		rope.hide()
+
+
+func _xyz(a: Array) -> Vector3:
+	return Vector3(a[0],a[1],a[2])
+
+
+func _update_moorings(p: Dictionary) -> void:
+	var lines: Array=p.get("moorings",[])
+	if lines.size()!=2 or rope_buttons.size()!=2:
+		return
+	for i in 2:
+		var line: Dictionary=lines[i]
+		var secured: bool=line.rest!=null
+		var b := rope_buttons[i]
+		b.disabled=bool(p.broken) or not bool(line.available)
+		b.text="Отдать: %s"%ROPE_NAMES[i].to_lower() if secured else ROPE_NAMES[i]+" трос"
+		if secured:
+			b.tooltip_text="Натяжение %.2f кН. Нажми, чтобы отдать швартов."%(float(line.tension)/1000.0)
+		else:
+			b.tooltip_text="Закрепить у отмеченного причала. Подойди параллельно и сбавь ход."
+		var rope := ropes[i]
+		rope.visible=secured and not bool(p.broken)
+		if not rope.visible:
+			continue
+		var a:=_xyz(line.from)
+		var end:=_xyz(line.to)
+		var distance:=a.distance_to(end)
+		var sag:=minf(0.9,sqrt(maxf(0.0,float(line.rest)-distance)*distance)*0.45)
+		var radius:=clampf(0.0016*float(p.length),0.032,0.16)
+		rope_materials[i].albedo_color=Color("#efbd73") if float(line.tension)>0.1 else Color("#bc9c79")
+		var last:=a
+		for j in ROPE_LINKS:
+			var t:=float(j+1)/ROPE_LINKS
+			var point:=a.lerp(end,t)-Vector3.UP*(4.0*t*(1.0-t)*sag)
+			var delta:=point-last
+			var segment: MeshInstance3D=rope.get_child(j)
+			segment.visible=delta.length_squared()>0.00001
+			if segment.visible:
+				var basis:=Basis(Quaternion(Vector3.UP,delta.normalized()))
+				segment.transform=Transform3D(basis.scaled_local(Vector3(radius,delta.length()+radius*0.4,radius)),(last+point)*0.5)
+			last=point
+
 
 func _update_current(p: Dictionary) -> String:
 	if not flow_ship:
@@ -244,12 +333,13 @@ func _mark(parent: Node3D, name_text: String, at: Vector3, color: Color) -> void
 func update_port(p: Dictionary) -> String:
 	if p.is_empty():
 		return ""
+	_update_moorings(p)
 	if p.broken:
 		return "[color=#eb8b7b]Портовая проба прервана[/color]"
 	var phase:=int(p.stage)
 	turn_buoys.visible=phase<=1
 	berth_buoys.visible=phase!=1
-	var title: String=["1/3 · Отход от причала","2/3 · Разворот в бассейне","3/3 · Возврат к причалу","Швартовка засчитана"][phase]
+	var title: String=["1/3 · Отход от причала","2/3 · Разворот в бассейне","3/3 · Возврат к причалу","Подход к причалу засчитан"][phase]
 	var task: String=["Отойди от стенки не менее чем на %.1f м или выйди вдоль неё."%p.turn_gap,
 		"Разверни нос в обратную сторону на свободной воде.",
 		"Вернись к отметкам. Выровняй борт и держи ход ниже %.2f уз."%(p.dock_speed*1.943844),
@@ -261,4 +351,11 @@ func update_port(p: Dictionary) -> String:
 	line+=" · %d:%02d" % [floori(seconds/60.0),seconds%60]
 	if phase==2 and float(p.hold)>0.0:
 		line+="\nУдерживай: %.1f / %.1f с" % [p.hold,p.done_hold]
+	var lines: Array=p.get("moorings",[])
+	if lines.size()==2 and (lines[0].rest!=null or lines[1].rest!=null):
+		var loads: Array[String]=[]
+		for i in 2:
+			if lines[i].rest!=null:
+				loads.append("%s %.2f кН"%[ROPE_NAMES[i],float(lines[i].tension)/1000.0])
+		line+="\nШвартовы: "+" · ".join(loads)
 	return line+_update_current(p)

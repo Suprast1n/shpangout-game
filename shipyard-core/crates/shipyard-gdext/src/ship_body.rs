@@ -728,6 +728,15 @@ impl ShipSim {
     }
 
     #[func]
+    fn set_port_mooring(&mut self, end: i64, secure: bool) -> bool {
+        let Ok(end) = usize::try_from(end) else { return false; };
+        let Some(w) = self.world.as_mut() else { return false; };
+        if !w.set_port_mooring(end, secure) { return false; }
+        self.record_input(ReplayInput::PortMooring { end, secure });
+        true
+    }
+
+    #[func]
     fn port_trial_report(&self) -> GString {
         let Some(w) = self.world.as_ref() else { return "{}".into(); };
         let Some(p) = &w.port_trial else { return "{}".into(); };
@@ -735,6 +744,12 @@ impl ShipSim {
         let cfg = p.configured_current();
         let flow = p.current_at(w.body.position);
         let water_speed = w.velocity_through_water();
+        let godot = |v: shipyard_core::hydrostatics::Vec3| [v.x,v.z,-v.y];
+        let bollards = p.mooring_bollards(w.water_level).map(godot);
+        let lines = p.mooring_samples(&w.body,w.origin_world(),w.water_level).map(|s| serde_json::json!({
+            "from":godot(s.fairlead), "to":godot(s.bollard), "rest":s.rest_length,
+            "tension":s.tension,"available":s.available,
+        }));
         let data = serde_json::json!({
             "berth_x":p.berth_x, "x_min":p.x_min, "x_max":p.x_max,
             "shore_z":-p.quay_y, "outer_z":-p.y_min,
@@ -746,7 +761,7 @@ impl ShipSim {
             "dock_speed":shipyard_core::simulation::DOCK_SPEED,
             "broken":w.debris.is_some(), "water_y":w.water_level,
             "current_setting":[cfg.x,-cfg.y], "current_here":[flow.x,-flow.y],
-            "through_water":water_speed.x.hypot(water_speed.y)
+            "through_water":water_speed.x.hypot(water_speed.y), "bollards":bollards, "moorings":lines
         });
         GString::from(data.to_string().as_str())
     }

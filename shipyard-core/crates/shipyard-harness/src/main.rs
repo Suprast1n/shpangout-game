@@ -95,6 +95,34 @@ fn main() {
     }
 
     {
+        let mut w = ShipWorld::at_equilibrium(
+            barge(), MassProperties::new(mass(), KG), RHO_SEAWATER, 1. / 120., RULE,
+        ).expect("равновесие баржи");
+        w.enable_port_trial();
+        assert!(w.set_port_mooring(0, true));
+        let p = w.port_trial.as_ref().expect("порт");
+        let before = p.mooring_samples(&w.body, w.origin_world(), w.water_level)[0];
+        let axis = (before.bollard - before.fairlead).normalize();
+        let static_tension = before.tension;
+        add("Швартов", "Слабина при креплении", "Н", static_tension, 0., 1e-12);
+        // Увели точку крепления на 18 см вдоль троса. После
+        // заданных 6 см слабины остаётся 12 см растяжения.
+        w.body.position -= axis * 0.18;
+        let rate_zero_force = p.mooring_load(&w.body, w.origin_world(), w.water_level).0;
+        add("Швартов", "Растяжение 12 см при нулевой скорости", "Н",
+            rate_zero_force.dot(&axis), 26_568., 1e-7);
+        w.body.velocity = axis * 0.03; // к тумбе, трос укорачивается
+        let (force, torque) = p.mooring_load(&w.body, w.origin_world(), w.water_level);
+        add("Швартов", "Демпфер при сближении 3 см/с", "Н", force.dot(&axis), 20_479.5, 1e-7);
+        let lever = before.fairlead - (w.body.position + axis * 0.18);
+        let predicted = (lever.x*axis.y - lever.y*axis.x)*20_479.5;
+        add("Швартов", "Момент натянутого троса на носу", "Н·м", torque.z, predicted, 1e-6);
+        w.body.velocity = axis;
+        add("Швартов", "Не толкает при быстром сближении", "Н",
+            p.mooring_load(&w.body, w.origin_world(), w.water_level).0.norm(), 0., 1e-12);
+    }
+
+    {
         use shipyard_core::geometry::DeckHatch;
         let mut h = Hull::from_json(include_str!(
             "../../../../shipyard-godot/blueprints/deck_demo.json"

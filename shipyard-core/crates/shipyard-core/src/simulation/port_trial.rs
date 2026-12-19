@@ -28,6 +28,23 @@ pub struct PortSample {
     pub boundary_gap: f64,
 }
 
+/// Геометрия и состояние одного швартова в мировых осях.
+#[derive(Debug, Clone, Copy)]
+pub struct MooringSample {
+    pub fairlead: Vec3,
+    pub bollard: Vec3,
+    pub rest_length: Option<f64>,
+    pub tension: f64,
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Mooring {
+    pub(crate) rest_length: f64,
+    pub(crate) berth_end: usize,
+    pub(crate) ship_side: usize,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PortTrial {
     pub berth_x: f64,
@@ -48,6 +65,9 @@ pub struct PortTrial {
     pub(crate) flow: Vec3,
     center_x: f64,
     outline: Vec<Vec3>,
+    // [нос, корма][правый борт, левый борт].
+    fairleads: [[Vec3; 2]; 2],
+    pub(crate) moorings: [Option<Mooring>; 2],
 }
 
 impl PortTrial {
@@ -73,6 +93,20 @@ impl PortTrial {
         let edge = outline.iter().fold(origin.y, |a, p| a.max((origin + body.orientation.transform_vector(p)).y));
         let dock_gap = (0.012 * length).clamp(0.75, 4.0);
         let quay_y = edge + 0.78*dock_gap;
+        let mut fairleads = [[Vec3::zeros(); 2]; 2];
+        for (end, sign) in [1.0, -1.0].into_iter().enumerate() {
+            let at = center_x + sign * hull.length() * 0.35;
+            if let Some(frame) = hull.frames.iter().filter(|f| !f.section.is_empty())
+                .min_by(|a, b| (a.station-at).abs().total_cmp(&(b.station-at).abs()))
+            {
+                let top = frame.section.iter().map(|p| p.y).fold(0.0, f64::max);
+                for (side, outward) in [1., -1.].into_iter().enumerate() {
+                    let y = frame.section.iter().filter(|p| p.y >= top - 0.15)
+                        .map(|p| outward * p.x).fold(0.0, f64::max);
+                    fairleads[end][side] = Vec3::new(frame.station, outward * y, top);
+                }
+            }
+        }
         Self {
             berth_x,
             x_min: berth_x - (1.45*length+10.),
@@ -81,8 +115,78 @@ impl PortTrial {
             quay_y, length, breadth, dock_gap,
             turn_gap: (0.27*length).max(3.0),
             stage: PortStage::Departure, dock_time: 0., elapsed: 0., contacts: 0, touching: false,
-            flow: Vec3::zeros(), center_x, outline,
+            flow: Vec3::zeros(), center_x, outline, fairleads, moorings: [None; 2],
         }
+    }
+
+    pub fn mooring_bollards(&self, water_level: f64) -> [Vec3; 2] {
+        let edge = (0.013*self.length+0.9).clamp(1.05,3.8);
+        [1.0,-1.0].map(|sign|
+            Vec3::new(self.berth_x+sign*0.60*self.length, self.quay_y+0.7, water_level+edge+0.34))
+    }
+
+    pub fn mooring_samples(&self, body: &RigidBody6, origin: Vec3, water_level: f64) -> [MooringSample; 2] {
+        let bollards = self.mooring_bollards(water_level);
+        let port_sample = self.sample(body, origin);
+        let starboard = body.orientation.transform_vector(&Vec3::y()).y >= 0.0;
+        std::array::from_fn(|end| {
+            let line = self.moorings[end];
+            let side = line.map_or(usize::from(!starboard), |l| l.ship_side);
+            let berth_end = line.map_or(end ^ usize::from(port_sample.heading_cos < 0.), |l| l.berth_end);
+            let fairlead = origin + body.orientation.transform_vector(&self.fairleads[end][side]);
+            let bollard = bollards[berth_end];
+            let direction = bollard - fairlead;
+            let distance = direction.norm();
+            let rest_length = line.map(|l| l.rest_length);
+            let tension = rest_length.map_or(0.0, |rest| {
+                let extension = distance - rest;
+                if extension <= 0.0 { return 0.; }
+                let arm = fairlead - body.position;
+                let rate = -(body.velocity + body.angular_velocity.cross(&arm)).dot(&(direction / distance));
+                // Трос не толкает; демпфер плавно включается после выбора слабины.
+                let ramp = (extension / 0.03).min(1.0);
+                body.mass * (1.80 * extension + 1.65 * ramp * rate).clamp(0.0, 0.45)
+            });
+            let available = line.is_some() || (port_sample.speed <= DOCK_SPEED
+                && port_sample.yaw_speed <= 0.025 && port_sample.heading_cos.abs() >= DOCK_COS
+                && port_sample.gap >= -0.02 && port_sample.gap <= self.dock_gap + 0.2
+                && port_sample.along.abs() <= 0.14*self.length
+                && (0.15..=0.56*self.length+2.0).contains(&distance));
+            MooringSample { fairlead, bollard, rest_length, tension, available }
+        })
+    }
+
+    pub fn set_mooring(&mut self, end: usize, secure: bool, body: &RigidBody6, origin: Vec3, water_level: f64) -> bool {
+        if end >= 2 || self.moorings[end].is_some() == secure { return false; }
+        if !secure {
+            self.moorings[end] = None;
+            return true;
+        }
+        let sample = self.mooring_samples(body, origin, water_level)[end];
+        if !sample.available { return false; }
+        let heading_reversed = self.sample(body, origin).heading_cos < 0.;
+        let portside = body.orientation.transform_vector(&Vec3::y()).y < 0.;
+        let slack = (0.003*self.length).clamp(0.06, 0.35);
+        self.moorings[end] = Some(Mooring {
+            rest_length: (sample.bollard-sample.fairlead).norm() + slack,
+            berth_end: end ^ usize::from(heading_reversed),
+            ship_side: usize::from(portside),
+        });
+        true
+    }
+
+    pub fn mooring_load(&self, body: &RigidBody6, origin: Vec3, water_level: f64) -> (Vec3, Vec3) {
+        let mut force = Vec3::zeros();
+        let mut torque = Vec3::zeros();
+        if self.moorings.iter().all(Option::is_none) { return (force, torque); }
+        for line in self.mooring_samples(body, origin, water_level) {
+            if line.tension > 0. {
+                let pull = (line.bollard-line.fairlead).normalize() * line.tension;
+                force += pull;
+                torque += (line.fairlead-body.position).cross(&pull);
+            }
+        }
+        (force, torque)
     }
 
     /// Горизонтальная скорость воды. Нормальная к стенке компонента
@@ -226,6 +330,30 @@ mod tests {
         let body = RigidBody6::new(120_000.,Vec3::repeat(100_000.));
         let hull = Hull::barge("Баржа",20.,6.,3.,5);
         (PortTrial::new(&hull,&body,Vec3::zeros()),body)
+    }
+
+    #[test]
+    fn moorings_can_be_cast_off_and_follow_side_when_berthing_in_reverse() {
+        let (mut p,mut b) = start();
+        b.velocity.x = 0.5;
+        assert!(!p.set_mooring(0, true, &b, b.position, 0.));
+        b.velocity.x = 0.;
+        let first = p.mooring_bollards(0.);
+        assert!(p.set_mooring(0, true, &b, b.position, 0.));
+        assert_eq!(p.mooring_samples(&b, b.position, 0.)[0].bollard, first[0]);
+        assert!(!p.set_mooring(0, true, &b, b.position, 0.));
+        assert!(p.set_mooring(0, false, &b, b.position, 0.));
+        assert!(!p.set_mooring(2, true, &b, b.position, 0.));
+        b.orientation = UnitQuaternion::from_axis_angle(&Vec3::z_axis(),std::f64::consts::PI);
+        assert!(p.set_mooring(0, true, &b, b.position, 0.));
+        assert!(p.set_mooring(1, true, &b, b.position, 0.));
+        let samples = p.mooring_samples(&b, b.position, 0.);
+        assert_eq!(samples[0].bollard, first[1]);
+        assert_eq!(samples[1].bollard, first[0]);
+        assert!(samples.iter().all(|l| (l.fairlead.y-3.).abs()<1e-8 && l.tension==0.));
+        b.position.x += 9.;
+        assert!(p.set_mooring(0, false, &b, b.position, 0.));
+        assert!(!p.set_mooring(0, true, &b, b.position, 0.));
     }
 
     #[test]

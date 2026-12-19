@@ -1073,6 +1073,13 @@ impl ShipWorld {
         true
     }
 
+    pub fn set_port_mooring(&mut self, end: usize, secure: bool) -> bool {
+        if self.debris.is_some() { return false; }
+        let origin = self.origin_world();
+        self.port_trial.as_mut().is_some_and(|p|
+            p.set_mooring(end, secure, &self.body, origin, self.water_level))
+    }
+
     pub fn velocity_through_water(&self) -> Vec3 {
         self.velocity_relative_to_water_at(self.body.velocity, self.body.position)
     }
@@ -1430,6 +1437,9 @@ impl ShipWorld {
             let (f, m) = port.contact(&self.body, self.origin_world());
             force += f;
             torque.z += m + port.crossflow_yaw(&self.body, self.mass.cg().x, self.draft(), self.rho);
+            let (f, m) = port.mooring_load(&self.body, self.origin_world(), self.water_level);
+            force += f;
+            torque += m;
         }
         if let Some(bar) = &self.bar_trial {
             let (f, m) = bar.contact(&self.body, self.origin_world());
@@ -1599,6 +1609,18 @@ impl ShipWorld {
                 for v in [port.flow.x, port.flow.y] {
                     h ^= v.to_bits();
                     h = h.wrapping_mul(0x100000001b3);
+                }
+            }
+        }
+        if let Some(port) = &self.port_trial {
+            for (end, line) in port.moorings.iter().enumerate() {
+                if let Some(line) = line {
+                    for v in [0x6d6f6f72 + end as u64, line.rest_length.to_bits(),
+                        line.berth_end as u64, line.ship_side as u64]
+                    {
+                        h ^= v;
+                        h = h.wrapping_mul(0x100000001b3);
+                    }
                 }
             }
         }

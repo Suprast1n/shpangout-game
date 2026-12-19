@@ -206,6 +206,7 @@ func _setup_harbor(report: Dictionary) -> void:
 	var camera := $Camera
 	harbor.bind_map(_trial_column,camera)
 	harbor.bind_current(_trial_column,ship)
+	harbor.bind_moorings(_trial_column,ship)
 	harbor.update_port(report)
 	if weather_label.text=="Штиль":
 		weather_label.text="Ветра и волн нет"
