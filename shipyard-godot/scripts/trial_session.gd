@@ -21,6 +21,7 @@ var start_bar := false
 var start_deck := -1
 var comparison_jammed := false
 var comparison_results := {}
+var storm_reference := {}
 
 func reset() -> void:
 	new_project = false
@@ -37,6 +38,7 @@ func reset() -> void:
 	start_bar = false
 	start_deck = -1
 	comparison_results.clear()
+	storm_reference.clear()
 
 
 func enter_editor(json: String, path: String) -> Error:
@@ -47,6 +49,7 @@ func enter_editor(json: String, path: String) -> Error:
 		project_path = path
 		section_image.clear()
 		profile_image.clear()
+		storm_reference.clear()
 	return result
 
 func launch(json: String, walk := false, deck := -1, slipway := false, port := false, storm := false, shoal := false) -> Error:
@@ -55,6 +58,7 @@ func launch(json: String, walk := false, deck := -1, slipway := false, port := f
 		project_path=""
 		section_image.clear()
 		profile_image.clear()
+		storm_reference.clear()
 		blueprint = json
 		mode = "editor"
 		start_onboard = walk
@@ -114,6 +118,7 @@ func resume_trial() -> Error:
 		project_path=""
 		section_image.clear()
 		profile_image.clear()
+		storm_reference.clear()
 		mode = data[1]
 		start_onboard = false
 		start_slipway = false

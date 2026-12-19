@@ -13,6 +13,9 @@ const BlueprintUnderlay := preload("res://scripts/section_underlay.gd")
 const ViewScript := preload("res://scripts/blueprint_view.gd")
 var deck_panel := preload("res://scripts/deck_editor.gd").new()
 var deck_button := Button.new()
+const StormComparison := preload("res://scripts/storm_comparison.gd")
+var storm_reference := {}
+var storm_window: StormComparison
 var bench := preload("res://scripts/bench/workbench.gd").new()
 var underlay := BlueprintUnderlay.new()
 var profile_underlay := BlueprintUnderlay.new()
@@ -112,6 +115,9 @@ func _ready() -> void:
 	else:
 		if load_json(TrialSession.blueprint):
 			project_path=TrialSession.project_path
+			if StormComparison.valid_reference(TrialSession.storm_reference):
+				storm_reference=TrialSession.storm_reference.duplicate(true)
+		TrialSession.storm_reference.clear()
 		if not project_path.is_empty():
 			preload("res://scripts/menu_hull_card.gd").remember(hull)
 		if not TrialSession.section_image.is_empty():
@@ -189,6 +195,7 @@ func _build_ui() -> void:
 	file_menu.get_popup().add_item("Штормовая проба…",6)
 	file_menu.get_popup().add_item("Проход через мелководье…",7)
 	file_menu.get_popup().add_item("Штормовой проход через бар…",8)
+	file_menu.get_popup().add_item("Два корпуса, один шторм…",9)
 	file_menu.get_popup().id_pressed.connect(_project_action)
 	bar.add_child(file_menu)
 	var space := Control.new()
@@ -444,6 +451,22 @@ func _project_action(id: int) -> void:
 		8:
 			handoff_to_simulation(false,false,false,true,true)
 
+		9:
+			_open_storm_comparison()
+
+func _open_storm_comparison() -> void:
+	if canonical.is_empty() or refresh_panel().is_empty():
+		_status.text="Для сравнения нужен готовый корпус."
+		return
+	if not is_instance_valid(storm_window):
+		storm_window=StormComparison.new()
+		storm_window.name="StormComparison"
+		add_child(storm_window)
+		storm_window.reference_changed.connect(func(data: Dictionary):
+			storm_reference=data
+			_status.text="Эталон закреплён. Ctrl+S сохраняет его вместе с проектом.")
+	storm_window.show_for(canonical,storm_reference)
+
 func _deck_drag(i: int, point: int, height: float) -> void:
 	var decks: Array = hull.get("decks",[])
 	if i<0 or i>=decks.size():
@@ -672,8 +695,12 @@ func load_json(json: String) -> bool:
 	_status.text = "Чертёж «%s»" % hull.name
 	if not hull.get("block_hull",false):
 		_status.text += "  ·  %d шпангоутов" % hull.frames.size()
-	if '"section_underlay"' in json or '"profile_underlay"' in json:
+	storm_reference={}
+	if '"section_underlay"' in json or '"profile_underlay"' in json or '"storm_reference"' in json:
 		var project: Dictionary=JSON.parse_string(json)
+		var saved_reference: Variant=project.get("storm_reference")
+		if StormComparison.valid_reference(saved_reference):
+			storm_reference=saved_reference
 		var bad: PackedStringArray=[]
 		if project.has("section_underlay") and not underlay.restore(project.section_underlay):
 			bad.append("Сечение")
@@ -1044,6 +1071,8 @@ func save_to(path: String) -> bool:
 		images.section_underlay=underlay.snapshot()
 	if profile_underlay.texture:
 		images.profile_underlay=profile_underlay.snapshot()
+	if StormComparison.valid_reference(storm_reference):
+		images.storm_reference=storm_reference
 	if not images.is_empty():
 		payload=canonical.left(canonical.rfind("}"))+", "+JSON.stringify(images,"",true,true).substr(1)
 	var written := f.store_string(payload)
@@ -1141,6 +1170,7 @@ func handoff_to_simulation(walk := false, slipway := false, port := false, storm
 	if result == OK:
 		TrialSession.section_image=image
 		TrialSession.profile_image=side_image
+		TrialSession.storm_reference=storm_reference.duplicate(true)
 		TrialSession.project_path=project_path
 	else:
 		_status.text = error_string(result)

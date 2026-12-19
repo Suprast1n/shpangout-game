@@ -47,6 +47,7 @@ pub struct ShipSim {
     blackbox: BlackBox,
     /// Шаг записи самописца в тиках (1 — каждый тик; 12 — 10 Гц для длинных сессий).
     blackbox_stride: u64,
+    comparison: Option<crate::storm_comparison::StormMetrics>,
     /// Рецепт мира для replay (ПАКЕТ 010): чертёж/масса/граф/груз/разлом.
     recipe: Option<WorldRecipe>,
     /// Входы сессии по тикам (удары/тяга/приказы/груз/море) — запись replay.
@@ -70,6 +71,7 @@ impl INode3D for ShipSim {
             last_impact: None,
             blackbox: BlackBox::new(),
             blackbox_stride: 1,
+            comparison: None,
             recipe: None,
             replay_inputs: Vec::new(),
             replay_hashes: Vec::new(),
@@ -109,6 +111,61 @@ impl INode3D for ShipSim {
 
 #[godot_api]
 impl ShipSim {
+    #[func]
+    fn begin_storm_comparison(&mut self, json: GString) -> bool {
+        self.comparison = None;
+        if !self.load_storm_design(json) || !self.attach_build() || !self.attach_structure("[]".into())
+            || !self.set_directed_spectrum("jonswap".into(),24.0,125000.0,613,0.0) {
+            return false;
+        }
+        self.set_blackbox_stride(30);
+        self.comparison = self.world.as_ref().map(crate::storm_comparison::StormMetrics::new);
+        self.comparison.is_some()
+    }
+
+    #[func]
+    fn advance_storm_comparison(&mut self, ticks: i64, budget_us: i64) -> i64 {
+        let start = Instant::now();
+        let mut done = 0;
+        while done < ticks.clamp(0, 960) {
+            if self.comparison.as_ref().is_none_or(|m| !m.stop.is_empty()) { break; }
+            self.step_recorded();
+            if let (Some(m), Some(w)) = (&mut self.comparison, &self.world) {
+                m.sample(w);
+            }
+            done += 1;
+            if start.elapsed() >= Duration::from_micros(budget_us.max(0) as u64) { break; }
+        }
+        done
+    }
+
+    #[func]
+    fn storm_comparison_initial(&self) -> PackedFloat64Array {
+        let Some(w) = &self.world else { return PackedFloat64Array::new(); };
+        PackedFloat64Array::from(&[w.hull.length(), w.hull.breadth(), w.draft(), w.mass.mass*0.001][..])
+    }
+
+    #[func]
+    fn storm_comparison_stopped(&self) -> bool {
+        self.comparison.as_ref().is_none_or(|m| !m.stop.is_empty())
+    }
+
+    #[func]
+    fn storm_comparison_metrics(&self) -> GString {
+        let (Some(m),Some(w)) = (&self.comparison,&self.world) else { return "{}".into(); };
+        let strongest = serde_json::json!(w.slam_monitor.as_ref().and_then(|s| s.strongest));
+        let stamp = format!("{:016x}",w.state_hash());
+        let data = serde_json::json!({
+            "heel":m.heel, "trim":m.trim, "water_peak":m.water_peak,"water":m.water_now,
+            "stop":m.stop, "seconds":w.clock.time(), "hash":stamp,
+            "hits":w.slam_monitor.as_ref().map_or(0, |s| s.count),
+            "breaches":w.slam_loads.as_ref().map_or(0, |s| s.breach_count),
+            "head":strongest["velocity_head_kpa"].as_f64().unwrap_or(0.0),
+            "contact_speed":strongest["closing_m_s"].as_f64().unwrap_or(0.0),
+        });
+        GString::from(data.to_string().as_str())
+    }
+
     /// JSON читается только в Rust, чтобы Godot не округлил 64-битные хеши.
     #[func]
     fn trial_save(&mut self) -> GString {
