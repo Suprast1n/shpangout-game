@@ -224,6 +224,7 @@ impl ShipSim {
             breakup: false,
             hull_resistance,
             wave_drag: hull_resistance,
+            wave_side: hull_resistance,
             maneuvering: hull_resistance,
             propeller: hull_resistance,
             added_inertia: hull_resistance,
@@ -539,6 +540,11 @@ impl ShipSim {
             w.hull_resistance_force(w.last_hydro.volume).norm(),
             model.wetted_area,
         ][..])
+    }
+
+    #[func]
+    fn wave_side_load_n(&self) -> f64 {
+        self.world.as_ref().and_then(|w| w.wave_side.as_ref()).map_or(0.0, |side| side.last_side_n)
     }
 
     #[func]
@@ -2052,6 +2058,11 @@ impl ShipSim {
             if r.wave_drag {
                 world.enable_wave_drag().map_err(|e| format!("Сопротивление волн: {e}"))?;
             }
+        }
+        if r.wave_side {
+            world.wave_side = Some(shipyard_core::simulation::WaveSideLoad::from_hull(
+                &world.hull, &world.plane_now(),
+            ).map_err(|e| format!("Боковая нагрузка от волн: {e}"))?);
         }
         if r.maneuvering {
             world.enable_maneuvering();

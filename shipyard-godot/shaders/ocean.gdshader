@@ -12,6 +12,8 @@ uniform vec4 waves_a[32];
 uniform vec4 waves_b[32];
 uniform float sim_time = 0.0;
 uniform float height_scale = 1.0;
+uniform float wind_chop : hint_range(0.0, 1.0) = 0.0;
+uniform vec2 wind_axis = vec2(0.82, 0.5723635);
 uniform float amplitude = 0.0;
 uniform float wavelength = 40.0;
 uniform float phase = 0.0;
@@ -24,28 +26,46 @@ uniform int ship_water_nodes = 0;
 uniform mat4 ship_world_to_local;
 varying vec3 world_point;
 varying float wave_height;
+varying vec3 sea_patches; // loose wind streaks, color variation, resolved crest steepness
 
 uniform int slam_foam_count = 0;
 uniform vec4 slam_foam_anchors[6]; // x, z, age, strength
 uniform vec4 slam_foam_axes[6];    // outward xz, visual scale, reserved
 
-// Warped crossing ripples: world-aligned highlights, never a repeated tile
-// or a second displaced surface. Fine detail disappears before it aliases.
-vec3 surface_ripples(vec2 p, float t, float pixel_m) {
-	vec2 long_wave = vec2(
-		sin(dot(p, vec2(0.58, -0.37)) + t * 0.39),
-		sin(dot(p, vec2(0.31, 0.73)) - t * 0.29));
-	vec2 warped = p + long_wave * 0.72;
-	float a = sin(dot(warped, vec2(3.90, 1.91)) - t * 1.74);
-	float b = sin(dot(warped, vec2(-2.39, 3.17)) + t * 1.31 + long_wave.x);
-	float c = sin(dot(p - long_wave * 0.18, vec2(7.11, -6.31)) - t * 2.58 + 1.4);
-	float mid = 1.0 - smoothstep(0.25, 0.85, pixel_m);
-	float fine = 1.0 - smoothstep(0.09, 0.38, pixel_m);
-	float gust = 0.72 + 0.28 * long_wave.x * long_wave.y;
-	return vec3(
-		(a * 0.79 - b * 0.54) * mid + c * 0.36 * fine,
-		(a * 0.36 + b * 0.83) * mid - c * 0.32 * fine,
-		(a * b * mid * 0.46 + long_wave.x * 0.30) * mid) * gust;
+// Aperiodic value noise, differentiated analytically for highlights.
+vec2 chop_gradient(vec2 p) {
+	vec2 cell = floor(p);
+	vec2 f = fract(p);
+	vec2 eased = f * f * (3.0 - 2.0 * f);
+	float a = wake_hash(cell);
+	float b = wake_hash(cell + vec2(1.0, 0.0));
+	float c = wake_hash(cell + vec2(0.0, 1.0));
+	float d = wake_hash(cell + vec2(1.0, 1.0));
+	return vec2(mix(b-a,d-c,eased.y), mix(c-a,d-b,eased.x)) * (6.0 * f * (1.0-f));
+}
+
+vec2 surface_chop(vec2 q, float t, float pixel_m, float gust) {
+	vec2 warp = vec2(sin(q.y*0.43+t*0.39), sin(q.x*0.38-t*0.29)) * 0.63;
+	vec2 long_ripples = chop_gradient((q + warp - vec2(t*0.36,0.0)) * vec2(1.34,0.59));
+	vec2 cross = vec2(q.x*0.51+q.y*0.86,q.y*0.51-q.x*0.86);
+	vec2 fine = chop_gradient((cross+warp-vec2(t*0.25,0.0)) * vec2(3.2,1.51));
+	fine = vec2(fine.x*0.51-fine.y*0.86,fine.x*0.86+fine.y*0.51);
+	float mid_on = 1.0 - smoothstep(0.16,0.76,pixel_m);
+	float fine_on = 1.0 - smoothstep(0.075,0.35,pixel_m);
+	return (long_ripples*mid_on + fine*fine_on*0.43)
+		* (0.32 + gust*0.88);
+}
+
+float rough_crest_foam(vec2 q, float crest, float steep, float gust, float pixel_m) {
+	float forming = smoothstep(0.59,0.87,crest) * smoothstep(0.095,0.34,steep)
+		* smoothstep(0.39,0.77,gust) * wind_chop;
+	if (forming < 0.012) {
+		return 0.0;
+	}
+	float run = wake_noise(q*vec2(0.89,0.31)-vec2(sim_time*0.30,0.0));
+	float cells = wake_noise(q*vec2(3.4,2.1)-vec2(sim_time*0.49,0.0));
+	cells = mix(cells,0.5,smoothstep(0.065,0.38,pixel_m));
+	return forming * smoothstep(0.29,0.78,run*0.72+cells*0.28);
 }
 
 float impact_foam(vec2 p, float pixel_m) {
@@ -97,9 +117,10 @@ bool in_ship(vec3 p) {
 
 void vertex() {
 	float h = 0.0;
+	float steep = 0.0;
 	vec3 normal = vec3(0.0, 1.0, 0.0);
+	vec2 point = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz;
 	if (wave_count > 0) {
-		vec2 point = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz;
 		vec2 offset = vec2(0.0);
 		for (int i = 0; i < wave_count; i++) {
 			vec4 a = waves_a[i];
@@ -114,6 +135,7 @@ void vertex() {
 			float sparse = 1.0 - 0.78 * smoothstep(0.42, 1.75, b.x);
 			normal.xz += dir * (b.x * s * sparse);
 			normal.y += a.w * b.x * c * sparse;
+			steep += b.x * c * sparse;
 		}
 		VERTEX.xz += offset;
 	} else {
@@ -125,6 +147,14 @@ void vertex() {
 	VERTEX.y += h;
 	wave_height = h;
 	world_point = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	vec2 across = vec2(-wind_axis.y,wind_axis.x);
+	vec2 flow = vec2(dot(point,wind_axis),dot(point,across));
+	float age = yard_ripple ? TIME : sim_time;
+	sea_patches = vec3(
+		wake_noise(flow*vec2(0.021,0.119)-vec2(age*0.035,0.0))*0.72
+			+wake_noise(flow*vec2(0.052,0.29)+vec2(13.71,-4.32))*0.28,
+		wake_noise(point*0.063+vec2(9.3,1.1)),
+		max(steep,0.0));
 	NORMAL = normalize(normal);
 	// В режиме осмотра море остаётся фоном и не перекрывает трюм.
 	// В Godot 4.5 при обратной глубине дальняя плоскость соответствует 0.
@@ -150,13 +180,24 @@ void fragment() {
 	float unresolved = 0.71 * smoothstep(0.70, 5.0, pixel_m);
 	NORMAL = normalize(mix(NORMAL, up_view, max(far, unresolved)));
 	float t = yard_ripple ? TIME : sim_time;
-	vec3 ripples = surface_ripples(world_point.xz, t, pixel_m);
-	vec3 world_normal_delta = vec3(ripples.x, 0.0, ripples.y)
-		* (yard_ripple ? 0.042 : 0.056);
+	vec2 across = vec2(-wind_axis.y,wind_axis.x);
+	vec2 flow = vec2(dot(world_point.xz,wind_axis),dot(world_point.xz,across));
+	float gust = smoothstep(0.29,0.70,sea_patches.x);
+	vec2 ripples = surface_chop(flow,t,pixel_m,gust);
+	vec2 slope = wind_axis*ripples.x + across*ripples.y;
+	float choppy = yard_ripple ? 0.060 : mix(0.046,0.092,wind_chop);
+	vec3 world_normal_delta = vec3(slope.x,0.0,slope.y)*choppy;
 	NORMAL = normalize(NORMAL + (VIEW_MATRIX * vec4(world_normal_delta, 0.0)).xyz);
-	ALBEDO *= 1.0 + ripples.z * (yard_ripple ? 0.065 : 0.091);
-	ROUGHNESS = clamp((yard_ripple ? 0.33 : 0.26) + ripples.z * 0.11, 0.16, 0.48);
-	SPECULAR = yard_ripple ? 0.30 : 0.46;
+	float patches = (sea_patches.y - 0.5) * 0.18 + (gust - 0.5) * 0.21;
+	ALBEDO *= 1.0 + patches;
+	ALBEDO = mix(ALBEDO, ALBEDO*vec3(0.86,1.13,0.97),gust*0.40);
+	ROUGHNESS = (yard_ripple ? 0.29 : 0.22) + gust*0.15;
+	SPECULAR = yard_ripple ? 0.31 : mix(0.50,0.34,gust);
+	if (!inspecting && wave_count > 0 && wind_chop > 0.1) {
+		float white = rough_crest_foam(flow,crest,sea_patches.z,gust,pixel_m);
+		ALBEDO = mix(ALBEDO,vec3(0.70,0.79,0.77), min(0.52,white*0.85));
+		ROUGHNESS = mix(ROUGHNESS,0.62,white);
+	}
 	if (!inspecting && wake_strength > 0.001 && world_point.x < wake_coast) {
 		vec2 trail = hull_wake(world_point.xz);
 		trail *= 1.0-smoothstep(wake_coast-1.6,wake_coast,world_point.x);

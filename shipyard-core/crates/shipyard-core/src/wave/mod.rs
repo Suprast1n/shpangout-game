@@ -156,6 +156,23 @@ impl WaveField {
         [vx, vy, vz]
     }
 
+    /// Local surface elevation and deep-water horizontal orbital velocity.
+    /// The new force model uses the analytic decay below mean water level.
+    pub fn horizontal_orbit_at(&self, x: f64, y: f64, t: f64, depth: f64) -> (f64, [f64; 2]) {
+        let mut height = 0.0;
+        let mut vx = 0.0;
+        let mut vy = 0.0;
+        for c in &self.components {
+            let p = c.amplitude * c.phase_at(x, y, t).cos();
+            let a = p * c.omega * (-c.wavenumber * depth.max(0.0)).exp();
+            let (sin, cos) = c.direction.sin_cos();
+            height += p;
+            vx += a * cos;
+            vy += a * sin;
+        }
+        (height, [vx, vy])
+    }
+
     /// Выборка η на станциях судна — это то, чем кормится физика (hogging/sagging).
     /// `heading` — курс (рад, yaw вокруг мировой Z), `position` — начало корабельной СК
     /// в мире [x,y,z]. Станция s → мировая горизонтальная точка (pos.x + s·cos h, pos.y + s·sin h).

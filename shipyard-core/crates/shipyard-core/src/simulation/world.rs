@@ -136,6 +136,7 @@ pub struct ShipWorld {
     pub damping: Damping,
     pub hull_resistance: Option<HullResistance>,
     pub wave_drag: Option<WaveDrag>,
+    pub wave_side: Option<super::WaveSideLoad>,
     pub rudder: Option<Rudder>,
     pub propeller: Option<Propeller>,
     pub installed_drives: Option<Vec<InstalledDrive>>,
@@ -256,6 +257,7 @@ impl ShipWorld {
             damping: Damping::default(),
             hull_resistance: None,
             wave_drag: None,
+            wave_side: None,
             rudder: None,
             propeller: None,
             installed_drives: None,
@@ -351,6 +353,7 @@ impl ShipWorld {
             damping: Damping::default(),
             hull_resistance: None,
             wave_drag: None,
+            wave_side: None,
             rudder: None,
             propeller: None,
             installed_drives: None,
@@ -1299,6 +1302,19 @@ impl ShipWorld {
                 self.damping.linear.y * v.y + self.damping.quadratic.y * v.y.abs() * v.y,
                 self.damping.linear.z * v.z + self.damping.quadratic.z * v.z.abs() * v.z,
             );
+        }
+        if self.wave_side.is_some() {
+            let origin = self.origin_world();
+            let time = self.clock.time();
+            if let Some(side) = &mut self.wave_side {
+                if let Some(waves) = &self.wave_field {
+                    let (f, m) = side.loads(waves, &self.body, origin, self.water_level, time, self.rho);
+                    force += f;
+                    torque += m;
+                } else {
+                    side.last_side_n = 0.0;
+                }
+            }
         }
         let w_body = self
             .body

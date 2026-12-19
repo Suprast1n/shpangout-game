@@ -19,6 +19,7 @@ mod session;
 mod slam_loads;
 mod slamming;
 mod wave_drag;
+mod wave_side_load;
 mod windage;
 mod world;
 
@@ -33,6 +34,7 @@ pub use passing::{PassingLoad, PassingMode, PassingTarget, PassingVessel};
 pub use port_trial::{PortSample, PortStage, PortTrial, DOCK_SPEED, FENDER_DEPTH, NEED_DOCK_SECONDS};
 pub use propeller::{InstalledDrive, Propeller, PropellerSample};
 pub use wave_drag::WaveDrag;
+pub use wave_side_load::WaveSideLoad;
 pub use replay::{record, replay, ReplayInput, ReplayLog, ReplayVerification, ScheduledInput};
 pub use resistance::HullResistance;
 pub use rudder::Rudder;

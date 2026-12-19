@@ -427,8 +427,6 @@ func _sync_prop_foam() -> void:
 
 
 func _process(delta: float) -> void:
-	if has_loft_mask or sea_mask.count > 0:
-		_sync_sea_mask()
 	var sliding := slipway != null and slipway.phase==Slipway.Phase.SLIDING
 	wake.follow(hull.global_transform,delta,not ship.is_broken() and (ship.can_process() or sliding),
 		slipway.coast_x if slipway else INF)
@@ -440,6 +438,8 @@ func _process(delta: float) -> void:
 	if river_camera and river_camera.current:
 		_aim_river_camera()
 	if slipway and slipway.phase!=Slipway.Phase.AFLOAT:
+		if has_loft_mask or sea_mask.count > 0:
+			_sync_sea_mask()
 		return
 	if onboard.available and ship.is_broken():
 		onboard.stop()
@@ -449,6 +449,10 @@ func _process(delta: float) -> void:
 		skip_ticks-=ship.advance_ticks_budgeted(mini(skip_ticks,240),5000)
 		if skip_ticks==0:
 			_update_hud()
+	# Fast-forward advances the visible hull inside this callback. Bind the
+	# ocean cutout afterwards so it never remains at the previous pose.
+	if has_loft_mask or sea_mask.count > 0:
+		_sync_sea_mask()
 	flood_plan.stop.visible=skip_ticks>0
 	if bar_trial:
 		bar_trial.follow_sea(ship)
@@ -754,6 +758,9 @@ func _sync_ocean() -> void:
 	_spectral = count > 0
 	var settings: Dictionary=JSON.parse_string(ship.active_weather())
 	var wetness := trial_lighting.weather(settings,_spectral)
+	mat.set_shader_parameter("wind_chop",smoothstep(6.0,24.0,float(settings.get("wind",0.0))) if _spectral else 0.0)
+	var direction:=deg_to_rad(float(settings.get("direction",0.0)))
+	mat.set_shader_parameter("wind_axis",Vector2(cos(direction),-sin(direction)) if _spectral else Vector2(0.82,0.5723635))
 	if skin_steel:
 		skin_steel.set_shader_parameter("weather_wetness",wetness)
 	mat.set_shader_parameter("amplitude", p[0])
@@ -928,6 +935,9 @@ func _update_hud() -> void:
 		var extra: float=ship.wave_drag_n()
 		if extra>0.5:
 			txt += "Встречная волна: +%.2f кН\n" % (extra*0.001)
+	var side_wave: float=ship.wave_side_load_n()
+	if absf(side_wave)>3.0:
+		txt += "Волна в борт: %+.2f кН (+ вправо)\n" % (side_wave*0.001)
 	var helm: PackedFloat64Array=ship.rudder_report()
 	if helm.size()==3:
 		txt += "Руль: %+.0f°  ·  Сила: %.2f кН\n" % [helm[0], helm[1]*0.001]
