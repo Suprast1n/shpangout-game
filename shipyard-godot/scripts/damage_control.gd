@@ -135,6 +135,7 @@ func _ready() -> void:
 	decks.name="ProfiledDecks"
 	hull.add_child(decks)
 	decks.rebuild(design,TrialSession.blueprint,ship)
+	onboard.deck_model=decks
 	ship.add_child(onboard)
 	onboard.setup(ship,$Camera,blocks,design.get("workbench",{}).get("blocks",[]),hull.mesh,
 		design.get("decks",[]),decks.meshes,TrialSession.start_deck)
@@ -1021,7 +1022,17 @@ func _update_dcc(s: Dictionary) -> void:
 	fittings.sync(f.get("openings",[]))
 	blocks.update_joints(f.get("openings",[]))
 	onboard.set_openings(f.get("openings",[]))
-	var openings: Array = f.get("openings", []).filter(func(o): return o.kind not in ["passage", "gunwale"])
+	var seen: Dictionary = {}
+	var openings: Array = []
+	for o in f.get("openings",[]):
+		if o.kind in ["passage","gunwale"]:
+			continue
+		if o.get("profile_hatch")!=null:
+			var group := int(o.profile_hatch)
+			if seen.has(group):
+				continue
+			seen[group]=true
+		openings.append(o)
 	if openings.size() != _open_count:
 		_rebuild_opening_rows(openings)
 	for i in range(mini(openings.size(), _open_rows.size())):

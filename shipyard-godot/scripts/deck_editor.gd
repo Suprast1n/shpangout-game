@@ -15,6 +15,9 @@ var remove := Button.new()
 var fields_rows := []
 var applying_new := false
 var hold := false
+var hatch_on := CheckButton.new()
+var hatch_fields := {}
+var hatch_row := HFlowContainer.new()
 
 func _ready() -> void:
 	var bar := HFlowContainer.new()
@@ -71,6 +74,25 @@ func _ready() -> void:
 	fields["camber"].min_value=0.0
 	fields["thickness"].min_value=0.003
 	fields["width"].min_value=0.7
+	add_child(hatch_row)
+	hatch_row.add_child(hatch_on)
+	hatch_on.name="ProfileHatch"
+	hatch_on.text="Люк в настиле"
+	hatch_on.toggle_mode=true
+	hatch_on.tooltip_text="Прямоугольный вырез в выбранной палубе. Чтобы установить, нажмите «Установить / применить»."
+	hatch_on.toggled.connect(func(on): _hatch_controls(on))
+	for spec in [["x","Центр X"],["y","Центр Y"],["l","Длина"],["w","Ширина"]]:
+		var tag := Label.new()
+		tag.text=spec[1]
+		hatch_row.add_child(tag)
+		var spin := SpinBox.new()
+		spin.min_value=-3000.0 if spec[0] in ["x","y"] else 0.4
+		spin.max_value=3000.0 if spec[0] in ["x","y"] else 20.0
+		spin.step=0.01
+		spin.suffix="м"
+		spin.custom_minimum_size.x=96.0
+		hatch_row.add_child(spin)
+		hatch_fields[spec[0]]=spin
 	var hint := Label.new()
 	hint.text="«Бок»: точки кромки по длине. «Сечение»: верх в центре выше кромок на величину погиби. Для прогулки выберите палубу здесь."
 	hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
@@ -103,6 +125,8 @@ func _controls() -> void:
 	remove.disabled=not enabled or applying_new
 	name_box.editable=enabled
 	straight.disabled=not enabled
+	hatch_on.disabled=not enabled
+	_hatch_controls(hatch_on.button_pressed)
 	var n := 3
 	var decks: Array=design.get("decks",[])
 	if enabled and not applying_new and index<decks.size():
@@ -111,6 +135,10 @@ func _controls() -> void:
 	add_point.disabled=not enabled or applying_new or n>=DeckSurface.MAX_PROFILE_POINTS
 	for key in fields:
 		fields[key].editable=enabled
+
+func _hatch_controls(on: bool) -> void:
+	for field in hatch_fields.values():
+		field.editable=on and index>=0
 
 func _pick(i: int) -> void:
 	var decks: Array = design.get("decks",[])
@@ -129,6 +157,14 @@ func _values(d: Dictionary) -> void:
 	for pair in [["aft",d.x[0]],["fore",d.x[1]],["width",d.width],["thickness",d.thickness],
 		["z0",d.edge_z[0]],["z1",d.edge_z[1]],["z2",d.edge_z[2]],["camber",d.camber]]:
 		fields[pair[0]].set_value_no_signal(pair[1])
+	var h: Dictionary=d.get("hatch",{})
+	hatch_on.set_pressed_no_signal(not h.is_empty())
+	var limits_x: Array=h.get("x",[lerpf(d.x[0],d.x[1],0.5)-0.4,lerpf(d.x[0],d.x[1],0.5)+0.4])
+	var limits_y: Array=h.get("y",[-0.3,0.3])
+	hatch_fields.x.set_value_no_signal(0.5*(limits_x[0]+limits_x[1]))
+	hatch_fields.y.set_value_no_signal(0.5*(limits_y[0]+limits_y[1]))
+	hatch_fields.l.set_value_no_signal(limits_x[1]-limits_x[0])
+	hatch_fields.w.set_value_no_signal(limits_y[1]-limits_y[0])
 
 func _new_form() -> void:
 	var frames: Array = design.get("frames",[])
@@ -161,6 +197,12 @@ func _form() -> Dictionary:
 		"x":[fields.aft.value,fields.fore.value],"width":fields.width.value,
 		"edge_z":edge,"camber":fields.camber.value,"thickness":fields.thickness.value,
 		"straight":straight.button_pressed}
+	if hatch_on.button_pressed:
+		var x: float=hatch_fields.x.value
+		var y: float=hatch_fields.y.value
+		var l: float=hatch_fields.l.value*0.5
+		var w: float=hatch_fields.w.value*0.5
+		d.hatch={"x":[x-l,x+l],"y":[y-w,y+w]}
 	if not applying_new and index>=0 and index<original.size():
 		var profile: Array=original[index].get("profile",[]).duplicate(true)
 		if not profile.is_empty():

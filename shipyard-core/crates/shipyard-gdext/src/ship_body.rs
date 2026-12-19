@@ -461,6 +461,13 @@ impl ShipSim {
     }
 
     #[func]
+    fn deck_hatch_mesh(&self, json: GString, index: i64) -> Option<Gd<ArrayMesh>> {
+        let hull = Self::parse_hull(&json.to_string()).ok()?;
+        let deck = hull.decks.get(usize::try_from(index).ok()?)?;
+        Self::array_mesh(deck.hatch_mesh()?, None)
+    }
+
+    #[func]
     fn build_mesh(&self, samples: i64) -> Option<Gd<ArrayMesh>> {
         let w = self.world.as_ref()?;
         Self::mesh_from_hull(&w.hull, samples)

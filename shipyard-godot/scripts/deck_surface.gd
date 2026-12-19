@@ -1,6 +1,22 @@
 extends Node3D
 ## Один меш Rust используется на верстаке, на воде и для коллизии игрока.
 var meshes: Array[Mesh] = []
+var hatches := {}
+
+static func hatch_id(index: int) -> int:
+	# Отдельный диапазон от индексов стен и штатных деталей.
+	return -1000001-index
+
+func sync_hatches(openings: Array) -> void:
+	for o in openings:
+		if o.get("profile_hatch")==null:
+			continue
+		var id := hatch_id(int(o.profile_hatch))
+		if hatches.has(id):
+			var leaf: Dictionary=hatches[id]
+			leaf.open=bool(o.open)
+			leaf.pivot.basis=Basis(leaf.axis,deg_to_rad(100.) if leaf.open else 0.)
+
 
 const CAMBER_HANDLE := 100
 const MAX_PROFILE_POINTS := 17
@@ -48,6 +64,7 @@ static func height(d: Dictionary, x: float, y: float=0.0) -> float:
 
 func rebuild(design: Dictionary, json: String, ship: Node) -> void:
 	meshes.clear()
+	hatches.clear()
 	for child in get_children():
 		remove_child(child)
 		child.queue_free()
@@ -66,3 +83,27 @@ func rebuild(design: Dictionary, json: String, ship: Node) -> void:
 		mat.roughness=0.78
 		node.material_override=mat
 		add_child(node)
+		if not decks[i].has("hatch"):
+			continue
+		var hatch_mesh: Mesh=ship.deck_hatch_mesh(json,i)
+		if hatch_mesh==null:
+			continue
+		var d: Dictionary=decks[i]
+		var h: Dictionary=d.hatch
+		var x: float=h.x[0]
+		var a:=Vector3(x,height(d,x,h.y[1]),-float(h.y[1]))
+		var b:=Vector3(x,height(d,x,h.y[0]),-float(h.y[0]))
+		var pivot:=Node3D.new()
+		pivot.name="DeckHatch%d" % i
+		add_child(pivot)
+		pivot.position=a
+		var lid:=MeshInstance3D.new()
+		lid.mesh=hatch_mesh
+		pivot.add_child(lid)
+		lid.position=-a
+		var finish:=StandardMaterial3D.new()
+		finish.albedo_color=Color("51656a")
+		finish.metallic=0.38
+		finish.roughness=0.62
+		lid.material_override=finish
+		hatches[hatch_id(i)]={"pivot":pivot,"axis":(b-a).normalized(),"mesh":lid,"open":false}

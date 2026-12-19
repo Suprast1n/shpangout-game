@@ -272,6 +272,9 @@ impl OpeningKind {
 pub struct Opening {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub span_index: Option<usize>,
+    /// Одна крышка может соединять несколько пар расчётных ячеек.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_hatch: Option<usize>,
     pub name: String,
     pub a: Port,
     pub b: Port,
@@ -330,6 +333,7 @@ impl Opening {
     ) -> Self {
         Self {
             span_index: None,
+            profile_hatch: None,
             name: name.into(),
             a,
             b,

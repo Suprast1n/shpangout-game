@@ -106,6 +106,7 @@ func setup(vessel: Node3D, orbit_camera: Camera3D, model: Node3D, parts: Array, 
 var _parts: Array = []
 var span_layout: Array = []
 var span_model
+var deck_model
 var _skin: Mesh
 var _built := false
 
@@ -144,6 +145,16 @@ func _build() -> void:
 			var panel := ConvexPolygonShape3D.new()
 			panel.points=contact.points
 			_shape(body,panel)
+	if deck_model:
+		for id in deck_model.hatches:
+			var leaf: Dictionary=deck_model.hatches[id]
+			var lid: MeshInstance3D=leaf.mesh
+			var shape := lid.mesh.create_trimesh_shape()
+			if shape:
+				shape.backface_collision=true
+				var body := _body(lid)
+				body.set_meta("opening",id)
+				_shape(body,shape)
 	var batches := {}
 	if _skin:
 		var concave := _skin.create_trimesh_shape()
@@ -218,7 +229,14 @@ func _build() -> void:
 		set_openings(JSON.parse_string(ship.flooding_report()).openings)
 
 func set_openings(openings: Array) -> void:
+	if deck_model:
+		deck_model.sync_hatches(openings)
 	for o in openings:
+		if o.get("profile_hatch")!=null:
+			var key:=DeckSurface.hatch_id(int(o.profile_hatch))
+			if deck_model and deck_model.hatches.has(key):
+				door_state[key]={"open":o.open,"index":int(o.index),"name":o.name}
+
 		if span_model and o.get("span_index") != null and o.kind in ["door","window"]:
 			var id := -int(o.span_index)-2
 			if not span_model.leaves.has(id):
@@ -281,6 +299,12 @@ func _spawn() -> bool:
 		for uv in uv_points:
 			var x := lerpf(d.x[0]+RADIUS+0.03,d.x[1]-RADIUS-0.03,uv.x)
 			var z: float = (d.width-2.0*(RADIUS+0.03))*(uv.y-0.5)
+			var d_idx := profiled_decks.find(d)
+			var key:=DeckSurface.hatch_id(d_idx)
+			if deck_model and deck_model.hatches.has(key) and deck_model.hatches[key].open:
+				var h: Dictionary=d.hatch
+				if x>h.x[0]-RADIUS and x<h.x[1]+RADIUS and -z>h.y[0]-RADIUS and -z<h.y[1]+RADIUS:
+					continue
 			var foot := Vector3(x,DeckSurface.height(d,x,-z)+0.04,z)
 			if _try_foot(space,query,foot):
 				return true

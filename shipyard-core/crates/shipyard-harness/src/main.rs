@@ -73,6 +73,31 @@ fn main() {
     };
 
     {
+        use shipyard_core::geometry::DeckHatch;
+        let mut h = Hull::from_json(include_str!(
+            "../../../../shipyard-godot/blueprints/deck_demo.json"
+        )).expect("чертёж наклонной палубы");
+        h.decks[0].hatch = Some(DeckHatch { x: [-0.5, 0.6], y: [-0.45, 0.5] });
+        let mut n = FloodingNetwork::from_design(&h, 0.1).expect("сеть профильного настила");
+        let mut rate = 0.;
+        let mut plan = 0.;
+        for k in 0..n.openings.len() {
+            if n.openings[k].profile_hatch != Some(0) { continue; }
+            let Port::Compartment(a) = n.openings[k].a else { panic!("верхняя ячейка"); };
+            let c = &mut n.compartments[a];
+            c.water = c.plan_area() * 0.08;
+            n.openings[k].open = true;
+            rate += n.opening_flow(&n.openings[k]);
+            plan += n.openings[k].area;
+        }
+        // Независимая площадь выреза: 1.10 × 0.95. Во всех верхних
+        // ячейках слой 8 см и один и тот же напор над местной кромкой.
+        add("Люк в профиле", "Сумма площадей участков выреза", "м²",plan,1.045,1e-10);
+        add("Люк в профиле", "Суммарный расход при напоре 8 см", "м³/с",rate,
+            0.7 * 1.045 * (2. * GRAVITY * 0.08).sqrt(),1e-10);
+    }
+
+    {
         let design = Hull::from_json(include_str!(
             "../../../../shipyard-godot/tests/fixtures/weather_deck.json"
         )).expect("чертёж палубы");

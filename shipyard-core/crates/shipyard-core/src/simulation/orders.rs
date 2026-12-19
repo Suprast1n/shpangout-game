@@ -43,9 +43,13 @@ impl Order {
                 }
                 o.open = *open;
                 let name = o.name.clone();
-                if let Some(id) = o.component_id {
+                let component = o.component_id;
+                let profile = o.profile_hatch;
+                if component.is_some() || profile.is_some() {
                     for slice in &mut net.openings {
-                        if slice.component_id == Some(id) {
+                        if (component.is_some() && slice.component_id == component)
+                            || (profile.is_some() && slice.profile_hatch == profile)
+                        {
                             slice.open = *open;
                         }
                     }

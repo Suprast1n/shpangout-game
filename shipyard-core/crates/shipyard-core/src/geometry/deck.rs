@@ -11,6 +11,19 @@ pub const MAX_DECKS: usize = 8;
 pub const MAX_PROFILE_POINTS: usize = 17;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeckHatch {
+    /// Границы выреза, метры в корабельных осях.
+    pub x: [f64; 2],
+    pub y: [f64; 2],
+}
+
+impl DeckHatch {
+    pub fn contains(&self, x: f64, y: f64) -> bool {
+        self.x[0] <= x && x < self.x[1] && self.y[0] <= y && y < self.y[1]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Deck {
     pub name: String,
     /// Продольные границы от кормы к носу, м.
@@ -27,6 +40,8 @@ pub struct Deck {
     /// Подъём над кромкой по ДП, м.
     pub camber: f64,
     pub thickness: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch: Option<DeckHatch>,
 }
 
 impl Deck {
@@ -135,53 +150,92 @@ impl Deck {
                 }
             })
             .chain(custom)
+            .chain(self.hatch.iter().flat_map(move |h| if axis == 0 { h.x } else { h.y }))
+    }
+
+    fn mesh_axes(&self) -> (Vec<f64>, Vec<f64>) {
+        let mut xs = self.samples(NX);
+        let mut ys: Vec<_> = (0..=NY)
+            .map(|j| self.width * (j as f64 / NY as f64 - 0.5))
+            .collect();
+        if let Some(h) = &self.hatch {
+            for (points, bounds) in [(&mut xs, h.x), (&mut ys, h.y)] {
+                // Отдаём приоритет точной кромке выреза.
+                points.retain(|p| bounds.iter().all(|q| (*p - q).abs() > 1e-8));
+                points.extend(bounds);
+                points.sort_by(f64::total_cmp);
+            }
+        }
+        (xs, ys)
+    }
+
+    pub fn hatch_mesh(&self) -> Option<LoftMesh> {
+        let h = self.hatch.as_ref()?;
+        let (mut xs, mut ys) = self.mesh_axes();
+        xs.retain(|&v| v >= h.x[0] && v <= h.x[1]);
+        ys.retain(|&v| v >= h.y[0] && v <= h.y[1]);
+        Some(self.mesh_grid(&xs, &ys, false))
     }
 
     pub fn mesh(&self) -> LoftMesh {
-        let stride = NY + 1;
-        let xs = self.samples(NX);
+        let (xs, ys) = self.mesh_axes();
+        self.mesh_grid(&xs, &ys, true)
+    }
+
+    fn mesh_grid(&self, xs: &[f64], ys: &[f64], cut: bool) -> LoftMesh {
+        let stride = ys.len();
         let nx = xs.len() - 1;
+        let ny = ys.len() - 1;
         let n = xs.len() * stride;
         let mut vertices = Vec::with_capacity(n * 2);
         let mut indices = Vec::new();
         for bottom in [false, true] {
-            for &x in &xs {
-                for j in 0..=NY {
-                    let y = self.width * (j as f64 / NY as f64 - 0.5);
+            for &x in xs {
+                for &y in ys {
                     let z = self.height(x, y) - if bottom { self.thickness } else { 0. };
                     vertices.push([x, y, z]);
                 }
             }
         }
+        let exists = |i: usize, j: usize| {
+            i < nx && j < ny && !(cut && self.hatch.as_ref().is_some_and(|h| {
+                h.contains((xs[i] + xs[i + 1]) * 0.5, (ys[j] + ys[j + 1]) * 0.5)
+            }))
+        };
+        let mut sides = Vec::new();
         let mut triangle = |a, b, c| indices.extend([a as u32, b as u32, c as u32]);
         for i in 0..nx {
-            for j in 0..NY {
+            for j in 0..ny {
+                if !exists(i, j) {
+                    continue;
+                }
                 let a = i * stride + j;
                 let b = a + stride;
                 triangle(a, b, b + 1);
                 triangle(a, b + 1, a + 1);
                 triangle(n + a, n + b + 1, n + b);
                 triangle(n + a, n + a + 1, n + b + 1);
+                if !exists(i, j.wrapping_sub(1)) { sides.push((a, b)); }
+                if !exists(i + 1, j) { sides.push((b, b + 1)); }
+                if !exists(i, j + 1) { sides.push((b + 1, a + 1)); }
+                if !exists(i.wrapping_sub(1), j) { sides.push((a + 1, a)); }
             }
         }
-        let edge = (0..nx)
-            .map(|i| (i * stride, (i + 1) * stride))
-            .chain((0..NY).map(|j| (nx * stride + j, nx * stride + j + 1)))
-            .chain((0..nx).map(|i| ((i + 1) * stride + NY, i * stride + NY)))
-            .chain((0..NY).map(|j| (j + 1, j)));
-        for (a, b) in edge {
+        for (a, b) in sides {
             triangle(a, a + n, b + n);
             triangle(a, b + n, b);
         }
-        LoftMesh {
-            vertices,
-            indices,
-            sources: Vec::new(),
-        }
+        LoftMesh { vertices, indices, sources: Vec::new() }
     }
 
     pub fn load(&self) -> (f64, [f64; 3]) {
-        let mesh = self.mesh();
+        // Крышка изготовлена из того же листа, общая масса не зависит
+        // от координат выреза, а её малое вращение не меняет центровку.
+        let xs = self.samples(NX);
+        let ys: Vec<_> = (0..=NY)
+            .map(|j| self.width * (j as f64 / NY as f64 - 0.5))
+            .collect();
+        let mesh = self.mesh_grid(&xs, &ys, false);
         let top_vertices = (mesh.vertices.len() / 2) as u32;
         let mut mass = 0.;
         let mut moment = [0.; 3];
@@ -263,6 +317,21 @@ impl Hull {
                 return Err(CoreError::Invalid(
                     "проверьте порядок и уклон опорных точек палубы",
                 ));
+            }
+            if let Some(h) = &d.hatch {
+                let usable = h.x.iter().chain(&h.y).all(|v| v.is_finite())
+                    && h.x[1] - h.x[0] >= 0.39 && h.y[1] - h.y[0] >= 0.39
+                    && h.x[0] >= d.x[0] + 0.049 && h.x[1] <= d.x[1] - 0.049
+                    && h.y[0] >= -d.width * 0.5 + 0.049 && h.y[1] <= d.width * 0.5 - 0.049;
+                if !usable {
+                    return Err(CoreError::Invalid("люк должен целиком помещаться в настиле"));
+                }
+                let y = 0_f64.clamp(h.y[0], h.y[1]);
+                if h.x.into_iter().chain(d.samples(NX).into_iter().filter(|x| *x > h.x[0] && *x < h.x[1]))
+                    .any(|x| d.height(x, y) > top - 0.02)
+                {
+                    return Err(CoreError::Invalid("над люком нужно оставить место ниже верхней кромки борта"));
+                }
             }
             // Проверяем обе кромки настила против действительных сечений.
             // Верхний настил может немного выгибаться над кромкой борта.
@@ -351,6 +420,7 @@ mod tests {
             straight: false,
             camber: 0.15,
             thickness: 0.02,
+            hatch: None,
         };
         assert_eq!(d.height(-5., 2.), 1.2);
         assert_eq!(d.height(5., -2.), 1.5);
@@ -377,6 +447,7 @@ mod tests {
             straight: false,
             camber: 0.,
             thickness: 0.02,
+            hatch: None,
         };
         assert!((d.edge_height(8.) - d.edge_height(7.99)) / 0.01 > 0.095);
         d.straight = true;
@@ -402,6 +473,7 @@ mod tests {
             straight: false,
             camber: 0.12,
             thickness: 0.02,
+            hatch: None,
         });
         let mut n = FloodingNetwork::from_design(&h, 0.).unwrap();
         let lower: Vec<_> = n

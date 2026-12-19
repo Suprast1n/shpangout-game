@@ -301,8 +301,21 @@ impl FloodingNetwork {
                         }
                     }
                     if let Some(lower) = column.last() {
+                        let profile_hatch = hull.decks.iter().enumerate().find(|(_, d)| {
+                            d.hatch.as_ref().is_some_and(|h| h.contains(xy[0], xy[1]))
+                                && d.height(xy[0], xy[1]) == z[0]
+                                && z[0] - d.thickness == lower.top
+                        });
                         let floor = cover_at(z[0]);
-                        if lower.top == z[0] && floor != Some(Tool::Floor) {
+                        if let Some((id, _)) = profile_hatch {
+                            let mut o = Opening::new(
+                                format!("Палубный люк №{}", id + 1), port, lower.port,
+                                l * (y[1] - y[0]), z[0], Kind::Hatch,
+                            ).closed();
+                            o.profile_hatch = Some(id);
+                            o.xy = Some(xy);
+                            net.add_opening(o);
+                        } else if lower.top == z[0] && floor != Some(Tool::Floor) {
                             net.deck_hole(port, lower.port, xy, z[0], l * (y[1] - y[0]), floor);
                         }
                     }
@@ -590,6 +603,56 @@ mod tests {
     fn hull() -> Hull {
         Hull::barge("проект", 10., 4., 3., 5)
     }
+    #[test]
+    fn cambered_deck_hatch_closes_all_slices_and_conserves_water() {
+        use crate::geometry::DeckHatch;
+        use crate::simulation::Order;
+        let mut h = Hull::from_json(include_str!(
+            "../../../../../shipyard-godot/blueprints/deck_demo.json"
+        )).unwrap();
+        h.decks[0].hatch = Some(DeckHatch { x: [-0.5, 0.6], y: [-0.45, 0.5] });
+        let mut closed = FloodingNetwork::from_design(&h, 0.8).unwrap();
+        // Перекрываем обходные каналы у концов испытательного настила:
+        // только ячейки, имеющие общий люк, обмениваются водой в этой пробе.
+        closed.openings.retain(|o| o.profile_hatch == Some(0));
+        assert!(closed.openings.len() > 2);
+        let into = |port| match port { Port::Compartment(i) => i, _ => panic!("внутренний проход") };
+        let mut upper = std::collections::BTreeSet::new();
+        let mut lower = std::collections::BTreeSet::new();
+        let mut area = 0.;
+        let mut sill = Vec::new();
+        for o in &closed.openings {
+            upper.insert(into(o.a));
+            lower.insert(into(o.b));
+            area += o.area;
+            sill.push(o.z);
+            assert!(!o.open);
+        }
+        assert!(upper.is_disjoint(&lower));
+        assert!((area - 1.10 * 0.95).abs() < 1e-10);
+        assert!(sill.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+            - sill.iter().copied().fold(f64::INFINITY, f64::min) > 0.01);
+        for i in upper {
+            let c = &mut closed.compartments[i];
+            c.water = c.plan_area() * 0.10;
+        }
+        let initial = closed.total_water();
+        let mut open = closed.clone();
+        let down = |n: &FloodingNetwork| lower.iter().map(|&i| n.compartments[i].water).sum::<f64>();
+        Order::SetOpening { index: 0, open: true }.apply(&mut open).unwrap();
+        assert!(open.openings.iter().all(|o| o.open));
+        closed.run(0.5, 1. / 120.);
+        open.run(0.5, 1. / 120.);
+        assert_eq!(down(&closed), 0.);
+        assert!(down(&open) > initial * 0.6);
+        assert!((open.total_water() - initial).abs() < 1e-10);
+        Order::SetOpening { index: 0, open: false }.apply(&mut open).unwrap();
+        assert!(open.openings.iter().all(|o| !o.open));
+        let z = down(&open);
+        open.run(0.5, 1. / 120.);
+        assert_eq!(down(&open), z);
+    }
+
     #[test]
     fn compact_bays_have_one_free_surface_each_and_local_rim_samples() {
         let hull = Hull::from_json(include_str!(
