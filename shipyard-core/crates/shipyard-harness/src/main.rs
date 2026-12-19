@@ -74,6 +74,22 @@ fn main() {
 
     {
         use shipyard_core::hydrostatics::Vec3;
+        use shipyard_core::simulation::{AddedInertia, RigidBody6};
+        let m = AddedInertia::from_hull(&barge(),&WaterPlane::upright(1.),1025.);
+        let expected = 4.0 * std::f64::consts::PI * 1025.0;
+        add("Инерция воды", "Прямоугольная призма, боковой ход", "кг", m.sway_kg, expected, 1e-8);
+        add("Инерция воды", "Прямоугольная призма, рыскание", "кг·м²",
+            m.yaw_center_kg_m2,expected*400.0/12.0,1e-7);
+        let coupled = AddedInertia { sway_kg:50., center_x:2., yaw_center_kg_m2:100. };
+        let rigid=RigidBody6::new(100.,Vec3::new(60.,80.,200.));
+        let (f, t)=coupled.equivalent_wrench(&rigid,0.,Vec3::new(0.,10.,0.),Vec3::zeros());
+        // 150 ay + 100 α = 10, 100 ay + 500 α = 0.
+        add("Инерция воды", "Связанное боковое ускорение", "м/с²",f.y/100.,1./13.,1e-10);
+        add("Инерция воды", "Связанное угловое ускорение", "рад/с²",t.z/200.,-1./65.,1e-10);
+    }
+
+    {
+        use shipyard_core::hydrostatics::Vec3;
         use shipyard_core::simulation::Propeller;
         let p = Propeller {
             center: Vec3::new(-8.,0.,1.), diameter: 2., max_thrust: 15_744.,

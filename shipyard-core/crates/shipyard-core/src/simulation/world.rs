@@ -7,7 +7,7 @@
 use super::debris::DebrisField;
 use super::orders::{Order, OrderRecord, ScheduledOrder};
 use super::{
-    box_inertia, FixedClock, HullResistance, PassingLoad, PassingMode, PassingTarget, PassingVessel,
+    box_inertia, AddedInertia, FixedClock, HullResistance, PassingLoad, PassingMode, PassingTarget, PassingVessel,
     Propeller, PropellerSample, RigidBody6, Rudder, WaveDrag, Windage,
 };
 use crate::error::{CoreError, Result};
@@ -138,6 +138,7 @@ pub struct ShipWorld {
     pub wave_drag: Option<WaveDrag>,
     pub rudder: Option<Rudder>,
     pub propeller: Option<Propeller>,
+    pub added_inertia: Option<AddedInertia>,
     pub wind_world: Vec3,
     pub windage: Option<Windage>,
     pub passing: Option<PassingVessel>,
@@ -251,6 +252,7 @@ impl ShipWorld {
             wave_drag: None,
             rudder: None,
             propeller: None,
+            added_inertia: None,
             wind_world: Vec3::zeros(),
             windage: None,
             passing: None,
@@ -339,6 +341,7 @@ impl ShipWorld {
             wave_drag: None,
             rudder: None,
             propeller: None,
+            added_inertia: None,
             wind_world: Vec3::zeros(),
             windage: None,
             passing: None,
@@ -674,13 +677,17 @@ impl ShipWorld {
 
     /// На один шаг фиксируем воду в найденных центрах и переносим уравнения
     /// к общему ЦТ. Положение сухого корпуса остаётся опорой между шагами.
-    fn integrate_loaded(&mut self, dt: f64, force: Vec3, torque: Vec3) {
+    fn integrate_loaded(&mut self, dt: f64, force: Vec3, torque: Vec3, displaced: f64) {
+        let added = self.added_inertia.filter(|_| displaced > 1e-8);
         let Some(net) = self
             .flooding
             .as_ref()
             .filter(|n| n.spatial && n.total_water() > 0.)
         else {
-            self.body.integrate(dt, force, torque);
+            let (f, m) = added.map_or((force, torque), |a| {
+                a.equivalent_wrench(&self.body, self.mass.cg().x, force, torque)
+            });
+            self.body.integrate(dt, f, m);
             return;
         };
         let dry = self.mass.cg();
@@ -703,7 +710,11 @@ impl ShipWorld {
         let arm = loaded.orientation.transform_vector(&offset);
         loaded.position += arm;
         loaded.velocity += loaded.angular_velocity.cross(&arm);
-        loaded.integrate(dt, force, torque - arm.cross(&force));
+        let total_torque = torque - arm.cross(&force);
+        let (f, m) = added.map_or((force, total_torque), |a| {
+            a.equivalent_wrench(&loaded, dry.x + offset.x, force, total_torque)
+        });
+        loaded.integrate(dt, f, m);
         let arm = loaded.orientation.transform_vector(&offset);
         self.body.position = loaded.position - arm;
         self.body.velocity = loaded.velocity - loaded.angular_velocity.cross(&arm);
@@ -989,6 +1000,10 @@ impl ShipWorld {
         }
     }
 
+    pub fn enable_added_inertia(&mut self) {
+        self.added_inertia = Some(AddedInertia::from_hull(&self.hull, &self.plane_now(), self.rho));
+    }
+
     pub fn enable_propeller(&mut self) {
         self.propeller = Some(Propeller::from_hull(
             &self.hull, self.draft() - self.hull.min_y(), self.rho, self.nominal_trial_thrust(),
@@ -1261,7 +1276,7 @@ impl ShipWorld {
             torque.z += yaw;
         }
         let before = self.body;
-        self.integrate_loaded(dt, force, torque);
+        self.integrate_loaded(dt, force, torque, h.volume);
         if let Some(net) = self.flooding.as_mut().filter(|n| n.inertial && n.spatial) {
             let local = |v: Vec3| self.body.orientation.inverse_transform_vector(&v);
             net.slosh.drive(
@@ -1326,6 +1341,12 @@ impl ShipWorld {
         for b in self.clock.tick.to_le_bytes() {
             h ^= b as u64;
             h = h.wrapping_mul(0x100000001b3);
+        }
+        if let Some(a) = self.added_inertia {
+            for v in [a.sway_kg, a.center_x, a.yaw_center_kg_m2] {
+                h ^= v.to_bits();
+                h = h.wrapping_mul(0x100000001b3);
+            }
         }
         if let Some(p) = self.propeller {
             h ^= p.rps.to_bits();

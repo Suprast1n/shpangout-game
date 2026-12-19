@@ -2,6 +2,7 @@
 //! плавучесть по сечениям. Уровень 1 по roadmap (без добавленной массы и
 //! Фруд–Крылова — они приходят в Фазе 2/уровне 2).
 
+mod added_inertia;
 mod blackbox;
 mod body;
 mod clock;
@@ -17,6 +18,7 @@ mod wave_drag;
 mod windage;
 mod world;
 
+pub use added_inertia::AddedInertia;
 pub use blackbox::{BlackBox, BlackBoxEvent, BlackBoxFrame};
 pub use body::{box_inertia, RigidBody6};
 pub use clock::FixedClock;

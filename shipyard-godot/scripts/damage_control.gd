@@ -30,6 +30,7 @@ var yard_trial_walk := Button.new()
 var onboard := preload("res://scripts/onboard_walk.gd").new()
 var walk_button := Button.new()
 var comparison: VBoxContainer
+var _inertia_dialog: AcceptDialog
 var legacy_hull_skin: Material
 var passing := preload("res://scripts/passing_view.gd").new()
 var wake := preload("res://scripts/hull_wake.gd").new()
@@ -587,6 +588,13 @@ func _build_trial_controls() -> void:
 	column.add_child(yard_trial_walk)
 	passing.setup(ship,column)
 	passing.menu.visible=TrialSession.mode=="editor"
+	if TrialSession.mode=="editor" and not ship.added_inertia_report().is_empty():
+		var inertia_button := Button.new()
+		inertia_button.name="AddedInertiaButton"
+		inertia_button.text="Сравнить инерцию воды"
+		inertia_button.focus_mode=Control.FOCUS_NONE
+		inertia_button.pressed.connect(_show_inertia_comparison)
+		column.add_child(inertia_button)
 	column.add_child(weather_label)
 	trial_notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	trial_notice.add_theme_color_override("font_color", Color("#7AEDD1"))
@@ -605,6 +613,27 @@ func _build_trial_controls() -> void:
 		comparison = preload("res://scripts/door_comparison.gd").new()
 		column.add_child(comparison)
 		comparison.mount(self)
+
+func _show_inertia_comparison() -> void:
+	var a: PackedFloat64Array=ship.added_inertia_report()
+	if a.size()!=6:
+		return
+	if not _inertia_dialog:
+		_inertia_dialog=AcceptDialog.new()
+		_inertia_dialog.name="AddedInertiaDialog"
+		_inertia_dialog.title="Один корпус, два расчёта"
+		add_child(_inertia_dialog)
+	var lateral := 100.0*(1.0-a[3]/a[2])
+	var yaw := 100.0*(1.0-a[5]/a[4])
+	_inertia_dialog.dialog_text=(
+		"Судно в покое. Сила и момент одинаковы в обоих расчётах.\n" +
+		"\nБоковой толчок: %.3f → %.3f м/с² (−%.0f%%)" +
+		"\nРазворот: %.2f → %.2f °/с² (−%.0f%%)" +
+		"\n\nСлева без инерции воды, справа с ней." +
+		"\nМасса судна и осадка не меняются."
+	) % [a[2],a[3],lateral,rad_to_deg(a[4]),rad_to_deg(a[5]),yaw]
+	_inertia_dialog.popup_centered()
+
 
 func _save() -> void:
 	var result := TrialSession.save_trial(ship)
@@ -785,6 +814,9 @@ func _update_hud() -> void:
 	if prop.size()==10:
 		var drive := "Вперёд" if prop[0]>0.5 else "Назад" if prop[0]<-0.5 else "Нейтраль"
 		txt += "Винт: %s · %.0f об/мин · %+.2f кН\n" % [drive,absf(prop[0]),prop[1]*0.001]
+	var added: PackedFloat64Array=ship.added_inertia_report()
+	if added.size()==6:
+		txt += "Добавочная инерция вбок: %.1f т\n" % (added[0]*0.001)
 	for w in h.get("warnings", []):
 		txt += "[color=%s]• %s[/color]\n" % [_level_color(w.get("level", "info")), w.get("message", "")]
 	report.text = txt.strip_edges()

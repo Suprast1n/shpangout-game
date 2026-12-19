@@ -226,6 +226,7 @@ impl ShipSim {
             wave_drag: hull_resistance,
             maneuvering: hull_resistance,
             propeller: hull_resistance,
+            added_inertia: hull_resistance,
         };
         match Self::build_world(&recipe) {
             Ok(world) => {
@@ -501,6 +502,17 @@ impl ShipSim {
             (load.thrust.abs() / p.max_thrust).clamp(0.0, 1.0),
             origin.x, -origin.y, heading.x, -heading.y,
         ][..])
+    }
+
+    #[func]
+    fn added_inertia_report(&self) -> PackedFloat64Array {
+        let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else {
+            return PackedFloat64Array::new();
+        };
+        let Some(a) = w.added_inertia else { return PackedFloat64Array::new(); };
+        let comparison = a.compare(&w.body, w.mass.cg().x);
+        PackedFloat64Array::from(&[a.sway_kg, a.yaw_center_kg_m2,
+            comparison[0], comparison[1], comparison[2], comparison[3]][..])
     }
 
     #[func]
@@ -1853,6 +1865,9 @@ impl ShipSim {
             if r.propeller {
                 world.enable_propeller();
             }
+        }
+        if r.added_inertia {
+            world.enable_added_inertia();
         }
         if let Some(fj) = &r.flooding_json {
             let net: FloodingNetwork =
