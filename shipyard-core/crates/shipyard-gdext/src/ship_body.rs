@@ -770,6 +770,23 @@ impl ShipSim {
         self.record_input(ReplayInput::Sea(SeaSurface::Calm));
     }
 
+    /// Heights at Godot world X/Z. Read-only game objects can follow the same sea.
+    #[func]
+    fn wave_surface_heights(&self, points: PackedVector2Array) -> PackedFloat64Array {
+        let mut heights = PackedFloat64Array::new();
+        let Some(w) = &self.world else { return heights; };
+        let time = w.clock.time();
+        for p in points.as_slice() {
+            let (x, y) = (f64::from(p.x), -f64::from(p.y));
+            let elevation = w.wave_field.as_ref().map_or_else(
+                || w.sea.elevation(x),
+                |waves| waves.elevation(x, y, time),
+            );
+            heights.push(w.water_level + elevation);
+        }
+        heights
+    }
+
     /// Параметры волны для шейдера: [amplitude, length, phase]. Единый источник — SeaSurface.
     #[func]
     fn wave_params(&self) -> PackedFloat64Array {

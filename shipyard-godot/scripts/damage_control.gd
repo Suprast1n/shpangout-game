@@ -172,6 +172,7 @@ func _ready() -> void:
 		bar_trial.name="BarTrial"
 		add_child(bar_trial)
 		bar_trial.build(shallow,_trial_column)
+		bar_trial.follow_sea(ship)
 		_storm_bar=ship.slamming_report()!="{}"
 		if _storm_bar:
 			bar_trial.add_review(_trial_column,_open_storm_bar_review)
@@ -449,6 +450,8 @@ func _process(delta: float) -> void:
 		if skip_ticks==0:
 			_update_hud()
 	flood_plan.stop.visible=skip_ticks>0
+	if bar_trial:
+		bar_trial.follow_sea(ship)
 	var visual_time: float = ship.simulation_time()
 	ocean.mesh.material.set_shader_parameter("sim_time", visual_time)
 	slam_spray.sync(ship.slam_visual_events(),visual_time,inside.button.button_pressed or ship.is_broken())
