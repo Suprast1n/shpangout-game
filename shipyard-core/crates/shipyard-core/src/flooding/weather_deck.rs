@@ -165,6 +165,22 @@ fn walls(w: &Workbench, level: i32, roof: i32) -> Vec<Wall> {
     out
 }
 
+/// Продольная низкая сплошная панель касается края настила. Не включаем
+/// проёмы рубок, высокие стены, щели внутри настила или торцы палубы.
+fn solid_bulwark(block: &Block, level: i32, xy: Point, length: f64) -> bool {
+    let end = block.end();
+    block.kind.is_solid()
+        && block.at[2] == level
+        && (35..=135).contains(&block.size[2])
+        && block.size[1] <= 20
+        && block.size[0] >= 60
+        && block.tip == [0, 0]
+        && xy[1] >= f64::from(block.at[1]) * GRID - EPS
+        && xy[1] <= f64::from(end[1]) * GRID + EPS
+        && xy[0] - 0.5*length >= f64::from(block.at[0]) * GRID - EPS
+        && xy[0] + 0.5*length <= f64::from(end[0]) * GRID + EPS
+}
+
 fn divisions(floors: &[&Block], walls: &[Wall], k: usize) -> Vec<f64> {
     let mut cuts: Vec<_> = floors
         .iter()
@@ -256,6 +272,12 @@ impl FloodingNetwork {
                 return Err(CoreError::Invalid("слишком много пересечений на палубе"));
             }
             let mut cells = BTreeMap::new();
+            let bulwarks: Vec<_> = if hull.deck_scuppers {
+                w.blocks.iter().filter(|b| b.kind.is_solid() && b.at[2] == level
+                    && (35..=135).contains(&b.size[2])).collect()
+            } else {
+                Vec::new()
+            };
             for (i, u) in x.windows(2).enumerate() {
                 for (j, v) in y.windows(2).enumerate() {
                     let p = [(u[0] + u[1]) * 0.5, (v[0] + v[1]) * 0.5];
@@ -318,6 +340,20 @@ impl FloodingNetwork {
                                 wall.block(xy, a, b);
                                 blocked = true;
                             }
+                        }
+                        if k == 1 && b == Port::Sea && !stairs
+                            && bulwarks.iter().any(|wall| solid_bulwark(wall, level, xy, size[0]))
+                        {
+                            // Одна створка на расчётную грань. Высота 12 см,
+                            // ширина до 24 см и не больше половины грани.
+                            let span = 0.12;
+                            let width = (0.50*size[0]).min(0.24);
+                            let mut o = Opening::new("Шпигат с обратной створкой", a, b,
+                                width * span, floor + 0.5*span, Kind::Scupper);
+                            o.span = span;
+                            o.xy = Some(xy);
+                            self.add_opening(o);
+                            continue;
                         }
                         if blocked {
                             continue;
@@ -385,6 +421,39 @@ mod tests {
             "../../../../../shipyard-godot/tests/fixtures/weather_deck.json"
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn scuppers_follow_outer_bulwarks_and_block_reverse_flow() {
+        let mut hull = Hull::from_json(include_str!(
+            "../../../../../shipyard-godot/tests/fixtures/deck_scupper.json"
+        )).unwrap();
+        let without = FloodingNetwork::from_design(&hull, 0.).unwrap();
+        assert!(without.openings.iter().all(|o| o.kind != Kind::Scupper));
+        hull.deck_scuppers = true;
+        let mut n = FloodingNetwork::from_design(&hull, 0.).unwrap();
+        let slots: Vec<_> = n.openings.iter().filter(|o| o.kind == Kind::Scupper).cloned().collect();
+        assert!(!slots.is_empty());
+        assert_eq!(n.compartments.len(), without.compartments.len());
+        assert!(slots.iter().all(|o| {
+            let Port::Compartment(a) = o.a else { return false; };
+            o.b == Port::Sea && n.compartments[a].weather_deck && !o.operable
+                && (o.xy.unwrap()[1].abs() - 0.9).abs() < EPS
+        }));
+        let slot = slots[0].clone();
+        let Port::Compartment(a) = slot.a else { panic!("Палубная ячейка"); };
+        // Изолируем слив, чтобы проверить перенос объёма решателем.
+        n.openings.retain(|o| *o == slot);
+        let area = n.compartments[a].plan_area();
+        n.compartments[a].water = 0.08 * area;
+        n.sample_sea(Vec3::z(), |_| 3.5);
+        n.run(1., 1./120.);
+        assert!((n.total_water()-0.08*area).abs()<1e-10);
+        n.sample_sea(Vec3::z(), |_| 0.);
+        n.run(1., 1./120.);
+        assert!(n.total_water()<0.08*area);
+        assert!(n.openings[0].moved>0.);
+        assert!(n.water_triangles().iter().any(|v| v.uv[1]>=8.));
     }
 
     #[test]

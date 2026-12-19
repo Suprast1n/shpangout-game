@@ -86,6 +86,18 @@ impl FloodingNetwork {
         if (!o.open && !o.cracked) || o.area <= 0.0 {
             return 0.0;
         }
+        // Обратная створка: на этом ребре вода может уйти только из
+        // палубной ячейки в море, даже если внешняя волна зальёт выход.
+        if o.kind == OpeningKind::Scupper {
+            if !matches!((o.a, o.b), (Port::Compartment(_), Port::Sea)) {
+                return 0.0;
+            }
+            return if self.spatial {
+                self.local_flow(o).max(0.0)
+            } else {
+                self.orifice_flow(o.a, o.b, o.effective_area(), o.cd, o.z).max(0.0)
+            };
+        }
         if self.spatial {
             return self.local_flow(o);
         }

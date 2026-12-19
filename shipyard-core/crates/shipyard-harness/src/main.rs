@@ -123,6 +123,28 @@ fn main() {
     }
 
     {
+        use shipyard_core::hydrostatics::Vec3;
+        let mut hull = Hull::from_json(include_str!(
+            "../../../../shipyard-godot/tests/fixtures/deck_scupper.json"
+        )).expect("чертёж фальшборта");
+        hull.deck_scuppers = true;
+        let mut n = FloodingNetwork::from_design(&hull, 0.).expect("сеть настила");
+        let o = n.openings.iter().find(|o| o.kind == OpeningKind::Scupper)
+            .expect("бортовой шпигат").clone();
+        let Port::Compartment(i) = o.a else { panic!("ячейка настила"); };
+        n.compartments[i].water = 0.08 * n.compartments[i].plan_area();
+        // Свободный сток из слоя толщиной 8 см: интеграл sqrt(h-z)
+        // от пола до поверхности, независимо от высоты пустой части створки.
+        let width = 0.24_f64.min(0.5*n.compartments[i].length);
+        let q = 0.7 * width * (2.*GRAVITY).sqrt() * (2./3.) * 0.08_f64.powf(1.5);
+        add("Шпигат", "Сток с палубы при слое 8 см", "м³/с", n.opening_flow(&o), q, 1e-10);
+        n.sample_sea(Vec3::z(), |_| 3.6);
+        let flooded = n.openings.iter().find(|o| o.kind == OpeningKind::Scupper).unwrap();
+        add("Шпигат", "Залитая снаружи створка не пускает море", "м³/с",
+            n.opening_flow(flooded), 0., 1e-12);
+    }
+
+    {
         use shipyard_core::geometry::DeckHatch;
         let mut h = Hull::from_json(include_str!(
             "../../../../shipyard-godot/blueprints/deck_demo.json"

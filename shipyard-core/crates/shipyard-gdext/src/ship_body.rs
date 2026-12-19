@@ -385,6 +385,14 @@ impl ShipSim {
     }
 
     #[func]
+    fn deck_scupper_lps(&self) -> f64 {
+        use shipyard_core::flooding::OpeningKind;
+        self.world.as_ref().and_then(|w| w.flooding.as_ref()).map_or(0.0, |net|
+            1000. * net.openings.iter().filter(|o| o.kind == OpeningKind::Scupper)
+                .map(|o| o.moved.max(0.0)).sum::<f64>())
+    }
+
+    #[func]
     fn deck_water_m3(&self) -> f64 {
         self.world.as_ref().and_then(|w| w.flooding.as_ref()).map_or(0.0, |net| {
             net.compartments.iter().filter(|c| c.weather_deck).map(|c| c.water).sum()
@@ -1723,7 +1731,7 @@ impl ShipSim {
             }
         };
         let kind = edit.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-        let global = matches!(kind, "workbench" | "shell_seed" | "trace_shell" | "shell_plate" | "shell_stringers" | "shell_even" | "shell_paint" | "shell_refine" | "shell_fair" | "deck_set" | "deck_remove");
+        let global = matches!(kind, "workbench" | "shell_seed" | "trace_shell" | "shell_plate" | "shell_stringers" | "shell_even" | "shell_paint" | "shell_refine" | "shell_fair" | "deck_set" | "deck_remove" | "deck_scuppers");
         let fi = if global || matches!(kind, "place" | "erase") {
             0
         } else {
@@ -1774,6 +1782,13 @@ impl ShipSim {
                         return GString::new();
                     }
                 }
+            }
+            "deck_scuppers" => {
+                let Some(on) = edit.get("enabled").and_then(serde_json::Value::as_bool) else {
+                    self.last_error = "Нужен переключатель шпигатов".into();
+                    return GString::new();
+                };
+                hull.deck_scuppers = on;
             }
             "deck_set" => {
                 let Some(i)=edit["index"].as_u64().map(|n| n as usize).filter(|&i| i<=hull.decks.len() && i<8) else {

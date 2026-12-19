@@ -68,7 +68,7 @@ var _debris_built := false
 
 const KIND_RU := {
 	"breach": "пробоина", "door": "дверь", "hatch": "люк",
-	"window": "окно", "passage": "проход", "gunwale": "кромка борта",
+	"window": "окно", "passage": "проход", "gunwale": "кромка борта", "scupper": "шпигат",
 	"valve": "клапан", "vent": "вентиляция", "bulkhead_rupture": "пролом переборки",
 }
 
@@ -957,6 +957,9 @@ func _update_hud() -> void:
 	var deck_water: float=ship.deck_water_m3()
 	if deck_water>0.005:
 		txt += "Вода на палубе: %.2f м³\n" % deck_water
+		var drain: float=ship.deck_scupper_lps()
+		if drain>0.005:
+			txt += "Сток через шпигаты: %.2f л/с\n" % drain
 	var helm: PackedFloat64Array=ship.rudder_report()
 	if helm.size()==3:
 		txt += "Руль: %+.0f°  ·  Сила: %.2f кН\n" % [helm[0], helm[1]*0.001]
@@ -1040,7 +1043,7 @@ func _update_dcc(s: Dictionary) -> void:
 	var seen: Dictionary = {}
 	var openings: Array = []
 	for o in f.get("openings",[]):
-		if o.kind in ["passage","gunwale"]:
+		if o.kind in ["passage","gunwale","scupper"]:
 			continue
 		if o.get("profile_hatch")!=null:
 			var group := int(o.profile_hatch)

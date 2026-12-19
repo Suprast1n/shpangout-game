@@ -492,6 +492,8 @@ func _edit_plan(edit: Dictionary) -> void:
 				_view.selected_frame=selected_frame
 				_set_mode(0)
 				_status.text="Перетащите точки сечения, проверьте корпус в 3D, затем установите обшивку."
+			"deck_scuppers":
+				_status.text="Шпигаты включены для низких бортовых панелей плоского настила." if hull.get("deck_scuppers",false) else "Шпигаты отключены."
 			"deck_set":
 				_status.text="Палубный настил установлен. Высоты кромки можно тянуть на виде «Бок»; дополнительные ручки — кнопкой «+ точка»."
 			"deck_remove":
@@ -945,6 +947,7 @@ func redo() -> bool:
 
 func _restore() -> void:
 	hull = JSON.parse_string(canonical)
+	deck_panel.scuppers.set_pressed_no_signal(hull.get("deck_scuppers",false))
 	selected_frame = clampi(selected_frame, 0, maxi(0,hull.frames.size()-1))
 	_sync_frame_ui()
 	_view.hull = hull

@@ -16,6 +16,7 @@ var fields_rows := []
 var applying_new := false
 var hold := false
 var hatch_on := CheckButton.new()
+var scuppers := CheckButton.new()
 var hatch_fields := {}
 var hatch_row := HFlowContainer.new()
 
@@ -93,6 +94,11 @@ func _ready() -> void:
 		spin.custom_minimum_size.x=96.0
 		hatch_row.add_child(spin)
 		hatch_fields[spec[0]]=spin
+	scuppers.name="DeckScuppers"
+	scuppers.text="Шпигаты в фальшбортах"
+	scuppers.tooltip_text="Автоматический сток через низкие крайние бортовые панели плоского настила. Обратная створка не пускает море внутрь."
+	add_child(scuppers)
+	scuppers.toggled.connect(func(on: bool): edited.emit({"kind":"deck_scuppers","enabled":on}))
 	var hint := Label.new()
 	hint.text="«Бок»: точки кромки по длине. «Сечение»: верх в центре выше кромок на величину погиби. Для прогулки выберите палубу здесь."
 	hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
@@ -102,6 +108,7 @@ func set_hull(h: Dictionary) -> void:
 	if hold:
 		return
 	design=h
+	scuppers.set_pressed_no_signal(h.get("deck_scuppers",false))
 	var decks: Array = h.get("decks",[])
 	menu.clear()
 	for i in decks.size():

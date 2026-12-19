@@ -249,6 +249,7 @@ pub enum OpeningKind {
     Passage,
     /// Пролом сорванной переборки.
     BulkheadRupture,
+    Scupper,
 }
 
 impl OpeningKind {
@@ -262,6 +263,7 @@ impl OpeningKind {
             OpeningKind::Vent => "vent",
             OpeningKind::Window => "window",
             OpeningKind::Gunwale => "gunwale",
+            OpeningKind::Scupper => "scupper",
             OpeningKind::Passage => "passage",
             OpeningKind::BulkheadRupture => "bulkhead_rupture",
         }

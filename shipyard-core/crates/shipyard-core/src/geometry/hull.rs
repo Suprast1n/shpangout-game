@@ -90,6 +90,9 @@ pub struct Hull {
     pub shell_paint: Option<[String; 2]>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decks: Vec<super::Deck>,
+    /// Водоотводные створки в низких фальшбортах плоских открытых настилов.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deck_scuppers: bool,
 }
 
 fn is_fresh(wear: &u8) -> bool {
@@ -113,6 +116,7 @@ impl Hull {
             lofted_refinements: None,
             shell_paint: None,
             decks: Vec::new(),
+            deck_scuppers: false,
         }
     }
 

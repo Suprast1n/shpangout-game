@@ -52,7 +52,9 @@ impl FloodingNetwork {
         let (src, dst) = if o.moved > 0. { (o.a, o.b) } else { (o.b, o.a) };
         let Port::Compartment(j) = dst else {
             if let Port::Compartment(i) = src {
-                if self.compartments[i].weather_deck && o.kind == super::OpeningKind::Gunwale {
+                if self.compartments[i].weather_deck
+                    && matches!(o.kind, super::OpeningKind::Gunwale | super::OpeningKind::Scupper)
+                {
                     self.deck_runoff(out, o, i);
                 }
             }
@@ -141,7 +143,11 @@ impl FloodingNetwork {
         let d = lip - c.center();
         let axis = usize::from(d.y.abs() / c.breadth > d.x.abs() / c.length);
         let mut side = Vec3::zeros();
-        side[1 - axis] = 0.49 * [c.length, c.breadth][1 - axis];
+        side[1 - axis] = if o.kind == super::OpeningKind::Scupper {
+            0.48 * o.area / o.span
+        } else {
+            0.49 * [c.length, c.breadth][1 - axis]
+        };
         let strength = o.moved.abs().sqrt();
         let reach = (0.09 + strength * 0.26).min(0.55);
         let drop = (0.12 + strength * 0.40).min(0.85);
