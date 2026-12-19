@@ -9,6 +9,7 @@ signal walk_requested
 const Gantry := preload("res://scripts/arrol_gantry.gd")
 const Stock := preload("res://scripts/shipyard_stock.gd")
 const YardWalk := preload("res://scripts/yard_walk.gd")
+const GantryCrane := preload("res://scripts/gantry_crane.gd")
 const Ground := preload("res://scripts/yard_ground.gd")
 const YardDetail := preload("res://scripts/yard_detail.gd")
 const Riverbank := preload("res://scripts/shipyard_riverbank.gd")
@@ -35,6 +36,7 @@ var cradle := Node3D.new()
 var standing_ways := Node3D.new()
 var effects := LaunchEffects.new()
 var spectators := LaunchSpectators.new()
+var heavy_crane: Node3D
 var portal := Gantry.new()
 var stock := Stock.new()
 var riverbank := Riverbank.new()
@@ -263,6 +265,12 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 		walk.blockers.append(Rect2(Vector2(sign_position.x-0.85,sign_position.z-1.42),Vector2(1.7,2.84)))
 	for route in portal.stair_routes:
 		walk.add_stair(route)
+	if not portal.crane_access.is_empty():
+		heavy_crane=GantryCrane.new()
+		heavy_crane.name="HeavyGantryCrane"
+		add_child(heavy_crane)
+		heavy_crane.build(portal.crane_access,walk)
+		walk.set_crane_station(heavy_crane.cabin_floor,heavy_crane.cabin_center.y)
 	_place_spectators(length,xmax,shoulders)
 	var sign_left := yard_detail.sign_centers[0]
 	walk.setup(Vector2(sign_left.x+2.35,sign_left.z-3.20),maxf(1300.0,length*7.0))
@@ -405,10 +413,16 @@ func _build_controls() -> void:
 	row.add_child(back)
 
 
+func release_from_crane() -> void:
+	if phase==Phase.READY and walk.at_crane_station():
+		release()
+
+
 func release() -> void:
 	if phase!=Phase.READY:
 		return
 	phase=Phase.SLIDING
+	walk.set_crane_station(Rect2(),0.0)
 	effects.start()
 	# Дорожки остаются на берегу, салазки движутся с корпусом.
 	keel_blocks.hide()

@@ -23,6 +23,7 @@ var air_velocity := 0.0
 var pose := Motion.new()
 var arm := Arm.new()
 var blockers: Array[Rect2] = []
+var elevated_guards: Array[Dictionary] = []
 var _started := false
 var _spawn := Vector2.ZERO
 var _from: Camera3D
@@ -30,6 +31,9 @@ var _pitch := 0.0
 var _yaw := PI*0.5
 var _previous_mouse := Input.MOUSE_MODE_VISIBLE
 var _ribbon := CanvasLayer.new()
+var _crane_hint := Label.new()
+var _crane_area := Rect2()
+var _crane_floor := 0.0
 
 
 func setup(spawn: Vector2, camera_far: float) -> void:
@@ -53,8 +57,28 @@ func setup(spawn: Vector2, camera_far: float) -> void:
 	hint.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
 	hint.grow_horizontal=Control.GROW_DIRECTION_BOTH
 	hint.offset_top=-51.0
+	_crane_hint.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	_crane_hint.text="E — спустить корпус"
+	_crane_hint.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	_crane_hint.add_theme_color_override("font_color",Color("#ffdda1"))
+	_crane_hint.add_theme_color_override("font_outline_color",Color("#101b22"))
+	_crane_hint.add_theme_constant_override("outline_size",6)
+	_ribbon.add_child(_crane_hint)
+	_crane_hint.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	_crane_hint.grow_horizontal=Control.GROW_DIRECTION_BOTH
+	_crane_hint.offset_top=-87.0
+	_crane_hint.hide()
 	_ribbon.hide()
 	set_physics_process(false)
+
+
+func set_crane_station(area: Rect2, y: float) -> void:
+	_crane_area=area
+	_crane_floor=y
+	_crane_hint.visible=at_crane_station()
+
+func at_crane_station() -> bool:
+	return active and absf(feet.y-_crane_floor)<0.15 and _crane_area.has_point(Vector2(feet.x,feet.z))
 
 
 func add_floor(area: Rect2, x_origin: float, base_y: float, slope := 0.0) -> void:
@@ -71,6 +95,14 @@ func add_stair(route: Dictionary) -> void:
 	upper.append({"area":route.flight,"x":a.x,"y":a.y,"slope":(b.y-a.y)/(b.x-a.x)})
 	for area in [route.landing,route.threshold,route.catwalk]:
 		upper.append({"area":area,"x":0.0,"y":route.deck_y,"slope":0.0})
+
+
+func add_elevated_floor(area: Rect2, x_origin: float, base_y: float, slope := 0.0) -> void:
+	upper.append({"area":area,"x":x_origin,"y":base_y,"slope":slope})
+
+
+func add_elevated_guard(area: Rect2, x_origin: float, base_y: float, height: float, slope := 0.0) -> void:
+	elevated_guards.append({"area":area,"x":x_origin,"y":base_y,"slope":slope,"height":height})
 
 
 func support(point: Vector2, around_y: float) -> float:
@@ -179,6 +211,8 @@ func _physics_process(delta: float) -> void:
 	arm.set_pose(pose.gait,pose.pace,pose.crouch_blend,air_height,pose.landing)
 	var eye := feet.y+EYE-Motion.SNEAK_DEPTH*pose.crouch_blend+bob+air_height
 	view.global_position=Vector3(feet.x,lerpf(view.global_position.y,eye,minf(delta*Motion.EYE_RATE,1.0)),feet.z)
+	if _crane_area.has_area():
+		_crane_hint.visible=at_crane_station()
 
 func advance(delta: Vector2) -> void:
 	if not active or delta.is_zero_approx():
@@ -193,6 +227,12 @@ func advance(delta: Vector2) -> void:
 
 
 func _blocked(p: Vector2) -> bool:
+	for guard in elevated_guards:
+		if not guard.area.grow(RADIUS).has_point(p):
+			continue
+		var base: float = guard.y+(p.x-guard.x)*guard.slope
+		if feet.y+air_height>=base-STEP_UP and feet.y+air_height<base+guard.height+0.04:
+			return true
 	var y := ground(p)
 	if not is_finite(y) or feet.y>y+1.10:
 		return false

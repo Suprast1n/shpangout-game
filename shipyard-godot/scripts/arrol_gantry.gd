@@ -16,6 +16,7 @@ var stairs_count := 0
 var crosswalk_count := 0
 var trolley_count := 0
 var hoist_lowest_y := INF
+var crane_access: Dictionary = {}
 var stair_feet := PackedVector3Array()
 var stair_routes: Array[Dictionary] = []
 var _unit := 1.0
@@ -47,6 +48,17 @@ func build(x0: float, length: float, beam: float, coast_x: float, slope: float, 
 	deck_y=lerpf(maxf(foundation_top,ground_high),y_top,0.49)
 	lower_girder_depth=maxf(1.4,6.45*_unit)
 	var step := run/float(intervals)
+	if length>=92.0:
+		var crane_x := x0+step*(floorf(intervals*0.43)+0.50)
+		var lower := deck_y+maxf(0.08,_beam*0.45)*0.5
+		var upper := y_top+0.78
+		var need := (crane_x+1.40*(upper-lower)-x0)/step
+		var stair_bay := clampi(ceili(need-0.50),1,intervals-1)
+		var foot_x := x0+step*(stair_bay+0.50)
+		# У очень тесных порталов не ставим лестницу почти вертикально.
+		if foot_x-crane_x>=1.13*(upper-lower):
+			crane_access={"x":crane_x,"foot_x":foot_x,"lower":lower,"upper":upper,
+				"near_z":-bay_span*0.50,"pivot_z":bay_span*0.50,"unit":_unit}
 	for row in 3:
 		var z := (float(row)-0.5)*bay_span
 		var outside := -1 if row==0 else (1 if row==2 else 0)
@@ -60,7 +72,16 @@ func build(x0: float, length: float, beam: float, coast_x: float, slope: float, 
 				continue
 			_truss(Vector3(x,y_top-2.8*_unit,z),Vector3(x+step,y_top-2.8*_unit,z),3.7*_unit,4)
 			_truss(Vector3(x,deck_y-lower_girder_depth,z),Vector3(x+step,deck_y-lower_girder_depth,z),lower_girder_depth,5,true)
-			_walkway(Vector3(x,deck_y,z),Vector3(x+step,deck_y,z),walk_width,stair_at,outside,stair_width)
+			var branch_x: float=crane_access.get("foot_x",INF) if row==0 else INF
+			var branch_here := branch_x>x and branch_x<x+step
+			_walkway(Vector3(x,deck_y,z),Vector3(x+step,deck_y,z),walk_width,
+				branch_x if branch_here else stair_at,outside,2.50 if branch_here else stair_width)
+		# Торцы галереи закрыты, лестничные проёмы на боковой стороне остаются открыты.
+		var guard := maxf(0.52,1.02*_unit)
+		for edge_x in [x0,x0+run]:
+			for h in [guard,guard*0.49]:
+				_bar(Vector3(edge_x,deck_y+h,z-walk_width*0.5),
+					Vector3(edge_x,deck_y+h,z+walk_width*0.5),maxf(0.034,_beam*0.18),BRACE)
 		if outside!=0:
 			_stairs(stair_at,z,_grade(stair_at,coast_x,slope),slope,stair_width,outside,
 				Rect2(x0,z-walk_width*0.5,run,walk_width))
@@ -160,11 +181,14 @@ func _walkway(a: Vector3,b: Vector3,width: float,stair_x: float,side: int,stair_
 			_bar(rail_start+top,end+top,gauge,BRACE)
 			_bar(bottom+mid,rail_end+mid,gauge,BRACE)
 			_bar(rail_start+mid,end+mid,gauge,BRACE)
+			_bar(bottom+Vector3.UP*0.14,rail_end+Vector3.UP*0.14,gauge,STEEL)
+			_bar(rail_start+Vector3.UP*0.14,end+Vector3.UP*0.14,gauge,STEEL)
 			_bar(rail_end,rail_end+top,gauge,BRACE)
 			_bar(rail_start,rail_start+top,gauge,BRACE)
 		else:
 			_bar(bottom+top,end+top,gauge,BRACE)
 			_bar(bottom+mid,end+mid,gauge,BRACE)
+			_bar(bottom+Vector3.UP*0.14,end+Vector3.UP*0.14,gauge,STEEL)
 		for i in 7:
 			var post := bottom.lerp(end,float(i)/6.0)
 			if not split or post.x<lo or post.x>hi:

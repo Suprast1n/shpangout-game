@@ -62,6 +62,18 @@ func spectators_stay_on_shore(slip: Node3D) -> bool:
 	return true
 
 
+func walk_crane_route(walk: Node3D, points: PackedVector3Array, reverse := false) -> bool:
+	var start := points.size()-1 if reverse else 0
+	var end := -1 if reverse else points.size()
+	for i in range(start,end,-1 if reverse else 1):
+		var goal := points[i]
+		var touched := walk_to(walk,Vector2(goal.x,goal.z))
+		if not touched or absf(walk.feet.y-goal.y)>0.21:
+			print("CRANE ROUTE: ",i," wanted ",goal," reached ",walk.feet)
+			return false
+	return true
+
+
 func contour_liner_is_steel(trial: Node) -> bool:
 	var material: StandardMaterial3D=trial.hull.material_override as StandardMaterial3D
 	var prototype: StandardMaterial3D=trial.legacy_hull_skin as StandardMaterial3D
@@ -285,6 +297,7 @@ func exercise() -> void:
 	check(trial.hull.material_override is ShaderMaterial,"plated hull keeps its original steel shader")
 	check(slip.bounds.size.x>15.9 and slip.bounds.size.x<16.1 and slip.standing_ways.get_child_count()>12,
 		"actual shore and two wide wooden ways at the same scale")
+	check(slip.heavy_crane==null,"small slip keeps its lower gantry without a giant crane")
 	check(slip.portal.paired_spans==2 and slip.portal.stairs_count==2 and slip.portal.tower_count>=15 and
 		slip.portal.member_count>200 and slip.portal.get_child_count()<=6,"two laced bays and stairs rendered in a few batches")
 	check(spectators_stay_on_shore(slip),"16 m: bank spectators stand on land, outside both ways and access paths")
@@ -481,6 +494,27 @@ func exercise() -> void:
 	check(access and rail.has_point(Vector2(land_walk.feet.x,land_walk.feet.z))
 		and absf(land_walk.feet.y-route.deck_y)<0.08,
 		"cross the landing, walk the upper gantry and do not pass its railing")
+	var crane = slip.heavy_crane
+	if crane==null:
+		check(false,"large liner has the heavy crane")
+	else:
+		var glazing: Array[MeshInstance3D]=crane.front_windows
+		check(glazing.size()==3 and glazing.all(func(pane): return pane.material_override.albedo_color.a<0.24)
+			and crane.seaward.x < -0.99 and crane.hook_y>dry_liner.end.y,
+			"sea-facing cabin has actual glazed openings and the raised hook clears the ship")
+		walk_to(land_walk,Vector2(top.x+2.3,center_z))
+		key(trial,KEY_E)
+		check(slip.phase==Slipway.Phase.READY,"walk interaction away from the cabin does not launch")
+		var reached := walk_crane_route(land_walk,crane.access_points)
+		check(reached and land_walk.at_crane_station() and land_walk.view.current,
+			"walk from the old gallery, climb, cross the guarded bridge and enter the cabin")
+		if reached:
+			land_walk.advance(Vector2(-4.0,0))
+			check(crane.cabin_floor.has_point(Vector2(land_walk.feet.x,land_walk.feet.z))
+				and land_walk.feet.x>crane.cabin_floor.position.x+0.20,
+				"the seaward cabin window cannot be walked through")
+		check(walk_crane_route(land_walk,crane.access_points,true),
+			"return from the cabin to the original gallery without teleporting")
 	access=walk_to(land_walk,Vector2(top.x,center_z))
 	access=walk_to(land_walk,Vector2(top.x,top.z)) and access
 	access=walk_to(land_walk,Vector2(bottom.x+2.2,bottom.z)) and access
@@ -556,6 +590,27 @@ func exercise() -> void:
 	check(not trial.slipway and not trial.river_camera and trial.ship.tick()>0 and TrialSession.blueprint==liner,
 		"quick launch opens the sea without a river camera or slipway")
 	check(contour_liner_is_steel(trial),"quick launch uses the same dark steel")
+	key(trial,KEY_F11)
+	await tree.scene_changed
+	editor=tree.current_scene
+	trial=await open_slipway()
+	if not trial or not trial.slipway or not trial.slipway.heavy_crane:
+		check(false,"reopen large slip for crane launch")
+	else:
+		slip=trial.slipway
+		var second_crane = slip.heavy_crane
+		key(trial,KEY_G)
+		# В этой отдельной проверке управления начинаем в уже проверенной кабине.
+		slip.walk.feet=second_crane.cabin_center
+		await ticks(6)
+		var walk_cam: Camera3D=slip.walk.view
+		check(slip.walk.at_crane_station() and slip.walk._crane_hint.visible,"cabin shows its local launch command")
+		key(trial,KEY_E)
+		await ticks(6)
+		check(slip.phase==Slipway.Phase.SLIDING and slip.walk.active and walk_cam.current
+			and not slip.walk._crane_hint.visible and trial.ship.tick()==0,
+			"E starts the actual launch without leaving the first-person cabin view")
+
 	for file in [SMALL,PAPER]:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(file))
 	print("ACCEPTANCE SLIPWAY: ","PASS" if ok else "FAIL")
