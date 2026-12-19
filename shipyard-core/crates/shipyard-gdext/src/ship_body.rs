@@ -230,6 +230,7 @@ impl ShipSim {
             editable_drives: hull_resistance,
             port_trial,
             storm_trial,
+            slam_loads: storm_trial,
         };
         match Self::build_world(&recipe) {
             Ok(world) => {
@@ -278,7 +279,14 @@ impl ShipSim {
         let Some(m) = self.world.as_ref().and_then(|w| w.slam_monitor.as_ref()) else {
             return "{}".into();
         };
-        serde_json::json!({"count": m.count, "latest": m.latest, "strongest": m.strongest})
+        let loads = self.world.as_ref().and_then(|w| w.slam_loads.as_ref());
+        serde_json::json!({
+            "count": m.count, "latest": m.latest, "strongest": m.strongest,
+            "loads_enabled": loads.is_some(),
+            "load": loads.and_then(|l| l.last),
+            "breach_count": loads.map_or(0, |l| l.breach_count),
+            "last_breach": loads.and_then(|l| l.last_breach.as_ref())
+        })
             .to_string().as_str().into()
     }
 
@@ -1997,6 +2005,9 @@ impl ShipSim {
         }
         if r.storm_trial {
             world.slam_monitor = Some(shipyard_core::simulation::SlamMonitor::new(&world.hull));
+            if r.slam_loads && !world.hull.block_hull && world.hull.lofted_shell != Some(false) {
+                world.slam_loads = Some(shipyard_core::simulation::SlamLoads::new(&world.hull));
+            }
         }
         if let Some(fj) = &r.flooding_json {
             let net: FloodingNetwork =

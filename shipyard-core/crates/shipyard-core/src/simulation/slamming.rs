@@ -2,15 +2,19 @@
 use crate::{geometry::Hull, hydrostatics::Vec3};
 use serde::Serialize;
 
-const STATIONS: [f64; 5] = [0.62, 0.70, 0.78, 0.86, 0.94];
+pub(super) const STATIONS: [f64; 5] = [0.62, 0.70, 0.78, 0.86, 0.94];
 const MERGE_SECONDS: f64 = 0.55;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Slam {
-    time_s: f64,
-    station_m: f64,
-    closing_m_s: f64,
-    velocity_head_kpa: f64,
+    pub(super) time_s: f64,
+    pub(super) station_m: f64,
+    pub(super) closing_m_s: f64,
+    pub(super) velocity_head_kpa: f64,
+    #[serde(skip)]
+    pub(super) point: Vec3,
+    #[serde(skip)]
+    pub(super) probe: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -58,7 +62,7 @@ impl SlamMonitor {
         self.armed.fill(false);
     }
 
-    pub fn sample(&mut self, time: f64, dt: f64, rho: f64, clearance: impl Fn(Vec3) -> f64) {
+    pub fn sample(&mut self, time: f64, dt: f64, rho: f64, clearance: impl Fn(Vec3) -> f64) -> Option<Slam> {
         let mut best: Option<Slam> = None;
         for (i, probe) in self.probes.iter().enumerate() {
             let gap = clearance(*probe);
@@ -82,12 +86,14 @@ impl SlamMonitor {
                 station_m: probe.x,
                 closing_m_s: closing,
                 velocity_head_kpa: 0.0005 * rho * closing * closing,
+                point: *probe,
+                probe: i,
             };
             if best.is_none_or(|b| hit.closing_m_s > b.closing_m_s) {
                 best = Some(hit);
             }
         }
-        let Some(hit) = best else { return };
+        let hit = best?;
         if hit.time_s - self.first_contact_s >= MERGE_SECONDS {
             self.first_contact_s = hit.time_s;
             self.count += 1;
@@ -98,6 +104,7 @@ impl SlamMonitor {
         if self.strongest.is_none_or(|b| hit.closing_m_s > b.closing_m_s) {
             self.strongest = Some(hit);
         }
+        Some(hit)
     }
 }
 
@@ -110,21 +117,21 @@ mod tests {
         let mut m = SlamMonitor::new(&Hull::barge("test", 20., 6., 3., 9));
         let dt = 0.02;
         for i in 0..500 {
-            m.sample(i as f64 * dt, dt, 1000., |_| -0.5);
+            let _ = m.sample(i as f64 * dt, dt, 1000., |_| -0.5);
         }
-        m.sample(10., dt, 1000., |_| 0.05);
-        m.sample(10.02, dt, 1000., |_| 0.001);
-        m.sample(10.04, dt, 1000., |_| -0.001);
+        let _ = m.sample(10., dt, 1000., |_| 0.05);
+        let _ = m.sample(10.02, dt, 1000., |_| 0.001);
+        let _ = m.sample(10.04, dt, 1000., |_| -0.001);
         assert_eq!(m.count, 0);
-        m.sample(11., dt, 1000., |_| 0.2);
-        m.sample(11.02, dt, 1000., |p| {
+        let _ = m.sample(11., dt, 1000., |_| 0.2);
+        let _ = m.sample(11.02, dt, 1000., |p| {
             if p.x < 4. { -0.02 } else { 0.2 }
         });
-        m.sample(11.04, dt, 1000., |_| -0.04);
+        let _ = m.sample(11.04, dt, 1000., |_| -0.04);
         assert_eq!(m.count, 1, "one slam, not one per station");
         assert!(m.latest.unwrap().velocity_head_kpa > 60.);
         m.reset_contact();
-        m.sample(12., dt, 1000., |_| -1.);
+        let _ = m.sample(12., dt, 1000., |_| -1.);
         assert_eq!(
             m.count, 1,
             "changing weather does not create fictitious impacts"
@@ -140,8 +147,8 @@ mod tests {
         let still_wet = &mut second;
         for i in 1..=1400 {
             let time = f64::from(i) * dt;
-            m.sample(time, dt, 1025., |p| -0.25 - wave.elevation(p.x, p.y, time));
-            still_wet.sample(time, dt, 1025., |p| {
+            let _ = m.sample(time, dt, 1025., |p| -0.25 - wave.elevation(p.x, p.y, time));
+            let _ = still_wet.sample(time, dt, 1025., |p| {
                 -1.0 - wave.elevation(p.x, p.y, time)
             });
         }

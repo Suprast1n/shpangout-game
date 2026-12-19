@@ -28,6 +28,8 @@ pub struct WorldRecipe {
     pub port_trial: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub storm_trial: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slam_loads: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

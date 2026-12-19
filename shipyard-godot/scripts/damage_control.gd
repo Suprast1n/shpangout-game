@@ -859,7 +859,22 @@ func _update_hud() -> void:
 			var peak: Dictionary=storm.strongest
 			txt += "Ударов: %d · последний: %.1f с, станция X %+.1f м\n" % [storm.count,last.time_s,last.station_m]
 			txt += "Сближение с водой: %.2f м/с · скоростной напор: %.1f кПа\n" % [last.closing_m_s,last.velocity_head_kpa]
-			txt += "Самый сильный: %.2f м/с при %.1f с, X %+.1f м\nПробоины от слемминга отключены.\n\n" % [peak.closing_m_s,peak.time_s,peak.station_m]
+			txt += "Самый сильный: %.2f м/с при %.1f с, X %+.1f м\n" % [peak.closing_m_s,peak.time_s,peak.station_m]
+			if not storm.loads_enabled:
+				txt += "Только наблюдение · ударные нагрузки отключены.\n"
+			elif storm.load is Dictionary:
+				var load_data: Dictionary = storm.load
+				txt += "Ударная нагрузка: %.1f кН · напряжение: %.0f%% от текучести\n" % [
+					load_data.peak_force_kn,load_data.utilization*100.0]
+				if storm.last_breach is Dictionary:
+					var breach: Dictionary=storm.last_breach
+					txt += "[color=#FF8986]Пробоин от ударов: %d · последняя: X %+.1f м · отсек %s · %.3f м²[/color]\n" % [
+						storm.breach_count,breach.station_m,breach.compartment,breach.area_m2]
+				elif load_data.utilization >= 1.0:
+					txt += "Обшивка перегружена, пробоина не обнаружена.\n"
+				else:
+					txt += "Пробоин от ударов нет.\n"
+			txt += "\n"
 	txt += "Осадка: %.3f м\n" % h.get("draft_m", 0.0)
 	txt += "Крен: %+.2f°   Дифферент: %+.2f°\n" % [h.get("heel_deg", 0.0), h.get("trim_deg", 0.0)]
 	txt += "GM с водой: [color=%s]%.3f м[/color]\n" % [_gm_color(gm), gm]

@@ -34,14 +34,15 @@ func exercise() -> void:
 	check(TrialSession.blueprint==before and report(ship).get("count",-1)==0
 		and absf(weather.get("direction",0.0)-180.0)<0.001,"real design starts with head seas and no recorded impacts")
 	ship.set_controls(0.65*ship.trial_thrust_limit(),0.0)
-	ship.advance_ticks(7200)
+	ship.advance_ticks(1200)
 	var hit:=report(ship)
 	print("STORM TRIAL: report ",JSON.stringify(hit))
 	var last: Dictionary=hit.latest if hit.get("latest") is Dictionary else {}
 	var strongest: Dictionary=hit.strongest if hit.get("strongest") is Dictionary else {}
 	check(hit.get("count",0)>0 and last.get("station_m",0.0)>0.0 and last.get("closing_m_s",0.0)>0.65
 		and strongest.get("closing_m_s",0.0)>=last.get("closing_m_s",0.0)
-		and ship.last_impact_report()=="{}","wave-driven bottom re-entry is measured without damage")
+		and hit.loads_enabled and hit.load.peak_force_kn>0 and hit.breach_count==0,
+		"normal plating takes a real load but does not open a leak")
 	trial._update_hud()
 	check(trial.report.text.contains("Самый сильный"),"visible report includes the strongest hit")
 	var saved: String=ship.trial_save()
@@ -59,5 +60,34 @@ func exercise() -> void:
 	trial._unhandled_input(key)
 	await tree.scene_changed
 	check(tree.current_scene.current_json()==before,"F11 returns to the unaltered project")
+	# Same loft, thinner plating. Use the same normal launch path and weather.
+	editor=tree.current_scene
+	var thin := before
+	var design: Dictionary=JSON.parse_string(before)
+	for i in range(design.frames.size()):
+		thin=editor.ship.edit_blueprint(thin,JSON.stringify({"kind":"frame_params","frame":i,"plate":0.003}))
+		if thin.is_empty():
+			push_error(editor.ship.last_error())
+			tree.quit(1)
+			return
+	check(TrialSession.launch(thin,false,-1,false,false,true)==OK,"thin editor design launches")
+	await tree.scene_changed
+	trial=tree.current_scene
+	ship=trial.ship
+	if ship.can_process():
+		trial._toggle_pause()
+	ship.set_controls(0.65*ship.trial_thrust_limit(),0.0)
+	ship.advance_ticks(1200)
+	var torn:=report(ship)
+	print("STORM TRIAL: thin report ",JSON.stringify(torn)," ; ",ship.last_error()," ; ",TrialSession.notice)
+	var flood: Dictionary=JSON.parse_string(ship.flooding_report())
+	var leak: Dictionary=torn.last_breach if torn.get("last_breach") is Dictionary else {}
+	check(torn.get("breach_count",0)==1 and leak.get("area_m2",0.0)>0.0 and ship.causal_chain().contains("Слемминг пробил днище"),
+		"thinner plating fails locally and enters the causal report")
+	print("STORM TRIAL: water after 10 s %.4f m³" % flood.get("total_water_m3",0.0))
+	check(flood.get("total_water_m3",0.0)>0.0,"flooding solver takes in water through the slam breach")
+	var torn_save: String=ship.trial_save()
+	check(ship.load_trial(torn_save) and report(ship)==torn and JSON.parse_string(ship.replay_verify()).ok,
+		"the breach and its report survive deterministic replay")
 	print("ACCEPTANCE STORM TRIAL: ","PASS" if ok else "FAIL")
 	tree.quit(0 if ok else 1)

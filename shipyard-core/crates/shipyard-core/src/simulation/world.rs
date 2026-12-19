@@ -142,6 +142,7 @@ pub struct ShipWorld {
     pub telegraph: Option<[f64; 3]>,
     pub port_trial: Option<PortTrial>,
     pub slam_monitor: Option<super::SlamMonitor>,
+    pub slam_loads: Option<super::SlamLoads>,
     pub added_inertia: Option<AddedInertia>,
     pub wind_world: Vec3,
     pub windage: Option<Windage>,
@@ -260,6 +261,7 @@ impl ShipWorld {
             telegraph: None,
             port_trial: None,
             slam_monitor: None,
+            slam_loads: None,
             added_inertia: None,
             wind_world: Vec3::zeros(),
             windage: None,
@@ -353,6 +355,7 @@ impl ShipWorld {
             telegraph: None,
             port_trial: None,
             slam_monitor: None,
+            slam_loads: None,
             added_inertia: None,
             wind_world: Vec3::zeros(),
             windage: None,
@@ -1372,6 +1375,18 @@ impl ShipWorld {
             force += f;
             torque.z += m + port.crossflow_yaw(&self.body, self.mass.cg().x, self.draft(), self.rho);
         }
+        if let Some(loads) = &mut self.slam_loads {
+            let (point, vertical) = loads.advance_pulse(dt);
+            if vertical > 0.0 {
+                let f = Vec3::new(0.0, 0.0, vertical);
+                force += f;
+                torque += self
+                    .body
+                    .orientation
+                    .transform_vector(&(point - self.mass.cg()))
+                    .cross(&f);
+            }
+        }
         let before = self.body;
         self.integrate_loaded(dt, force, torque, h.volume);
         if let Some(net) = self.flooding.as_mut().filter(|n| n.inertial && n.spatial) {
@@ -1394,10 +1409,13 @@ impl ShipWorld {
             let time = self.clock.time() + dt;
             let orientation = self.body.orientation;
             if let (Some(monitor), Some(waves)) = (&mut self.slam_monitor, &self.wave_field) {
-                monitor.sample(time, dt, self.rho, |p| {
+                let hit = monitor.sample(time, dt, self.rho, |p| {
                     let p = origin + orientation.transform_vector(&p);
                     p.z - waves.elevation(p.x, p.y, time)
                 });
+                if let (Some(loads), Some(hit)) = (&mut self.slam_loads, hit) {
+                    loads.receive(hit, monitor.count, self.mass.mass, self.flooding.as_mut());
+                }
             }
         }
         self.clock.tick += 1;
@@ -1461,6 +1479,12 @@ impl ShipWorld {
                 h ^= v.to_bits();
                 h = h.wrapping_mul(0x100000001b3);
             }
+        }
+        if let Some(loads) = &self.slam_loads {
+            loads.hash_into(|v| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            });
         }
         if let Some(port) = &self.port_trial {
             for v in [port.stage as u64, port.dock_time.to_bits(), port.elapsed.to_bits(), u64::from(port.contacts),
@@ -1607,6 +1631,26 @@ mod tests {
     const B: f64 = 6.0;
     const D: f64 = 3.0;
     const T: f64 = 1.0;
+
+    #[test]
+    fn slam_pulse_pushes_the_bow_up_in_the_fixed_step() {
+        let mut trial = world(0.25);
+        let mut reference = trial.clone();
+        let mut loads = super::super::SlamLoads::new(&trial.hull);
+        let hit = super::super::slamming::Slam {
+            time_s: 0.0,
+            station_m: 4.0,
+            closing_m_s: 2.5,
+            velocity_head_kpa: 3.2,
+            point: Vec3::new(4.0, 0.0, 0.0),
+            probe: 0,
+        };
+        loads.receive(hit, 1, trial.mass.mass, None);
+        trial.slam_loads = Some(loads);
+        assert!(trial.step().force_z > reference.step().force_z);
+        assert!(trial.body.velocity.z > reference.body.velocity.z);
+        assert!(trial.body.angular_velocity.y < reference.body.angular_velocity.y);
+    }
 
     fn world(damping_zeta: f64) -> ShipWorld {
         let hull = Hull::barge("Баржа", L, B, D, 11);

@@ -15,6 +15,7 @@ mod replay;
 mod resistance;
 mod rudder;
 mod session;
+mod slam_loads;
 mod slamming;
 mod wave_drag;
 mod windage;
@@ -34,6 +35,7 @@ pub use replay::{record, replay, ReplayInput, ReplayLog, ReplayVerification, Sch
 pub use resistance::HullResistance;
 pub use rudder::Rudder;
 pub use session::{TrialSave, WorldRecipe};
+pub use slam_loads::SlamLoads;
 pub use slamming::SlamMonitor;
 pub use windage::Windage;
 pub use world::{
