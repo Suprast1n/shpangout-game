@@ -229,9 +229,9 @@ impl ShipSim {
             added_inertia: hull_resistance,
             editable_drives: hull_resistance,
             port_trial: scenario == "port",
-            storm_trial: scenario == "storm",
-            slam_loads: scenario == "storm",
-            bar_trial: scenario == "bar",
+            storm_trial: matches!(scenario, "storm" | "storm_bar"),
+            slam_loads: matches!(scenario, "storm" | "storm_bar"),
+            bar_trial: matches!(scenario, "bar" | "storm_bar"),
         };
         match Self::build_world(&recipe) {
             Ok(world) => {
@@ -278,6 +278,11 @@ impl ShipSim {
     #[func]
     fn load_bar_design(&mut self, json: GString) -> bool {
         self.start_design(json, true, "bar")
+    }
+
+    #[func]
+    fn load_storm_bar_design(&mut self, json: GString) -> bool {
+        self.start_design(json, true, "storm_bar")
     }
 
     #[func]

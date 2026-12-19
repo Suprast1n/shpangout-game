@@ -2,6 +2,7 @@ extends Node3D
 ## World marks and a depth plot. Physics and bathymetry samples are from Rust.
 var profile: DepthProfile
 var toggle := CheckButton.new()
+var review: Button
 
 class DepthProfile extends Control:
 	var data := {}
@@ -99,9 +100,19 @@ func _cylinder(parent: Node3D, mat: Material, base: float, top: float, height: f
 	parent.add_child(item)
 	item.position.y=y
 
+func add_review(container: Control, handler: Callable) -> void:
+	review=Button.new()
+	review.name="StormBarReview"
+	review.text="Разбор пробы (F8)"
+	review.focus_mode=Control.FOCUS_NONE
+	review.pressed.connect(handler)
+	container.add_child(review)
+
 func close_profile() -> void:
 	profile.queue_free()
 	toggle.queue_free()
+	if review:
+		review.queue_free()
 
 func summary_for(data: Dictionary) -> String:
 	profile.data=data

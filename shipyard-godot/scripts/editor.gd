@@ -188,6 +188,7 @@ func _build_ui() -> void:
 	file_menu.get_popup().add_item("Портовая проба…",5)
 	file_menu.get_popup().add_item("Штормовая проба…",6)
 	file_menu.get_popup().add_item("Проход через мелководье…",7)
+	file_menu.get_popup().add_item("Штормовой проход через бар…",8)
 	file_menu.get_popup().id_pressed.connect(_project_action)
 	bar.add_child(file_menu)
 	var space := Control.new()
@@ -440,6 +441,8 @@ func _project_action(id: int) -> void:
 			handoff_to_simulation(false,false,false,true)
 		7:
 			handoff_to_simulation(false,false,false,false,true)
+		8:
+			handoff_to_simulation(false,false,false,true,true)
 
 func _deck_drag(i: int, point: int, height: float) -> void:
 	var decks: Array = hull.get("decks",[])

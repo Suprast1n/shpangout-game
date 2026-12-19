@@ -26,6 +26,7 @@ const Slipway := preload("res://scripts/slipway.gd")
 var slipway: Slipway
 var harbor: Node3D
 var bar_trial: Node3D
+var _storm_bar := false
 var _trial_column: VBoxContainer
 var river_camera: Camera3D
 var river_trial_view := CheckButton.new()
@@ -167,6 +168,9 @@ func _ready() -> void:
 		bar_trial.name="BarTrial"
 		add_child(bar_trial)
 		bar_trial.build(shallow,_trial_column)
+		_storm_bar=ship.slamming_report()!="{}"
+		if _storm_bar:
+			bar_trial.add_review(_trial_column,_open_storm_bar_review)
 		passing.menu.hide()
 		_update_hud()
 	if TrialSession.start_slipway and not resuming:
@@ -329,7 +333,9 @@ func _start_new() -> bool:
 		json = FileAccess.get_file_as_string("res://blueprints/barge.json")
 	var custom := not TrialSession.blueprint.is_empty()
 	var loaded: bool
-	if custom and TrialSession.start_bar:
+	if custom and TrialSession.start_bar and TrialSession.start_storm:
+		loaded=ship.load_storm_bar_design(json)
+	elif custom and TrialSession.start_bar:
 		loaded=ship.load_bar_design(json)
 	elif custom and TrialSession.start_storm:
 		loaded=ship.load_storm_design(json)
@@ -353,10 +359,12 @@ func _start_new() -> bool:
 	var cargo_json := "[]" if custom else FileAccess.get_file_as_string("res://blueprints/barge_cargo.json")
 	if not ship.attach_structure(cargo_json):
 		return false
-	# Westward waves hit the bow (+X) at the initial heading. Log as an ordinary
-	# weather input after attaching the player's actual flooding/structure model.
-	if TrialSession.start_storm and not ship.set_directed_spectrum("jonswap",24.0,125000.0,613,180.0):
-		return false
+	# Offshore test: head seas. On the bar, following seas let small
+	# boats with the stock trial drive make headway under their own power.
+	if TrialSession.start_storm:
+		var direction := 0.0 if TrialSession.start_bar else 180.0
+		if not ship.set_directed_spectrum("jonswap",24.0,125000.0,613,direction):
+			return false
 	ship.set_blackbox_stride(12)  # самописец 10 Гц для длинной интерактивной сессии
 	return true
 
@@ -576,7 +584,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				if strength_panel:
 					strength_panel.visible = not strength_panel.visible
 			KEY_F8:
-				_open_blackbox_window()
+				if _storm_bar:
+					_open_storm_bar_review()
+				else:
+					_open_blackbox_window()
 			KEY_F9:
 				_run_replay_verify()
 			KEY_F10:
@@ -868,6 +879,8 @@ func _update_hud() -> void:
 	var storm: Dictionary=JSON.parse_string(ship.slamming_report())
 	if not storm.is_empty():
 		txt += "[b]Штормовая проба · удары днища о воду[/b]\n"
+		if _storm_bar and int(storm.breach_count)>0:
+			txt += "[color=#ffc47d]F4: пластырь на «Слемминг» и управление установленными насосами.[/color]\n"
 		if int(storm.count)==0:
 			txt += "Ударов: 0 · держите курс носом к волне\n\n"
 		else:
@@ -1251,6 +1264,7 @@ func _load_weak_demo() -> void:
 		bar_trial.close_profile()
 		bar_trial.queue_free()
 		bar_trial=null
+		_storm_bar=false
 	trial_notice.hide()
 	inside.clear_view()
 	TrialSession.mode = "demo"
@@ -1295,6 +1309,7 @@ func _make_report_window(title_text: String) -> Window:
 	if report_window and is_instance_valid(report_window):
 		report_window.queue_free()
 	report_window = Window.new()
+	report_window.visible = false
 	report_window.title = title_text
 	report_window.size = Vector2i(760, 640)
 	report_window.initial_position = Window.WINDOW_INITIAL_POSITION_CENTER_MAIN_WINDOW_SCREEN
@@ -1308,7 +1323,8 @@ func _make_report_window(title_text: String) -> Window:
 	scroll.add_child(box)
 	add_child(report_window)
 	report_window.close_requested.connect(report_window.queue_free)
-	report_window.popup_centered()
+	if DisplayServer.get_name() != "headless":
+		report_window.popup_centered()
 	return report_window
 
 func _plot(x: PackedFloat64Array, y: PackedFloat64Array, p_title: String, unit: String, color: Color) -> Control:
@@ -1333,9 +1349,52 @@ func _open_plots_window() -> void:
 			PackedFloat64Array(gz.get("gz_m", [])),
 			"Кривая GZ(θ) — плечо остойчивости", "м", Color("#2E7D32")))
 
+func _open_storm_bar_review() -> void:
+	if ship.can_process():
+		_toggle_pause()
+	_open_blackbox_window()
+
+func _storm_bar_overview() -> String:
+	var depth: Dictionary=JSON.parse_string(ship.bar_trial_report())
+	var impacts: Dictionary=JSON.parse_string(ship.slamming_report())
+	var flooding: Dictionary=JSON.parse_string(ship.flooding_report())
+	var reached_exit:=int(depth.get("stage",0))==2
+	var contacts:=int(depth.get("contacts",0))
+	var status: String=flooding.get("hull_status","")
+	var outcome: String
+	if reached_exit:
+		outcome="Бар пройден без касаний." if contacts==0 else "Бар пройден с касаниями грунта."
+	elif status in ["critical","broken"]:
+		outcome="Бар не пройден. Корпус в критическом состоянии."
+	else:
+		outcome="Бар ещё не пройден. Это промежуточный разбор."
+	var breaches: int=int(impacts.get("breach_count",0))
+	var peak=impacts.get("strongest")
+	var text:=outcome+"\n"
+	text+="Минимум под килем: %.2f м (X %.1f м) · касаний: %d\n" % [
+		depth.get("minimum",0.0),depth.get("minimum_x",0.0),contacts]
+	text+="Удары днища: %d · пробоины от ударов: %d" % [impacts.get("count",0),breaches]
+	if peak is Dictionary:
+		text+=" · самый сильный: %.2f м/с при %.1f с" % [peak.closing_m_s,peak.time_s]
+	text+="\n"
+	var treatable: Array=flooding.get("openings",[]).filter(func(o):
+		return o.kind=="breach" and str(o.name).begins_with("Слемминг ·"))
+	var patched: int=treatable.filter(func(o): return float(o.patch_factor)<1.0).size()
+	var wet: Array=flooding.get("compartments",[]).filter(func(c): return float(c.water_m3)>0.001)
+	text+="На момент разбора: %.2f м³ воды в %d отсеках · приток %.1f л/с\n" % [
+		flooding.get("total_water_m3",0.0),wet.size(),1000.0*maxf(0.0,float(flooding.get("breach_inflow_m3s",0.0)))]
+	text+="Пластырей на таких пробоинах: %d · насосов включено: %d\n" % [patched,flooding.get("pumps_on",0)]
+	return text
+
 func _open_blackbox_window() -> void:
-	var win := _make_report_window("Почему это произошло? — чёрный ящик")
+	var title := "Штормовой бар — разбор пробы" if _storm_bar else "Почему это произошло? — чёрный ящик"
+	var win := _make_report_window(title)
 	var box: VBoxContainer = win.get_node("Scroll/Box")
+	if _storm_bar:
+		var overview:=Label.new()
+		overview.name="StormBarOverview"
+		overview.text=_storm_bar_overview()
+		box.add_child(overview)
 	var bb = JSON.parse_string(ship.blackbox_report())
 	if typeof(bb) != TYPE_DICTIONARY:
 		return
