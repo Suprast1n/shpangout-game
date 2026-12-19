@@ -39,6 +39,7 @@ var blocks := preload("res://scripts/bench/chunks.gd").new()
 var flood_plan := preload("res://scripts/flood_plan.gd").new()
 var skip_ticks := 0
 var _hud_accum := 0.0
+var _trial_thrust := 20000.0
 var _comp_rows: Array = []   # [{name: Label, info: Label}]
 var _open_rows: Array = []   # [{state: Label, button: Button, patch: Button, kind: String}]
 var _pump_rows: Array = []   # [{state: Label, button: Button}]
@@ -73,6 +74,7 @@ func _ready() -> void:
 		return
 	if resuming and TrialSession.mode == "editor":
 		TrialSession.blueprint = ship.trial_blueprint()
+	_trial_thrust=ship.trial_thrust_limit()
 	# Настройки моря и глубины принадлежат только этому запуску.
 	ocean.mesh = ocean.mesh.duplicate()
 	ocean.mesh.material = ocean.mesh.material.duplicate()
@@ -279,7 +281,7 @@ func _start_new() -> bool:
 	if json.is_empty():
 		json = FileAccess.get_file_as_string("res://blueprints/barge.json")
 	var custom := not TrialSession.blueprint.is_empty()
-	var loaded: bool = ship.load_design(json) if custom else ship.load_blueprint(json, 123000.0, 1.5)
+	var loaded: bool = ship.load_trial_design(json) if custom else ship.load_blueprint(json, 123000.0, 1.5)
 	if not loaded:
 		return false
 	var net_json := FileAccess.get_file_as_string("res://blueprints/barge_flooding.json")
@@ -363,9 +365,9 @@ func _physics_process(_delta: float) -> void:
 	var helm_keys := not onboard.active and not (slipway and slipway.walk.active)
 	var thrust := 0.0
 	if helm_keys and Input.is_physical_key_pressed(KEY_W):
-		thrust = 20000.0
+		thrust = _trial_thrust
 	elif helm_keys and Input.is_physical_key_pressed(KEY_S) and not Input.is_key_pressed(KEY_CTRL):
-		thrust = -10000.0
+		thrust = -0.5*_trial_thrust
 	var rudder := 0.0
 	if helm_keys and Input.is_physical_key_pressed(KEY_A):
 		rudder = -0.35
@@ -727,6 +729,10 @@ func _update_hud() -> void:
 	txt += "GM с водой: [color=%s]%.3f м[/color]\n" % [_gm_color(gm), gm]
 	txt += "Водоизмещение: %.1f т\n" % h.get("displacement_t", 0.0)
 	txt += "Запас плавучести: %.0f%%\n" % h.get("reserve_buoyancy_pct", 0.0)
+	var resistance: PackedFloat64Array=ship.resistance_report()
+	if resistance.size()==3:
+		txt += "Ход: %.2f уз  ·  Сопротивление: %.2f кН\n" % [resistance[0]*1.943844, resistance[1]*0.001]
+		txt += "Смоченная обшивка (при спуске): %.1f м²\n" % resistance[2]
 	for w in h.get("warnings", []):
 		txt += "[color=%s]• %s[/color]\n" % [_level_color(w.get("level", "info")), w.get("message", "")]
 	report.text = txt.strip_edges()
@@ -1059,6 +1065,7 @@ func _load_weak_demo() -> void:
 	flood_plan.panels.clear()
 	flood_plan.selected = -1
 	TrialSession.blueprint = ""
+	_trial_thrust=ship.trial_thrust_limit()
 	var decks := hull.get_node_or_null("ProfiledDecks")
 	if decks:
 		decks.hide()

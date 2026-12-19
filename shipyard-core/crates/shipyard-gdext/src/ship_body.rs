@@ -202,6 +202,10 @@ impl ShipSim {
     /// Новая сессия: самописец и запись replay начинаются с нуля (ПАКЕТ 010).
     #[func]
     fn load_blueprint(&mut self, json: GString, mass_kg: f64, kg: f64) -> bool {
+        self.start_blueprint(json, mass_kg, kg, false)
+    }
+
+    fn start_blueprint(&mut self, json: GString, mass_kg: f64, kg: f64, hull_resistance: bool) -> bool {
         self.last_error.clear();
         let recipe = WorldRecipe {
             blueprint_json: json.to_string(),
@@ -210,6 +214,7 @@ impl ShipSim {
             flooding_json: None,
             cargo_json: None,
             breakup: false,
+            hull_resistance,
         };
         match Self::build_world(&recipe) {
             Ok(world) => {
@@ -235,11 +240,20 @@ impl ShipSim {
     /// Use exactly the design mass and KG for both the probe and the trial.
     #[func]
     fn load_design(&mut self, json: GString) -> bool {
+        self.start_design(json, false)
+    }
+
+    #[func]
+    fn load_trial_design(&mut self, json: GString) -> bool {
+        self.start_design(json, true)
+    }
+
+    fn start_design(&mut self, json: GString, hull_resistance: bool) -> bool {
         let design = Self::parse_hull(&json.to_string()).and_then(|hull| {
             shipyard_core::hydrostatics::design_float(&hull).map_err(|e| e.to_string())
         });
         match design {
-            Ok((_, mp)) => self.load_blueprint(json, mp.mass, mp.kg),
+            Ok((_, mp)) => self.start_blueprint(json, mp.mass, mp.kg, hull_resistance),
             Err(e) => {
                 self.last_error = e;
                 false
@@ -409,6 +423,36 @@ impl ShipSim {
             return "{}".into();
         };
         GString::from(export::to_json(&export::ship_state(w)).as_str())
+    }
+
+    /// Временная тяга для ходовой пробы, пока игрок не устанавливает движитель.
+    #[func]
+    fn trial_thrust_limit(&self) -> f64 {
+        self.world.as_ref().map_or(20_000.0, |w| {
+            if w.hull_resistance.is_some() {
+                (0.03 * w.mass.mass).clamp(750.0, 1_800_000.0)
+            } else {
+                20_000.0
+            }
+        })
+    }
+
+    /// Скорость (м/с), сопротивление горизонтальному движению (Н), смоченная
+    /// поверхность (м²). Старые испытания используют прежнее демпфирование.
+    #[func]
+    fn resistance_report(&self) -> PackedFloat64Array {
+        let Some(w) = self.world.as_ref() else {
+            return PackedFloat64Array::new();
+        };
+        let Some(model) = w.hull_resistance.filter(|_| w.debris.is_none()) else {
+            return PackedFloat64Array::new();
+        };
+        let v = w.body.velocity;
+        PackedFloat64Array::from(&[
+            v.x.hypot(v.y),
+            w.hull_resistance_force(w.last_hydro.volume).norm(),
+            model.wetted_area,
+        ][..])
     }
 
     /// Тяга (Н, вдоль ДП в нос) и руль (рад, + вправо).
@@ -1701,6 +1745,9 @@ impl ShipSim {
         world.damping.linear.y = mass * 0.5;
         world.damping.angular =
             shipyard_core::hydrostatics::Vec3::new(mass * 25.0, mass * 25.0, mass * 10.0);
+        if r.hull_resistance {
+            world.enable_hull_resistance().map_err(|e| format!("Сопротивление корпуса: {e}"))?;
+        }
         if let Some(fj) = &r.flooding_json {
             let net: FloodingNetwork =
                 serde_json::from_str(fj).map_err(|e| format!("JSON графа затопления: {e}"))?;

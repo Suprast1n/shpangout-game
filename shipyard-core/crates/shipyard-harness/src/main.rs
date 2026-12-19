@@ -15,7 +15,7 @@ use shipyard_core::hydrostatics::{
     self, compute, gz, solve_float, solve_heel, solve_sinkage, solve_trim, IntegrationRule,
     MassProperties, SeaSurface, WaterPlane,
 };
-use shipyard_core::simulation::{Damping, ShipWorld};
+use shipyard_core::simulation::{Damping, HullResistance, ShipWorld};
 use shipyard_core::structure::{thin_wall_uniform, BeamModel, PointLoad};
 use shipyard_core::wave::WaveField;
 use shipyard_core::{AIR_GAMMA, GRAVITY, P_ATM, RHO_SEAWATER};
@@ -71,6 +71,19 @@ fn main() {
             tol,
         });
     };
+
+    {
+        let r = HullResistance::from_hull(&barge(), WaterPlane::upright(1.))
+            .expect("подводная часть контрольной баржи");
+        // Независимая геометрия прямоугольной призмы: днище 20×6,
+        // борта 2×20×1, торцы 2×6×1. Поперёк работает один борт.
+        add("Ход", "Смоченная поверхность баржи", "м²", r.wetted_area, 172.0, 1e-8);
+        // U=5.95 м/с даёт Re=10⁸, C_F=1/480. Носовая площадь
+        // 6 м² и C_D=0.24; поперечная площадь 20 м² и C_D=1.
+        let [fx, fy] = r.force(5.95, -2.0, 1025.0);
+        add("Ход", "Сопротивление продольному ходу", "Н", fx, -32628.56661458333, 1e-8);
+        add("Ход", "Сопротивление поперечному сносу", "Н", fy, 41000.0, 1e-8);
+    }
 
     {
         // Малое возмущение распадается на две волны. В бассейне длиной

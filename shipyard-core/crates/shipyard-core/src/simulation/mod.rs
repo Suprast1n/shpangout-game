@@ -8,6 +8,7 @@ mod clock;
 mod debris;
 mod orders;
 mod replay;
+mod resistance;
 mod session;
 mod world;
 
@@ -17,6 +18,7 @@ pub use clock::FixedClock;
 pub use debris::DebrisField;
 pub use orders::{Order, OrderRecord, ScheduledOrder};
 pub use replay::{record, replay, ReplayInput, ReplayLog, ReplayVerification, ScheduledInput};
+pub use resistance::HullResistance;
 pub use session::{TrialSave, WorldRecipe};
 pub use world::{
     Controls, Damping, HullSegment, ShipWorld, StepReport, StructuralEvent, StructureState,

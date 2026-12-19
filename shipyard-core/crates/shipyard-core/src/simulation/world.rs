@@ -6,7 +6,7 @@
 
 use super::debris::DebrisField;
 use super::orders::{Order, OrderRecord, ScheduledOrder};
-use super::{box_inertia, FixedClock, RigidBody6};
+use super::{box_inertia, FixedClock, HullResistance, RigidBody6};
 use crate::error::{CoreError, Result};
 use crate::flooding::{
     compute_impacts, FloodingNetwork, HullStatus, ImpactEvent, ImpactField, ImpactMaterials,
@@ -131,6 +131,7 @@ pub struct ShipWorld {
     /// `sea` остаётся упрощением (Calm/Sine) для обратной совместимости.
     pub wave_field: Option<WaveField>,
     pub damping: Damping,
+    pub hull_resistance: Option<HullResistance>,
     pub controls: Controls,
     pub rule: IntegrationRule,
     pub clock: FixedClock,
@@ -237,6 +238,7 @@ impl ShipWorld {
             sea: SeaSurface::Calm,
             wave_field: None,
             damping: Damping::default(),
+            hull_resistance: None,
             controls: Controls::default(),
             rule,
             clock: FixedClock::new(dt),
@@ -318,6 +320,7 @@ impl ShipWorld {
             sea: SeaSurface::Calm,
             wave_field: None,
             damping: Damping::default(),
+            hull_resistance: None,
             controls: Controls::default(),
             rule,
             clock: FixedClock::new(dt),
@@ -926,6 +929,36 @@ impl ShipWorld {
         self.water_level - self.origin_world().z
     }
 
+    pub fn enable_hull_resistance(&mut self) -> Result<()> {
+        self.hull_resistance = Some(HullResistance::from_hull(&self.hull, self.plane_now())?);
+        Ok(())
+    }
+
+    /// Сопротивление в мировых осях. Действует против вектора
+    /// скорости по курсу и поперёк курса, независимо от ориентации карты.
+    pub fn hull_resistance_force(&self, displaced_volume: f64) -> Vec3 {
+        let Some(model) = self.hull_resistance else {
+            return Vec3::zeros();
+        };
+        if displaced_volume <= 1e-8 || self.debris.is_some() {
+            return Vec3::zeros();
+        }
+        let bow = self.body.orientation.transform_vector(&Vec3::x());
+        let Some(forward) = Vec3::new(bow.x, bow.y, 0.0).try_normalize(1e-6) else {
+            return Vec3::zeros();
+        };
+        let side = Vec3::z().cross(&forward);
+        let u = self.body.velocity.dot(&forward);
+        let v = self.body.velocity.dot(&side);
+        let [fx, fy] = model.force(u, v, self.rho);
+        // Только для экстремальных скоростей: сопротивление не должно
+        // само менять знак скорости за явный фиксированный шаг.
+        let limit = 0.5 * self.mass.mass / self.clock.dt;
+        let x_cap = limit * u.abs();
+        let y_cap = limit * v.abs();
+        forward * fx.clamp(-x_cap, x_cap) + side * fy.clamp(-y_cap, y_cap)
+    }
+
     /// Силы и моменты от воды (для отладочных графиков и «чёрного ящика»).
     pub fn buoyancy_force_torque(&self) -> (Vec3, Vec3, Hydrostatics) {
         let h = self.hydrostatics_now();
@@ -969,13 +1002,18 @@ impl ShipWorld {
             torque += self.body.orientation.transform_vector(&m);
         }
 
-        // Демпфирование (поступательное в мире, угловое в связанных осях).
         let v = self.body.velocity;
-        force -= Vec3::new(
-            self.damping.linear.x * v.x + self.damping.quadratic.x * v.x.abs() * v.x,
-            self.damping.linear.y * v.y + self.damping.quadratic.y * v.y.abs() * v.y,
-            self.damping.linear.z * v.z + self.damping.quadratic.z * v.z.abs() * v.z,
-        );
+        if self.hull_resistance.is_some() {
+            force += self.hull_resistance_force(h.volume);
+            force.z -= self.damping.linear.z * v.z + self.damping.quadratic.z * v.z.abs() * v.z;
+        } else {
+            // Старый рецепт: не переставляем операции, чтобы старые повторы совпадали.
+            force -= Vec3::new(
+                self.damping.linear.x * v.x + self.damping.quadratic.x * v.x.abs() * v.x,
+                self.damping.linear.y * v.y + self.damping.quadratic.y * v.y.abs() * v.y,
+                self.damping.linear.z * v.z + self.damping.quadratic.z * v.z.abs() * v.z,
+            );
+        }
         let w_body = self
             .body
             .orientation
