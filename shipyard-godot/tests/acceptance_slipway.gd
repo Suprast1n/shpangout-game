@@ -66,6 +66,22 @@ func click(local: Vector2) -> void:
 		get_viewport().push_input(event,true)
 
 
+func orbit_drag(delta: Vector2) -> void:
+	var start := get_viewport().get_visible_rect().size*Vector2(0.52,0.42)
+	for down in [true,false]:
+		var button := InputEventMouseButton.new()
+		button.button_index=MOUSE_BUTTON_RIGHT
+		button.position=start if down else start+delta
+		button.pressed=down
+		get_viewport().push_input(button,true)
+		if down:
+			var motion := InputEventMouseMotion.new()
+			motion.button_mask=MOUSE_BUTTON_MASK_RIGHT
+			motion.position=start+delta
+			motion.relative=delta
+			get_viewport().push_input(motion,true)
+
+
 func key(trial: Node, code: Key) -> void:
 	var event := InputEventKey.new()
 	event.keycode=code
@@ -201,6 +217,27 @@ func exercise() -> void:
 	await ticks(8)
 	var slip = trial.slipway
 	check(TrialSession.blueprint==small and slip.phase==Slipway.Phase.READY,"16 m: same built hull on slipway, waiting for release")
+	# Проверяем направление взгляда в базисе камеры до перетаскивания,
+	# а не знак yaw: у разных камер разная параметризация сферы.
+	var orbit = trial.get_node("Camera")
+	var original_angles := Vector2(orbit.yaw,orbit.pitch)
+	var basis_before: Basis = orbit.global_basis
+	orbit_drag(Vector2(50,0))
+	await settle()
+	var right: float = (-orbit.global_basis.z).dot(basis_before.x)
+	check(orbit.current and right>0.1 and is_equal_approx(orbit.pitch,original_angles.y),
+		"drag right turns the outside view right")
+	orbit.yaw=original_angles.x
+	await settle()
+	basis_before=orbit.global_basis
+	orbit_drag(Vector2(0,40))
+	await settle()
+	var up: float = (-orbit.global_basis.z).dot(basis_before.y)
+	check(up < -0.1 and is_equal_approx(orbit.yaw,original_angles.x),
+		"drag down still turns the outside view down")
+	orbit.pitch=original_angles.y
+	await settle()
+
 	check(trial.ship.tick()==0 and not trial.get_node("HUD").visible,"physical time frozen on the dry ramp")
 	check(slip.bounds.size.x>15.9 and slip.bounds.size.x<16.1 and slip.standing_ways.get_child_count()>12,
 		"actual shore and two wide wooden ways at the same scale")
@@ -214,7 +251,6 @@ func exercise() -> void:
 		and clear_stock(slip.stock),"material stock sits on two pads outside both slips")
 	check(slip.riverbank.arms.size()==2 and slip.riverbank.channel_gap>slip.bounds.size.z,
 		"both banks extend the yard without blocking the launch channel")
-	var orbit := trial.get_node("Camera") as Camera3D
 	var river: Camera3D=trial.river_camera
 	var world_before: Transform3D=trial.hull.global_transform
 	slip.river_view.button_pressed=true

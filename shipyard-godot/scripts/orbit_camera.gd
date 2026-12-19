@@ -46,7 +46,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			distance = minf(max_distance,distance*1.1)
 	elif event is InputEventMouseMotion and _dragging:
-		yaw -= event.relative.x * 0.005
+		# Азимут растёт от +X к +Z: это поворачивает взгляд вправо.
+		yaw += event.relative.x * 0.005
 		pitch = clamp(pitch + event.relative.y * 0.005, -0.2, 1.4)
 
 func _process(_delta: float) -> void:
