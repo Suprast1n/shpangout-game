@@ -42,6 +42,21 @@ func tower_footings_are_seated(slip: Node3D) -> bool:
 	return true
 
 
+func foundations_have_cast_concrete(slip: Node3D) -> bool:
+	if slip.foundations.get_child_count()!=6:
+		return false
+	var cap: ShaderMaterial = slip.foundations.get_child(1).material_override as ShaderMaterial
+	var wall: ShaderMaterial = slip.foundations.get_child(0).material_override as ShaderMaterial
+	if not cap or not wall or cap==wall or cap.shader!=Slipway.YardConcrete or wall.shader!=Slipway.YardConcrete:
+		return false
+	for row in 3:
+		if slip.foundations.get_child(row*2).material_override!=wall:
+			return false
+		if slip.foundations.get_child(row*2+1).material_override!=cap:
+			return false
+	return cap.get_shader_parameter("aggregate")>1.0 and wall.get_shader_parameter("aggregate")>1.0
+
+
 func check(value: bool, label: String) -> void:
 	print("SLIPWAY: ",label,": ",value)
 	ok=ok and value
@@ -243,6 +258,7 @@ func exercise() -> void:
 		"actual shore and two wide wooden ways at the same scale")
 	check(slip.portal.paired_spans==2 and slip.portal.stairs_count==2 and slip.portal.tower_count>=15 and
 		slip.portal.member_count>200 and slip.portal.get_child_count()<=6,"two laced bays and stairs rendered in a few batches")
+	check(foundations_have_cast_concrete(slip),"16 m: material covers all foundation faces and caps")
 	small_reserve=slip.yard_reserve
 	check(small_reserve.x>slip.bounds.size.x and small_reserve.y>slip.bounds.size.z,"small hull gets room to prepare around it")
 	check(yard_details_clear(slip,4),"4 workshop gates and 2 stair signs on clear approaches")
@@ -398,6 +414,7 @@ func exercise() -> void:
 	var dry_liner: AABB=trial.hull.global_transform*slip.bounds
 	check(slip.portal.y_top>dry_liner.end.y and slip.portal.lower_girder_depth>=5.0,
 		"deep overhead girder clears the full hull")
+	check(foundations_have_cast_concrete(slip),"270 m: concrete does not revert to a flat material")
 	check(tower_footings_are_seated(slip),"liner: 132 separate pedestals meet the steel and level concrete strips")
 	check(not slip.has_node("RemovableScaffolding"),"shipbuilding scaffold is already cleared before launch preview")
 	check(dry_liner.position.y>0.0 and trial.ship.tick()==0,"liner waits out of the water")

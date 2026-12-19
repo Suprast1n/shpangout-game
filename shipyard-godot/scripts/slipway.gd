@@ -130,8 +130,19 @@ func _strip(x0: float, x1: float, z: float, width: float, depth: float, level: f
 	_box(parent if parent else self,location,Vector3((x1-x0)/cos(INCLINE),depth,width),material,INCLINE)
 
 
+func _foundation_surface(dry: Color, grime: Color, joints: float, slab_size: Vector2) -> ShaderMaterial:
+	var material := ShaderMaterial.new()
+	material.shader=YardConcrete
+	material.set_shader_parameter("dry",dry)
+	material.set_shader_parameter("grime",grime)
+	material.set_shader_parameter("joints",joints)
+	material.set_shader_parameter("slab_size",slab_size)
+	material.set_shader_parameter("aggregate",1.65)
+	return material
+
+
 func _build_shore(length: float, beam: float, rotated: AABB) -> void:
-	var stone := _mat("#6a7474")
+	var stone := _foundation_surface(Color("#68716f"),Color("#3b4441"),0.38,Vector2(4.5,1.8))
 	var earth := Ground.surface(coast_x,0.0)
 	var concrete := ShaderMaterial.new()
 	concrete.shader=YardConcrete
@@ -141,7 +152,7 @@ func _build_shore(length: float, beam: float, rotated: AABB) -> void:
 	var along := far_edge_guide()
 	standing_ways.name="StandingWays"
 	add_child(standing_ways)
-	var cap := _mat("#bcad90")
+	var cap := _foundation_surface(Color("#88867a"),Color("#4c5148"),0.52,Vector2(3.2,2.4))
 	var yard_half := maxf(beam*0.8+1.4,yard_reserve.y*0.72+3.0)
 	var xmin := coast_x-(way_top+maxf(1.0,-rotated.position.y)+1.4)/SLOPE
 	var xmax := rotated.end.x+travel_m+maxf(12.0,yard_reserve.x*0.19)
