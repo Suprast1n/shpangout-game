@@ -3,6 +3,7 @@
 //! Фруд–Крылова — они приходят в Фазе 2/уровне 2).
 
 mod added_inertia;
+mod bar_trial;
 mod blackbox;
 mod body;
 mod clock;
@@ -22,6 +23,7 @@ mod windage;
 mod world;
 
 pub use added_inertia::AddedInertia;
+pub use bar_trial::BarTrial;
 pub use blackbox::{BlackBox, BlackBoxEvent, BlackBoxFrame};
 pub use body::{box_inertia, RigidBody6};
 pub use clock::FixedClock;

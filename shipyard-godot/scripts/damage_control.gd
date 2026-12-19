@@ -25,6 +25,7 @@ const MESH_SAMPLES := 24
 const Slipway := preload("res://scripts/slipway.gd")
 var slipway: Slipway
 var harbor: Node3D
+var bar_trial: Node3D
 var _trial_column: VBoxContainer
 var river_camera: Camera3D
 var river_trial_view := CheckButton.new()
@@ -160,6 +161,14 @@ func _ready() -> void:
 	var port_report: Dictionary=JSON.parse_string(ship.port_trial_report())
 	if not port_report.is_empty():
 		_setup_harbor(port_report)
+	var shallow: Dictionary=JSON.parse_string(ship.bar_trial_report())
+	if not shallow.is_empty():
+		bar_trial=preload("res://scripts/bar_trial.gd").new()
+		bar_trial.name="BarTrial"
+		add_child(bar_trial)
+		bar_trial.build(shallow,_trial_column)
+		passing.menu.hide()
+		_update_hud()
 	if TrialSession.start_slipway and not resuming:
 		_setup_slipway(design)
 	elif resuming:
@@ -173,6 +182,7 @@ func _ready() -> void:
 	TrialSession.start_slipway = false
 	TrialSession.start_port = false
 	TrialSession.start_storm = false
+	TrialSession.start_bar = false
 	TrialSession.start_onboard = false
 	TrialSession.start_deck = -1
 
@@ -319,7 +329,9 @@ func _start_new() -> bool:
 		json = FileAccess.get_file_as_string("res://blueprints/barge.json")
 	var custom := not TrialSession.blueprint.is_empty()
 	var loaded: bool
-	if custom and TrialSession.start_storm:
+	if custom and TrialSession.start_bar:
+		loaded=ship.load_bar_design(json)
+	elif custom and TrialSession.start_storm:
 		loaded=ship.load_storm_design(json)
 	elif custom:
 		loaded=ship.load_port_design(json) if TrialSession.start_port else ship.load_trial_design(json)
@@ -849,6 +861,10 @@ func _update_hud() -> void:
 	if harbor:
 		var port: Dictionary=JSON.parse_string(ship.port_trial_report())
 		txt+=harbor.update_port(port)+"\n\n"
+	if bar_trial:
+		var shallow: Dictionary=JSON.parse_string(ship.bar_trial_report())
+		if not shallow.is_empty():
+			txt+=bar_trial.summary_for(shallow)+"\n"
 	var storm: Dictionary=JSON.parse_string(ship.slamming_report())
 	if not storm.is_empty():
 		txt += "[b]Штормовая проба · удары днища о воду[/b]\n"
@@ -1116,6 +1132,7 @@ func _build_strength_panel() -> void:
 	restart.text = "Начать заново"
 	restart.pressed.connect(func():
 		TrialSession.start_storm=ship.slamming_report()!="{}"
+		TrialSession.start_bar=ship.bar_trial_report()!="{}"
 		get_tree().reload_current_scene())
 	actions.add_child(restart)
 	var title := Label.new()
@@ -1230,6 +1247,10 @@ func _load_weak_demo() -> void:
 	if not ship.attach_structure(cargo_json):
 		push_warning("Грузы: " + ship.last_error())
 	ship.enable_breakup()
+	if bar_trial:
+		bar_trial.close_profile()
+		bar_trial.queue_free()
+		bar_trial=null
 	trial_notice.hide()
 	inside.clear_view()
 	TrialSession.mode = "demo"

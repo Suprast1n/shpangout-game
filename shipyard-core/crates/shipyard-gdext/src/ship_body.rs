@@ -210,10 +210,10 @@ impl ShipSim {
     /// Новая сессия: самописец и запись replay начинаются с нуля (ПАКЕТ 010).
     #[func]
     fn load_blueprint(&mut self, json: GString, mass_kg: f64, kg: f64) -> bool {
-        self.start_blueprint(json, mass_kg, kg, false, false, false)
+        self.start_blueprint(json, mass_kg, kg, false, "")
     }
 
-    fn start_blueprint(&mut self, json: GString, mass_kg: f64, kg: f64, hull_resistance: bool, port_trial: bool, storm_trial: bool) -> bool {
+    fn start_blueprint(&mut self, json: GString, mass_kg: f64, kg: f64, hull_resistance: bool, scenario: &str) -> bool {
         self.last_error.clear();
         let recipe = WorldRecipe {
             blueprint_json: json.to_string(),
@@ -228,9 +228,10 @@ impl ShipSim {
             propeller: hull_resistance,
             added_inertia: hull_resistance,
             editable_drives: hull_resistance,
-            port_trial,
-            storm_trial,
-            slam_loads: storm_trial,
+            port_trial: scenario == "port",
+            storm_trial: scenario == "storm",
+            slam_loads: scenario == "storm",
+            bar_trial: scenario == "bar",
         };
         match Self::build_world(&recipe) {
             Ok(world) => {
@@ -256,22 +257,48 @@ impl ShipSim {
     /// Use exactly the design mass and KG for both the probe and the trial.
     #[func]
     fn load_design(&mut self, json: GString) -> bool {
-        self.start_design(json, false, false, false)
+        self.start_design(json, false, "")
     }
 
     #[func]
     fn load_trial_design(&mut self, json: GString) -> bool {
-        self.start_design(json, true, false, false)
+        self.start_design(json, true, "")
     }
 
     #[func]
     fn load_port_design(&mut self, json: GString) -> bool {
-        self.start_design(json, true, true, false)
+        self.start_design(json, true, "port")
     }
 
     #[func]
     fn load_storm_design(&mut self, json: GString) -> bool {
-        self.start_design(json, true, false, true)
+        self.start_design(json, true, "storm")
+    }
+
+    #[func]
+    fn load_bar_design(&mut self, json: GString) -> bool {
+        self.start_design(json, true, "bar")
+    }
+
+    #[func]
+    fn bar_trial_report(&self) -> GString {
+        let Some(w) = self.world.as_ref() else { return "{}".into(); };
+        let Some(b) = &w.bar_trial else { return "{}".into(); };
+        let position = w.origin_world();
+        let bed: Vec<f64> = (0..=48).map(|i| {
+            let x = b.entry + f64::from(i) / 48.0 * (b.exit - b.entry);
+            b.water_level - b.bed(x, position.y)
+        }).collect();
+        serde_json::json!({
+            "length": b.length, "entry": b.entry, "crest": b.crest, "exit": b.exit,
+            "center_z": -b.center_y, "half_channel": b.half_channel, "water_y": b.water_level,
+            "fairway": b.fairway, "deep": b.deep, "bed": bed,
+            "x": position.x, "lateral": position.y - b.center_y,
+            "bow_x": b.sample.bow_x, "stern_x": b.sample.stern_x,
+            "gap": b.sample.gap, "gap_x": b.sample.point.x,
+            "minimum": b.minimum, "minimum_x": b.minimum_point.x,
+            "stage": b.stage, "contacts": b.contacts, "elapsed": b.elapsed,
+        }).to_string().as_str().into()
     }
 
     #[func]
@@ -290,12 +317,12 @@ impl ShipSim {
             .to_string().as_str().into()
     }
 
-    fn start_design(&mut self, json: GString, hull_resistance: bool, port_trial: bool, storm_trial: bool) -> bool {
+    fn start_design(&mut self, json: GString, hull_resistance: bool, scenario: &str) -> bool {
         let design = Self::parse_hull(&json.to_string()).and_then(|hull| {
             shipyard_core::hydrostatics::design_float(&hull).map_err(|e| e.to_string())
         });
         match design {
-            Ok((_, mp)) => self.start_blueprint(json, mp.mass, mp.kg, hull_resistance, port_trial, storm_trial),
+            Ok((_, mp)) => self.start_blueprint(json, mp.mass, mp.kg, hull_resistance, scenario),
             Err(e) => {
                 self.last_error = e;
                 false
@@ -2002,6 +2029,11 @@ impl ShipSim {
         }
         if r.port_trial {
             world.enable_port_trial();
+        }
+        if r.bar_trial {
+            world.bar_trial = Some(shipyard_core::simulation::BarTrial::new(
+                &world.hull, &world.body, world.origin_world(), world.water_level,
+            ));
         }
         if r.storm_trial {
             world.slam_monitor = Some(shipyard_core::simulation::SlamMonitor::new(&world.hull));

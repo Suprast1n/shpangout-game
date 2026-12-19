@@ -141,6 +141,7 @@ pub struct ShipWorld {
     pub installed_drives: Option<Vec<InstalledDrive>>,
     pub telegraph: Option<[f64; 3]>,
     pub port_trial: Option<PortTrial>,
+    pub bar_trial: Option<super::BarTrial>,
     pub slam_monitor: Option<super::SlamMonitor>,
     pub slam_loads: Option<super::SlamLoads>,
     pub added_inertia: Option<AddedInertia>,
@@ -260,6 +261,7 @@ impl ShipWorld {
             installed_drives: None,
             telegraph: None,
             port_trial: None,
+            bar_trial: None,
             slam_monitor: None,
             slam_loads: None,
             added_inertia: None,
@@ -354,6 +356,7 @@ impl ShipWorld {
             installed_drives: None,
             telegraph: None,
             port_trial: None,
+            bar_trial: None,
             slam_monitor: None,
             slam_loads: None,
             added_inertia: None,
@@ -1375,6 +1378,11 @@ impl ShipWorld {
             force += f;
             torque.z += m + port.crossflow_yaw(&self.body, self.mass.cg().x, self.draft(), self.rho);
         }
+        if let Some(bar) = &self.bar_trial {
+            let (f, m) = bar.contact(&self.body, self.origin_world());
+            force += f;
+            torque += m;
+        }
         if let Some(loads) = &mut self.slam_loads {
             let (point, vertical) = loads.advance_pulse(dt);
             if vertical > 0.0 {
@@ -1402,6 +1410,30 @@ impl ShipWorld {
             let origin = self.origin_world();
             if let Some(port) = self.port_trial.as_mut() {
                 port.step(port.sample(&self.body, origin), dt);
+            }
+        }
+        if self.bar_trial.is_some() {
+            let origin = self.origin_world();
+            let time = self.clock.time() + dt;
+            if let Some(bar) = &mut self.bar_trial {
+                let (contact, finish) = bar.step(bar.measure(&self.body, origin), dt);
+                if let Some(net) = &mut self.flooding {
+                    if contact {
+                        net.history.push((
+                            time,
+                            format!("Касание дна на баре: X {:.1} м", bar.sample.point.x),
+                        ));
+                    }
+                    if finish {
+                        net.history.push((
+                            time,
+                            format!(
+                                "Бар пройден: минимум под килем {:.2} м, касаний {}",
+                                bar.minimum, bar.contacts
+                            ),
+                        ));
+                    }
+                }
             }
         }
         if self.slam_monitor.is_some() {
@@ -1479,6 +1511,12 @@ impl ShipWorld {
                 h ^= v.to_bits();
                 h = h.wrapping_mul(0x100000001b3);
             }
+        }
+        if let Some(bar) = &self.bar_trial {
+            bar.hash_into(|v| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            });
         }
         if let Some(loads) = &self.slam_loads {
             loads.hash_into(|v| {
