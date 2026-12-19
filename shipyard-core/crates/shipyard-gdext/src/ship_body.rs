@@ -384,6 +384,13 @@ impl ShipSim {
         PackedVector3Array::from(points.as_slice())
     }
 
+    #[func]
+    fn deck_water_m3(&self) -> f64 {
+        self.world.as_ref().and_then(|w| w.flooding.as_ref()).map_or(0.0, |net| {
+            net.compartments.iter().filter(|c| c.weather_deck).map(|c| c.water).sum()
+        })
+    }
+
     /// Геометрия последнего шага в локальной СК корабля. Пустой трюм
     /// возвращает null. Вызов не изменяет мир и журнал повторов.
     #[func]

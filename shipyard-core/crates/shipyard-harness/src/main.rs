@@ -73,6 +73,29 @@ fn main() {
     };
 
     {
+        let design = Hull::from_json(include_str!(
+            "../../../../shipyard-godot/tests/fixtures/weather_deck.json"
+        )).expect("чертёж палубы");
+        let mut net = FloodingNetwork::from_design(&design, 0.1).expect("сеть настила");
+        let index = net.openings.iter().position(|o| o.kind == OpeningKind::Hatch)
+            .expect("носовой люк");
+        let Port::Compartment(deck) = net.openings[index].a else {
+            panic!("верхний порт — ячейка настила");
+        };
+        let hatch = &net.openings[index];
+        // 22.5 см воды над отверстием, оба объёма при атмосферном давлении.
+        // 1.08 м²=0.60×1.80; до открытия расход нулевой.
+        assert!((hatch.area - 1.08).abs()<1e-10);
+        let area = net.compartments[deck].plan_area();
+        net.compartments[deck].water = 0.225 * area;
+        add("Заливание", "Закрытый палубный люк", "м³/с",
+            net.opening_flow(&net.openings[index]), 0., 1e-10);
+        net.openings[index].open = true;
+        add("Заливание", "Открытый люк под 22.5 см воды", "м³/с",
+            net.opening_flow(&net.openings[index]), 0.7 * 1.08 * (2. * GRAVITY * 0.225).sqrt(), 1e-10);
+    }
+
+    {
         use shipyard_core::hydrostatics::Vec3;
         use shipyard_core::simulation::{PortTrial, RigidBody6};
         let h = barge();

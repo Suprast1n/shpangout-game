@@ -125,7 +125,17 @@ impl FloodingNetwork {
         net.current_feedback = net.shallow_water;
         let mut geometry = hull.parts.clone();
         if let Some(w) = &hull.workbench {
+            let from_workbench = geometry.len();
             w.hydraulic_parts(&mut geometry);
+            // 305 см и 3.05 м совпадают геометрически. Не теряем люк
+            // на самой высоте кромки из-за округления сантиметров.
+            let rim = hull.depth();
+            for p in &mut geometry[from_workbench..] {
+                if p.kind == Tool::Hatch && (p.a[2] - rim).abs() < 1e-8 {
+                    p.a[2] = rim;
+                    p.b[2] = rim;
+                }
+            }
         }
         geometry.retain(|p| p.a[2] <= hull.depth() && p.b[2] >= hull.min_y());
         let parts = &geometry;
@@ -388,7 +398,7 @@ impl FloodingNetwork {
                         ) && [x, y, o.z]
                             .iter()
                             .enumerate()
-                            .all(|(i, v)| (v - b.center()[i]).abs() <= b.dimensions()[i] / 2.)
+                            .all(|(i, v)| (v - b.center()[i]).abs() <= b.dimensions()[i] / 2. + 1e-8)
                         {
                             o.open = on;
                             o.name = b.name.clone();

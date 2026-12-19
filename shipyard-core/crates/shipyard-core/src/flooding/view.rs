@@ -9,6 +9,8 @@ pub struct WaterVertex {
     /// Для объёма — глубина под зеркалом (стенка) либо высота над полом
     /// (зеркало); второй компонент — тип (0 стенка, 1 зеркало).
     /// Для струи — путь вдоль потока и 2..3 поперёк него.
+    /// Метка +4: палубная вода над пределами гидростатической оболочки.
+    /// 8..9 — сток за борт, UV.x — относительный путь струи 0..1.
     pub uv: [f32; 2],
 }
 
@@ -20,16 +22,22 @@ impl FloodingNetwork {
         let sheets = self.sheets();
         for (i, c) in self.compartments.iter().enumerate() {
             if c.water > 0. {
+                let start = out.len();
                 if let Some(s) = sheets.get(i).filter(|s| s.active()) {
                     s.draw(c, &mut out);
-                    continue;
+                } else {
+                    clip_cell(
+                        &mut out,
+                        c,
+                        self.surface_normal(i),
+                        self.surface(i).elevation,
+                    );
                 }
-                clip_cell(
-                    &mut out,
-                    c,
-                    self.surface_normal(i),
-                    self.surface(i).elevation,
-                );
+                if c.weather_deck {
+                    for v in &mut out[start..] {
+                        v.uv[1] += 4.;
+                    }
+                }
             }
         }
         for o in &self.openings {
@@ -43,10 +51,20 @@ impl FloodingNetwork {
     fn spill(&self, out: &mut Vec<WaterVertex>, o: &Opening) {
         let (src, dst) = if o.moved > 0. { (o.a, o.b) } else { (o.b, o.a) };
         let Port::Compartment(j) = dst else {
+            if let Port::Compartment(i) = src {
+                if self.compartments[i].weather_deck && o.kind == super::OpeningKind::Gunwale {
+                    self.deck_runoff(out, o, i);
+                }
+            }
             return;
         };
         let receiver = &self.compartments[j];
         let up = self.surface_normal(j);
+        let tag: f32 = if receiver.weather_deck {
+            4.
+        } else {
+            0.
+        };
         // Без положения наружной пробоины неизвестно, с какого борта
         // рисовать струю. Масса воды в ячейке видна в любом случае.
         if o.xy.is_none() && src == Port::Sea {
@@ -95,10 +113,10 @@ impl FloodingNetwork {
                 if fall > 0.0001 {
                     let distance = path
                         + ((edge[0] - previous[0]).norm() + (edge[1] - previous[1]).norm()) * 0.5;
-                    let a = |p, s: f64, y| WaterVertex {
+                    let a = |p, s: f64, y: f32| WaterVertex {
                         position: p,
                         normal: up.normalize(),
-                        uv: [s as f32, y],
+                        uv: [s as f32, y + tag],
                     };
                     let quad = [
                         a(previous[0], path, 2.),
@@ -113,6 +131,36 @@ impl FloodingNetwork {
                 }
             }
             last = Some(edge);
+        }
+    }
+
+    fn deck_runoff(&self, out: &mut Vec<WaterVertex>, o: &Opening, i: usize) {
+        let c = &self.compartments[i];
+        let mut lip = self.opening_center(o);
+        lip.z -= o.span * 0.5;
+        let d = lip - c.center();
+        let axis = usize::from(d.y.abs() / c.breadth > d.x.abs() / c.length);
+        let mut side = Vec3::zeros();
+        side[1 - axis] = 0.49 * [c.length, c.breadth][1 - axis];
+        let strength = o.moved.abs().sqrt();
+        let reach = (0.09 + strength * 0.26).min(0.55);
+        let drop = (0.12 + strength * 0.40).min(0.85);
+        let vertex = |t: f64, s: f64| {
+            let mut position = lip + s * side;
+            position[axis] += reach * t * d[axis].signum();
+            position.z -= drop * t * t;
+            WaterVertex {
+                position,
+                normal: Vec3::z(),
+                uv: [t as f32, (8.5 + 0.5 * s) as f32],
+            }
+        };
+        for step in 0..4 {
+            let a = step as f64 / 4.;
+            let b = a + 0.25;
+            for (p, s) in [(a, -1.), (a, 1.), (b, -1.), (b, -1.), (a, 1.), (b, 1.)] {
+                out.push(vertex(p, s));
+            }
         }
     }
 }

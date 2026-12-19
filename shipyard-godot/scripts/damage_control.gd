@@ -938,6 +938,9 @@ func _update_hud() -> void:
 	var side_wave: float=ship.wave_side_load_n()
 	if absf(side_wave)>3.0:
 		txt += "Волна в борт: %+.2f кН (+ вправо)\n" % (side_wave*0.001)
+	var deck_water: float=ship.deck_water_m3()
+	if deck_water>0.005:
+		txt += "Вода на палубе: %.2f м³\n" % deck_water
 	var helm: PackedFloat64Array=ship.rudder_report()
 	if helm.size()==3:
 		txt += "Руль: %+.0f°  ·  Сила: %.2f кН\n" % [helm[0], helm[1]*0.001]

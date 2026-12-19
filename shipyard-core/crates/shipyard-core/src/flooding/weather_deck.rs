@@ -209,13 +209,38 @@ impl FloodingNetwork {
             .map(|b| b.end()[2])
             .collect();
         let first = self.compartments.len();
+        let original_openings = self.openings.len();
+        let rim_hatches: BTreeSet<_> = self.openings.iter().filter_map(|o| {
+            (o.kind == Kind::Hatch && o.a == Port::Sea)
+                .then_some(o.component_id)
+                .flatten()
+        }).collect();
         for level in levels {
             let floor = f64::from(level) * GRID;
-            let floors: Vec<_> = w
+            let mut floors: Vec<_> = w
                 .blocks
                 .iter()
                 .filter(|b| deck(b) && b.end()[2] == level)
                 .collect();
+            let floor_count = floors.len();
+            // Люк заменяет часть настила. Сверху это та же проходимая плоскость
+            // для потока, снизу — отдельная заслонка. Изолированный люк не
+            // создаёт воображаемую палубу в пустоте.
+            for hatch in w.blocks.iter().filter(|b| {
+                b.kind == Component::Hatch && b.end()[2] == level && rim_hatches.contains(&b.id)
+            }) {
+                if floors[..floor_count].iter().any(|b| {
+                    let end = b.end();
+                    let hatch_end = hatch.end();
+                    (0..2).any(|k| {
+                        let j = 1 - k;
+                        (end[k] == hatch.at[k] || hatch_end[k] == b.at[k])
+                            && end[j].min(hatch_end[j]) > b.at[j].max(hatch.at[j])
+                    })
+                }) {
+                    floors.push(hatch);
+                }
+            }
             let roof = w
                 .blocks
                 .iter()
@@ -247,6 +272,10 @@ impl FloodingNetwork {
                     )
                     .at_x(u[0]);
                     cell.y_center = p[1];
+                    cell.weather_deck = true;
+                    if self.compartments.len() >= 16384 {
+                        return Err(CoreError::Invalid("слишком много ячеек палубы"));
+                    }
                     let id = self.add_compartment(cell);
                     cells.insert([i, j], id);
                 }
@@ -308,6 +337,32 @@ impl FloodingNetwork {
                     }
                 }
             }
+            // Перенаправляем существующий внешний люк на фактическую ячейку
+            // над ним. Одно отверстие, один расход и одна команда игрока.
+            for o in &mut self.openings[..original_openings] {
+                let (Port::Sea, Port::Compartment(_)) = (o.a, o.b) else {
+                    continue;
+                };
+                let (Kind::Hatch, Some(id), Some(xy)) = (o.kind, o.component_id, o.xy) else {
+                    continue;
+                };
+                let Some(hatch) = floors[floor_count..].iter().find(|h| h.id == id) else {
+                    continue;
+                };
+                if (f64::from(hatch.at[2]) * GRID - o.z).abs() > EPS {
+                    continue;
+                }
+                let index = |cuts: &[f64], p: f64| {
+                    cuts.partition_point(|v| *v <= p).checked_sub(1)
+                };
+                if let (Some(i), Some(j)) = (index(&x, xy[0]), index(&y, xy[1])) {
+                    if let Some(&c) = cells.get(&[i, j]) {
+                        o.a = Port::Compartment(c);
+                        // Вход измеряется на верхней поверхности крышки.
+                        o.z = floor;
+                    }
+                }
+            }
             for wall in walls {
                 if let (Some(mut o), Some((_, a, b))) = (wall.aperture, wall.best) {
                     o.a = a;
@@ -317,5 +372,69 @@ impl FloodingNetwork {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hydrostatics::Vec3;
+
+    fn trial_design() -> Hull {
+        Hull::from_json(include_str!(
+            "../../../../../shipyard-godot/tests/fixtures/weather_deck.json"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn one_crest_uses_deck_water_not_a_direct_sea_hatch() {
+        let mut closed = FloodingNetwork::from_design(&trial_design(), 1.).unwrap();
+        let hatches: Vec<_> = closed
+            .openings
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.kind == Kind::Hatch)
+            .map(|(i, o)| {
+                let (Port::Compartment(a), Port::Compartment(b)) = (o.a, o.b) else {
+                    panic!("палубный люк не должен напрямую выходить в море");
+                };
+                assert!(closed.compartments[a].weather_deck);
+                assert!(!closed.compartments[b].weather_deck);
+                i
+            })
+            .collect();
+        assert!(!hatches.is_empty());
+        let mut open = closed.clone();
+        for i in hatches {
+            open.openings[i].open = true;
+        }
+
+        let sum = |net: &FloodingNetwork, deck| {
+            net.compartments
+                .iter()
+                .filter(|c| c.weather_deck == deck)
+                .map(|c| c.water)
+                .sum::<f64>()
+        };
+        closed.step(1. / 120.);
+        assert_eq!(closed.total_water(), 0.);
+        // Гребень только у носовой кромки, на самом люке море ниже
+        // порога. Вода должна проделать весь путь по настилу.
+        for net in [&mut closed, &mut open] {
+            net.sample_sea(Vec3::z(), |p| if p.x > 3.59 { 2.85 } else { 0. });
+            net.run(1.4, 1. / 120.);
+        }
+        let wet = sum(&closed, true);
+        let entered = sum(&open, false);
+        assert!(wet > 0.01, "на палубе {wet}");
+        assert_eq!(sum(&closed, false), 0.);
+        assert!(entered > 0.01, "под люком {entered}");
+        assert!(closed.water_triangles().iter().any(|v| v.uv[1] == 5.));
+
+        closed.sample_sea(Vec3::z(), |_| 0.);
+        closed.run(12., 1. / 120.);
+        assert!(sum(&closed, true) < wet * 0.03);
+        assert_eq!(sum(&closed, false), 0.);
     }
 }

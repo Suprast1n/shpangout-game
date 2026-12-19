@@ -78,6 +78,9 @@ pub struct Compartment {
     /// Служебное: событие «отсек заполнен» уже выдано.
     #[serde(default)]
     pub full_reported: bool,
+    /// Ячейка настила за пределами расчётной обшивки.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub weather_deck: bool,
 }
 
 impl Compartment {
@@ -103,6 +106,7 @@ impl Compartment {
             x_start: 0.0,
             y_center: 0.,
             full_reported: false,
+            weather_deck: false,
         }
     }
 
