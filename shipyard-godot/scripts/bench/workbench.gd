@@ -21,6 +21,9 @@ var drive_length:=SpinBox.new()
 var drive_length_row:=HBoxContainer.new()
 var drive_blades:=SpinBox.new()
 var drive_hand:=CheckBox.new()
+var drive_control:=OptionButton.new()
+var drive_control_row:=HBoxContainer.new()
+const DRIVE_CHANNELS := ["auto","port","center","starboard"]
 var drive_yaw:=SpinBox.new()
 var drive_tilt:=SpinBox.new()
 var drive_feedback:=Label.new()
@@ -259,6 +262,11 @@ func _ready() -> void:
 	_label(drive_blades_row,"Лопасти")
 	_spin(drive_blades_row,drive_blades,2,8,4)
 	drive_hand.text="Левое вращение"
+	drive_fields.add_child(drive_control_row)
+	_label(drive_control_row,"Телеграф")
+	for caption in ["По месту","Левый","Средний","Правый"]:
+		drive_control.add_item(caption)
+	drive_control_row.add_child(drive_control)
 	drive_fields.add_child(drive_hand)
 	var heading_row:=HBoxContainer.new()
 	drive_fields.add_child(heading_row)
@@ -417,6 +425,7 @@ func _select_type(i: int) -> void:
 		drive_pitch.set_value_no_signal(85)
 		drive_blades.set_value_no_signal(4)
 		drive_hand.set_pressed_no_signal(false)
+		drive_control.select(0)
 		drive_yaw.set_value_no_signal(0)
 		drive_tilt.set_value_no_signal(0)
 		dimensions[0].set_value_no_signal(140)
@@ -459,6 +468,7 @@ func _member_display() -> void:
 	drive_pitch_row.visible=kind=="propeller"
 	drive_blades_row.visible=kind=="propeller"
 	drive_hand.visible=kind=="propeller"
+	drive_control_row.visible=kind=="propeller"
 	if drive_fields.visible:
 		drive_feedback.text="Вал передаёт тягу, если его конец соосен ступице."
 		if kind=="propeller":
@@ -811,7 +821,8 @@ func _set_drive(b: Dictionary) -> void:
 		b.drive.length_cm=int(drive_length.value)
 	if b.kind=="propeller":
 		b.drive.merge({"pitch_cm":int(drive_pitch.value),"blades":int(drive_blades.value),
-			"left_hand":drive_hand.button_pressed})
+			"left_hand":drive_hand.button_pressed,
+			"channel":DRIVE_CHANNELS[maxi(0,drive_control.selected)]})
 
 func _new_block(at: Vector3i) -> Dictionary:
 	var colors := []
@@ -879,6 +890,7 @@ func _pick_properties(b: Dictionary) -> void:
 		drive_pitch.set_value_no_signal(d.get("pitch_cm",85))
 		drive_blades.set_value_no_signal(d.get("blades",4))
 		drive_hand.set_pressed_no_signal(d.get("left_hand",false))
+		drive_control.select(maxi(0,DRIVE_CHANNELS.find(d.get("channel","auto"))))
 	for i in 3:
 		dimensions[i].set_value_no_signal(b.size[i])
 		origin[i].value = b.at[i]

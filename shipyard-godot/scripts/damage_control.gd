@@ -32,6 +32,7 @@ var walk_button := Button.new()
 var comparison: VBoxContainer
 var _inertia_dialog: AcceptDialog
 var legacy_hull_skin: Material
+var telegraph: VBoxContainer
 var passing := preload("res://scripts/passing_view.gd").new()
 var wake := preload("res://scripts/hull_wake.gd").new()
 var has_loft_mask := false
@@ -338,7 +339,7 @@ func _steel_state() -> void:
 func _sync_prop_foam() -> void:
 	var mat := ocean.mesh.material as ShaderMaterial
 	var prop: PackedFloat64Array=ship.propeller_report()
-	if prop.size()!=10 or prop[5]<0.008:
+	if prop.size()<10 or prop[5]<0.008:
 		if _prop_visual:
 			mat.set_shader_parameter("prop_strength",0.0)
 			_prop_visual=false
@@ -351,7 +352,7 @@ func _sync_prop_foam() -> void:
 	_prop_visual=true
 	# Реверс направляет струю к носу, а не за корму.
 	mat.set_shader_parameter("prop_origin",Vector2(prop[6],prop[7]))
-	mat.set_shader_parameter("prop_axis",-axis.normalized()*signf(prop[1]))
+	mat.set_shader_parameter("prop_axis",-axis.normalized()*signf(prop[10] if prop.size()>10 else prop[1]))
 	mat.set_shader_parameter("prop_size",Vector2(12.0*prop[4],prop[4]))
 	mat.set_shader_parameter("prop_strength",minf(0.85,0.85*sqrt(prop[5])))
 	mat.set_shader_parameter("prop_time",ship.simulation_time())
@@ -597,6 +598,10 @@ func _build_trial_controls() -> void:
 		inertia_button.focus_mode=Control.FOCUS_NONE
 		inertia_button.pressed.connect(_show_inertia_comparison)
 		column.add_child(inertia_button)
+	if TrialSession.mode=="editor":
+		telegraph=preload("res://scripts/telegraph.gd").new()
+		column.add_child(telegraph)
+		telegraph.setup(ship)
 	column.add_child(weather_label)
 	trial_notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	trial_notice.add_theme_color_override("font_color", Color("#7AEDD1"))
@@ -789,6 +794,8 @@ func _rebind(sig: Signal, callable: Callable) -> void:
 # ---------------- обновление HUD и консоли ----------------
 
 func _update_hud() -> void:
+	if telegraph:
+		telegraph._refresh()
 	var h = JSON.parse_string(ship.hydro_report())
 	if typeof(h) != TYPE_DICTIONARY:
 		return
@@ -813,7 +820,7 @@ func _update_hud() -> void:
 	if wind.size()==5:
 		txt += "Воздух: %.2f кН  ·  Парусность: %.0f м²\n" % [wind[2]*0.001,wind[1]]
 	var prop: PackedFloat64Array=ship.propeller_report()
-	if prop.size()==10:
+	if prop.size()>=10 and not (telegraph and telegraph.active):
 		var drive := "Вперёд" if prop[0]>0.5 else "Назад" if prop[0]<-0.5 else "Нейтраль"
 		txt += "Винт: %s · %.0f об/мин · %+.2f кН\n" % [drive,absf(prop[0]),prop[1]*0.001]
 	var added: PackedFloat64Array=ship.added_inertia_report()

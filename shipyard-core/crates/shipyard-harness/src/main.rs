@@ -79,13 +79,28 @@ fn main() {
             center: Vec3::new(-8.,2.,1.), diameter: 2., max_thrust: 15_744.,
             max_rps: 2., rps: 2.,
         };
-        let drive = InstalledDrive { id: 2, shaft_id:Some(1), axis:Vec3::x(),
+        let drive = InstalledDrive { id: 2, shaft_id:Some(1), channel:1, axis:Vec3::x(),
             propeller, pitch_ratio:1.0,blades:4,left_hand:false };
         let plane=WaterPlane::upright(3.);
         let load = drive.sample(0.,1025.,&plane);
         // Симметричное перо D=2, n=2; плечо до ДП ровно 2 м.
         add("Движители", "Момент бортового винта при полном погружении", "Н·м",
             propeller.center.cross(&(drive.axis*load.thrust)).z,-31_488.,1e-8);
+        let mut port_drive = drive;
+        port_drive.propeller.center.y = -2.;
+        port_drive.channel = 0;
+        let mut starboard_drive = drive;
+        starboard_drive.propeller.rps = -port_drive.propeller.rps;
+        starboard_drive.channel = 2;
+        let pair_force = |d: InstalledDrive| d.axis*d.sample(0.,1025.,&plane).thrust;
+        let fp = pair_force(port_drive);
+        let fs = pair_force(starboard_drive);
+        add("Телеграф", "Противоположные винты не дают продольной суммы", "Н",
+            (fp+fs).x,0.,1e-8);
+        // Два плеча по 2 м и по 15744 Н: оба вклада в одну сторону.
+        add("Телеграф", "Момент противоположной тяги двух бортов", "Н·м",
+            port_drive.propeller.center.cross(&fp).z+starboard_drive.propeller.center.cross(&fs).z,
+            62976.,1e-8);
         let disconnected = InstalledDrive { shaft_id:None,..drive };
         add("Движители", "Отсоединённый вал не передаёт тягу", "Н",
             disconnected.sample(0.,1025.,&plane).thrust,0.,1e-12);

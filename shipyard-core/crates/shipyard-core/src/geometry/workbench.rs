@@ -46,6 +46,31 @@ pub enum Component {
     Display,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriveChannel {
+    #[default]
+    Auto,
+    Port,
+    Center,
+    Starboard,
+}
+
+impl DriveChannel {
+    fn is_auto(&self) -> bool { *self == Self::Auto }
+
+    pub fn index(self, y: f64) -> usize {
+        match self {
+            Self::Port => 0,
+            Self::Center => 1,
+            Self::Starboard => 2,
+            Self::Auto if y < -0.2 => 0,
+            Self::Auto if y > 0.2 => 2,
+            Self::Auto => 1,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DriveSettings {
     pub diameter_cm: u16,
@@ -61,6 +86,8 @@ pub struct DriveSettings {
     pub length_cm: u32,
     #[serde(default)]
     pub left_hand: bool,
+    #[serde(default, skip_serializing_if = "DriveChannel::is_auto")]
+    pub channel: DriveChannel,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

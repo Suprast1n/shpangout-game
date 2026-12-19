@@ -144,6 +144,7 @@ mod tests {
 pub struct InstalledDrive {
     pub id: u32,
     pub shaft_id: Option<u32>,
+    pub channel: usize,
     pub axis: Vec3,
     pub propeller: Propeller,
     pub pitch_ratio: f64,
@@ -166,6 +167,7 @@ impl InstalledDrive {
             Self {
                 id: b.id,
                 shaft_id: shaft.map(|s| s.id),
+                channel: settings.channel.index(b.center()[1]),
                 axis: Vec3::from(b.drive_axis()),
                 propeller: Propeller {
                     center: Vec3::from(b.center()), diameter, max_thrust: budget,

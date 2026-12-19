@@ -45,6 +45,7 @@ pub enum ReplayInput {
     /// Отключить волновое поле (`world.clear_wave_field`, ПАКЕТ 010).
     ClearWaveField,
     Passing(PassingMode),
+    Telegraph(Option<[f64; 3]>),
     WindOnly { speed: f64, radians: f64 },
 }
 
@@ -109,6 +110,7 @@ impl ReplayInput {
             ReplayInput::WaveSpectrum(spec) => world.set_spectrum(spec),
             ReplayInput::ClearWaveField => world.clear_wave_field(),
             ReplayInput::Passing(mode) => return world.set_passing(*mode),
+            ReplayInput::Telegraph(orders) => return world.set_telegraph(*orders),
             ReplayInput::WindOnly { speed, radians } => return world.set_wind_only(*speed, *radians),
         }
         true

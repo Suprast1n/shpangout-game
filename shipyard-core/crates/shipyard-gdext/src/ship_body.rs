@@ -511,7 +511,7 @@ impl ShipSim {
             let origin = w.origin_world() + w.body.orientation.transform_vector(&p.center);
             let heading = w.body.orientation.transform_vector(&drive.axis);
             return PackedFloat64Array::from(&[60.0*p.rps, thrust, load.jet_delta, load.wet, p.diameter,
-                (strongest/p.max_thrust).clamp(0.0,1.0), origin.x, -origin.y, heading.x, -heading.y][..]);
+                (strongest/p.max_thrust).clamp(0.0,1.0), origin.x, -origin.y, heading.x, -heading.y, load.thrust][..]);
         }
         let Some(p) = w.propeller else { return PackedFloat64Array::new(); };
         let load = w.propeller_sample(w.last_hydro.volume);
@@ -551,6 +551,39 @@ impl ShipSim {
             }
         }
         result
+    }
+
+    #[func]
+    fn set_telegraph(&mut self, independent: bool, port: f64, center: f64, starboard: f64) -> bool {
+        let Some(w) = self.world.as_mut() else { return false; };
+        let request = independent.then_some([port, center, starboard]);
+        if w.telegraph == request { return true; }
+        if !w.set_telegraph(request) { return false; }
+        self.record_input(ReplayInput::Telegraph(request));
+        true
+    }
+
+    /// [Раздельно, три задания, три числа активных валов, три суммы
+    /// тяг, три средних оборота]. Порядок: левый, средний, правый.
+    #[func]
+    fn telegraph_report(&self) -> PackedFloat64Array {
+        let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else {
+            return PackedFloat64Array::new();
+        };
+        let Some(drives) = &w.installed_drives else { return PackedFloat64Array::new(); };
+        let mut data = [0.0; 13];
+        data[0] = if w.telegraph.is_some() {1.0} else {0.0};
+        data[1..4].copy_from_slice(&w.telegraph.unwrap_or([0.0; 3]));
+        for d in drives.iter().filter(|d| d.shaft_id.is_some()) {
+            let i = d.channel;
+            data[4+i] += 1.0;
+            data[7+i] += w.drive_sample(d,w.last_hydro.volume).thrust;
+            data[10+i] += 60.0*d.propeller.rps;
+        }
+        for i in 0..3 {
+            data[10+i] /= data[4+i].max(1.0);
+        }
+        PackedFloat64Array::from(&data[..])
     }
 
     #[func]

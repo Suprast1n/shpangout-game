@@ -139,6 +139,7 @@ pub struct ShipWorld {
     pub rudder: Option<Rudder>,
     pub propeller: Option<Propeller>,
     pub installed_drives: Option<Vec<InstalledDrive>>,
+    pub telegraph: Option<[f64; 3]>,
     pub added_inertia: Option<AddedInertia>,
     pub wind_world: Vec3,
     pub windage: Option<Windage>,
@@ -254,6 +255,7 @@ impl ShipWorld {
             rudder: None,
             propeller: None,
             installed_drives: None,
+            telegraph: None,
             added_inertia: None,
             wind_world: Vec3::zeros(),
             windage: None,
@@ -344,6 +346,7 @@ impl ShipWorld {
             rudder: None,
             propeller: None,
             installed_drives: None,
+            telegraph: None,
             added_inertia: None,
             wind_world: Vec3::zeros(),
             windage: None,
@@ -1020,6 +1023,22 @@ impl ShipWorld {
         }
     }
 
+    /// Команды левого борта, середины и правого борта, от полного
+    /// заднего (−1) до полного переднего (+1). None возвращает общий ход.
+    pub fn set_telegraph(&mut self, orders: Option<[f64; 3]>) -> bool {
+        if let Some(orders) = orders {
+            let powered = self.installed_drives.as_ref()
+                .is_some_and(|drives| drives.iter().any(|d| d.shaft_id.is_some()));
+            if self.debris.is_some() || !powered
+                || orders.into_iter().any(|x| !x.is_finite() || !(-1.0..=1.0).contains(&x))
+            {
+                return false;
+            }
+        }
+        self.telegraph = orders;
+        true
+    }
+
     pub fn drive_sample(&self, drive: &InstalledDrive, volume: f64) -> PropellerSample {
         if volume <= 1e-8 || self.debris.is_some() {
             return PropellerSample::default();
@@ -1275,7 +1294,13 @@ impl ShipWorld {
             let nominal = (0.03 * self.mass.mass).clamp(750.0, 1_800_000.0);
             let order = (self.controls.thrust_n / nominal).clamp(-0.5, 1.0);
             for drive in drives.iter_mut().filter(|d| d.shaft_id.is_some()) {
-                drive.propeller.advance(order * drive.propeller.max_thrust, dt);
+                let setting = if let Some(orders) = self.telegraph {
+                    let lever = orders[drive.channel];
+                    if lever < 0.0 { lever * 0.5 } else { lever }
+                } else {
+                    order
+                };
+                drive.propeller.advance(setting * drive.propeller.max_thrust, dt);
             }
             if let Some(drives) = &self.installed_drives {
                 for drive in drives.iter().filter(|d| d.shaft_id.is_some()) {
@@ -1392,6 +1417,12 @@ impl ShipWorld {
         if let Some(a) = self.added_inertia {
             for v in [a.sway_kg, a.center_x, a.yaw_center_kg_m2] {
                 h ^= v.to_bits();
+                h = h.wrapping_mul(0x100000001b3);
+            }
+        }
+        if let Some(orders) = self.telegraph {
+            for order in orders {
+                h ^= order.to_bits();
                 h = h.wrapping_mul(0x100000001b3);
             }
         }
