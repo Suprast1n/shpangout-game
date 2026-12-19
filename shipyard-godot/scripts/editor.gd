@@ -37,6 +37,7 @@ var symmetry_toggle: CheckButton
 var neighbors := CheckButton.new()
 var fit_section := Button.new()
 var drag_before := ""
+var liner_point_drag := false
 var view_choice := OptionButton.new()
 var plate_button := Button.new()
 var shape_view_button := Button.new()
@@ -44,7 +45,10 @@ var stringer_button := Button.new()
 var fair_frames := Button.new()
 var fair_hull := Button.new()
 var refine_points := Button.new()
-const LINER_LESSON := "Лайнер · по чертежу"
+const LINER_LESSON := "Учебный лайнер с чертежом"
+const LEGACY_LINER_LESSON := "Лайнер · по чертежу"
+const LINER_SECTION := 48
+var liner_guide := preload("res://scripts/liner_lesson.gd").new()
 const BUILDS := {"Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Палубы · проба":"deck_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors", LINER_LESSON:"liner_lesson"}
 var plan := preload("res://scripts/interior_plan.gd").new()
 var hull_controls: Array[Control] = []
@@ -319,6 +323,9 @@ func _build_ui() -> void:
 	del_b.pressed.connect(remove_frame)
 	frow.add_child(del_b)
 
+	root.add_child(liner_guide)
+	liner_guide.section_requested.connect(_show_liner_section)
+	liner_guide.model_requested.connect(func(): _set_mode(4))
 	root.add_child(section_tools)
 	underlay_toggle.text="Подложка"
 	underlay_toggle.toggle_mode=true
@@ -387,7 +394,10 @@ func _build_ui() -> void:
 	_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_view.edit_started.connect(begin_edit)
 	_view.edit_finished.connect(end_edit)
-	_view.point_dragged.connect(func(fi: int, pi: int, pos: Vector2, axis: int): move_point(fi, pi, pos, false, axis))
+	_view.point_dragged.connect(func(fi: int, pi: int, pos: Vector2, axis: int):
+		var before := canonical
+		if move_point(fi, pi, pos, false, axis) and before!=canonical:
+			liner_point_drag = true)
 	_view.frame_clicked.connect(select_frame)
 	_view.deck_height_dragged.connect(_deck_drag)
 	_view.trace_changed.connect(func(_count): _update_trace_panel())
@@ -649,7 +659,19 @@ func _place_profile_station(x: float) -> void:
 
 # ---------------- загрузка / канонический JSON ----------------
 
+func _show_liner_section(focus_example: bool) -> void:
+	_set_mode(0)
+	if focus_example:
+		select_frame(LINER_SECTION)
+		underlay.shown.button_pressed=true
+		neighbors.button_pressed=true
+		underlay_toggle.button_pressed=true
+		_view.fit_view()
+
+
 func load_preset(name: String) -> bool:
+	if name==LEGACY_LINER_LESSON:
+		name=LINER_LESSON
 	if ship == null:
 		return false
 	var pj: String = FileAccess.get_file_as_string("res://blueprints/%s.json" % BUILDS[name]) if name in BUILDS else ship.preset_json(name)
@@ -662,12 +684,11 @@ func load_preset(name: String) -> bool:
 		if _preset_menu.get_item_text(i)==name:
 			_preset_menu.select(i)
 	if name==LINER_LESSON:
-		_set_mode(0)
-		select_frame(48)
-		set_snap(0.01)
-		neighbors.button_pressed=true
-		underlay_toggle.button_pressed=true
-		_status.text="Учебный лайнер · доведите шпангоут №48 и обшейте нос."
+		_show_liner_section(true)
+		# Малый шаг по текущей шкале удобен при подгонке.
+		set_snap(INCH_STEPS[0] if Units.imperial else SNAP_STEPS[0])
+		liner_guide.start()
+		_status.text="Учебный лайнер · сечение и подложка готовы."
 	if name=="Пустой стапель":
 		bench._select_type(0)
 		bench.brush_axes=[1,2,3]
@@ -686,6 +707,7 @@ func load_json(json: String) -> bool:
 	if canonical == "":
 		_status.text = "Чертёж: " + ship.last_error()
 		return false
+	liner_guide.stop()
 	hull = JSON.parse_string(canonical)
 	_view.hull = hull
 	_view.design_draft = 0.0
@@ -783,11 +805,15 @@ func set_snap(step: float) -> void:
 
 func begin_edit() -> void:
 	drag_before=canonical
+	liner_point_drag=false
 
 func end_edit() -> void:
 	if drag_before!="" and drag_before!=canonical:
 		_record_edit(drag_before)
+		if liner_point_drag:
+			liner_guide.note_point_change()
 	drag_before=""
+	liner_point_drag=false
 
 func _record_edit(previous: String) -> void:
 	undo_stack.append(previous)

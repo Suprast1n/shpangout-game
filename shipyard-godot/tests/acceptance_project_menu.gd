@@ -104,13 +104,13 @@ func exercise() -> void:
 	if editor.scene_file_path!=EDITOR:
 		tree.quit(1)
 		return
-	check(editor.hull.name=="Лайнер · по чертежу" and editor.hull.frames.size()==55 and editor.underlay.locked.button_pressed,"project and embedded drawing restored")
+	check(editor.hull.name=="Учебный лайнер с чертежом" and editor.hull.frames.size()==55 and editor.underlay.locked.button_pressed,"project and embedded drawing restored")
 	check(editor.project_path==file_path and not TrialSession.new_project,"Ctrl+S path restored")
 	tree.change_scene_to_file(MENU)
 	await tree.scene_changed
 	menu=tree.current_scene
 	card=menu.get_node("%Blueprint")
-	check(card.is_recent and card.status_caption=="Лайнер · по чертежу" and card.lines.size()>=30,
+	check(card.is_recent and card.status_caption=="Учебный лайнер с чертежом" and card.lines.size()>=30,
 		"main menu redraws the actual last opened hull")
 	check(Appearance.current()==2 and menu.get_node("%Profile").text.contains("Механик"),
 		"appearance survives the editor and menu scene switch")

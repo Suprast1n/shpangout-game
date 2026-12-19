@@ -1,6 +1,6 @@
 extends Node
 ## Полный урок: открыть носовой чертёж, довести форму, поставить листы и сохранить.
-const TITLE := "Лайнер · по чертежу"
+const TITLE := "Учебный лайнер с чертежом"
 const SNAP := 0.01
 var editor
 var ok := true
@@ -23,6 +23,11 @@ func mouse(position: Vector2, button: MouseButton, down: bool) -> void:
 	event.pressed=down
 	get_viewport().push_input(event,true)
 
+func click_button(button: Button) -> void:
+	var position := button.get_global_rect().get_center()
+	mouse(position,MOUSE_BUTTON_LEFT,true)
+	mouse(position,MOUSE_BUTTON_LEFT,false)
+
 func key(code: Key, shift := false) -> void:
 	for down in [true,false]:
 		var event := InputEventKey.new()
@@ -33,13 +38,14 @@ func key(code: Key, shift := false) -> void:
 		event.pressed=down
 		get_viewport().push_input(event,true)
 
-func drag_point(point: int, target: Vector2) -> void:
+func drag_point(point: int, target: Vector2, axis_lock := false) -> void:
 	var v = editor._view
 	var start: Vector2=v.global_position+v._to_screen(v._v2(editor.hull.frames[48].section[point]))
 	var end: Vector2=v.global_position+v._to_screen(target)
 	mouse(start,MOUSE_BUTTON_LEFT,true)
 	var move := InputEventMouseMotion.new()
 	move.position=end
+	move.shift_pressed=axis_lock
 	move.button_mask=MOUSE_BUTTON_MASK_LEFT
 	get_viewport().push_input(move,true)
 	mouse(end,MOUSE_BUTTON_LEFT,false)
@@ -80,11 +86,33 @@ func run() -> void:
 		await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png(OS.get_environment("LINER_SECTION_CAPTURE"))
 	var before: String=editor.current_json()
+	var guide = editor.liner_guide
+	check(guide.visible and guide.content.visible and guide.step==0
+		and editor._preset_menu.get_item_text(editor._preset_menu.selected)==TITLE,"renamed preset opens its guide")
+	click_button(guide.toggle)
+	await settle()
+	check(guide.visible and not guide.content.visible,"guide collapses without closing the editor")
+	click_button(guide.toggle)
+	await settle()
+	editor.select_frame(49)
+	click_button(guide.focus)
+	await settle()
+	check(editor.selected_frame==48 and editor.underlay.shown.button_pressed
+		and editor.current_json()==before,"example button returns to the drawing without editing")
+	click_button(guide.advance)
+	await settle()
+	check(guide.step==1 and editor.view_choice.selected==0 and editor.current_json()==before,"next hint leaves geometry untouched")
 	var focus: Vector2=view.global_position+view._to_screen(Vector2(5,1))
 	for i in 4:
 		mouse(focus,MOUSE_BUTTON_WHEEL_UP,true)
 		mouse(focus,MOUSE_BUTTON_WHEEL_UP,false)
 	await settle()
+	var seed: Dictionary=editor.hull.frames[48].section[1].duplicate()
+	drag_point(1,Vector2(seed.x+0.38,seed.y+0.06),true)
+	check(guide.point_changed and editor.hull.frames[48].section[1].y==seed.y
+		and editor.hull.frames[48].section[1].x>seed.x,"exercise notices constrained point edit")
+	key(KEY_Z)
+	check(editor.current_json()==before,"exercise change is undoable")
 	for spec in [[1,Vector2(4.77,0.36)],[2,Vector2(6.74,1.62)]]:
 		var index: int=spec[0]
 		var target: Vector2=spec[1]
@@ -103,8 +131,14 @@ func run() -> void:
 		for row in 11:
 			if row!=5:
 				panels.append([bay,row])
-	editor._set_mode(4)
+	var edited: String=editor.current_json()
+	click_button(guide.advance)
 	await settle()
+	check(guide.step==2 and guide.visible and editor.view_choice.selected==4
+		and editor.current_json()==edited,"guide opens 3D on the edited ship")
+	click_button(guide.advance)
+	await settle()
+	check(not guide.content.visible and editor.view_choice.selected==4,"finishing collapses the guide")
 	editor._edit_plan({"kind":"sheet","frame":46,"panels":panels,"material":1,"mm":22})
 	await settle()
 	check(editor.hull.sheets.size()==80 and editor.hull.sheets[str(53*11+10)][1]==22,"bow panels installed")
@@ -129,6 +163,10 @@ func run() -> void:
 	key(KEY_S)
 	await settle()
 	check(expected!=staged and editor.load_from(path) and editor.current_json()==expected and editor.underlay.snapshot()==underlay,"Ctrl+S and reopen preserve hull, plates and underlay")
+	check(not guide.visible,"opening a saved copy does not restart the guide")
+	check(editor.load_preset(TITLE) and guide.visible and guide.step==0
+		and not guide.point_changed,"reopening the lesson starts fresh")
+	check(editor.load_preset("Пустой стапель") and not guide.visible,"ordinary build has no lesson guide")
 	DirAccess.remove_absolute(path)
 	print("ACCEPTANCE LINER LESSON: ","PASS" if ok else "FAIL")
 	tree.quit(0 if ok else 1)

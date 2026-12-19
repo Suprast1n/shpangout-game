@@ -43,7 +43,7 @@ func exercise() -> void:
 	tree.change_scene_to_file("res://scenes/editor.tscn")
 	await tree.scene_changed
 	editor=tree.current_scene
-	if not editor.load_preset("Лайнер · по чертежу"):
+	if not editor.load_preset("Учебный лайнер с чертежом"):
 		tree.quit(1)
 		return
 	view=editor._view

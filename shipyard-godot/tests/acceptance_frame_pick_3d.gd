@@ -46,7 +46,7 @@ func exercise() -> void:
 	tree.change_scene_to_file("res://scenes/editor.tscn")
 	await tree.scene_changed
 	editor=tree.current_scene
-	check(editor.load_preset("Лайнер · по чертежу"),"270 m lesson loaded")
+	check(editor.load_preset("Учебный лайнер с чертежом"),"270 m lesson loaded")
 	editor._set_mode(4)
 	stage=editor.bench.stage
 	handles=stage.handles
