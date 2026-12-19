@@ -306,6 +306,22 @@ impl ShipSim {
         }).to_string().as_str().into()
     }
 
+    /// Render packet: [time, world X/Y/Z in Godot, forward X/Z, local half beam, closing speed].
+    #[func]
+    fn slam_visual_events(&self) -> PackedFloat64Array {
+        let mut events = PackedFloat64Array::new();
+        if let Some(m) = self.world.as_ref().and_then(|w| w.slam_monitor.as_ref()) {
+            for event in m.visuals.iter().flatten() {
+                let p = event.point_world;
+                let d = event.forward_world;
+                for v in [event.time_s, p.x, p.z, -p.y, d.x, -d.y, event.half_beam, event.closing_m_s] {
+                    events.push(v);
+                }
+            }
+        }
+        events
+    }
+
     #[func]
     fn slamming_report(&self) -> GString {
         let Some(m) = self.world.as_ref().and_then(|w| w.slam_monitor.as_ref()) else {

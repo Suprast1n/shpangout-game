@@ -14,7 +14,7 @@ import sys
 
 # Значимые строки приёмки Фаз 2–6 (детерминированный вывод).
 KEEP = re.compile(
-    r"^(draft|hash|tick|GM|mesh|outward|A:|B:|C:|P3:|P6:|WALK:|COMPARE:|SHAPED:|DECKS:|STORM TRIAL:|BAR TRIAL:|STORM BAR:|determinism|ACCEPTANCE)"
+    r"^(draft|hash|tick|GM|mesh|outward|A:|B:|C:|P3:|P6:|WALK:|COMPARE:|SHAPED:|DECKS:|STORM TRIAL:|BAR TRIAL:|STORM BAR:|SLAM SPRAY:|determinism|ACCEPTANCE)"
 )
 VOLATILE = re.compile(r"(Godot Engine|OpenGL|Vulkan|WARNING|at: |ERROR)")
 

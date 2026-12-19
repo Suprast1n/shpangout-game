@@ -39,6 +39,7 @@ var legacy_hull_skin: Material
 var telegraph: VBoxContainer
 var passing := preload("res://scripts/passing_view.gd").new()
 var wake := preload("res://scripts/hull_wake.gd").new()
+var slam_spray := preload("res://scripts/slam_spray.gd").new()
 var has_loft_mask := false
 var sea_mask := preload("res://scripts/sea_mask.gd").new()
 var inside := preload("res://scripts/flood_view.gd").new()
@@ -86,6 +87,8 @@ func _ready() -> void:
 	# Настройки моря и глубины принадлежат только этому запуску.
 	ocean.mesh = ocean.mesh.duplicate()
 	ocean.mesh.material = ocean.mesh.material.duplicate()
+	add_child(slam_spray)
+	slam_spray.setup(ocean.mesh.material)
 	hull.add_child(blocks)
 	hull.add_child(fittings)
 	legacy_hull_skin=hull.material_override
@@ -444,8 +447,9 @@ func _process(delta: float) -> void:
 		if skip_ticks==0:
 			_update_hud()
 	flood_plan.stop.visible=skip_ticks>0
-	if _spectral:
-		ocean.mesh.material.set_shader_parameter("sim_time", ship.simulation_time())
+	var visual_time: float = ship.simulation_time()
+	ocean.mesh.material.set_shader_parameter("sim_time", visual_time)
+	slam_spray.sync(ship.slam_visual_events(),visual_time,inside.button.button_pressed or ship.is_broken())
 	inside.refresh()
 	_hud_accum += delta
 	if _hud_accum >= 0.1:  # debounce 100 мс (конвенция Фазы 3)

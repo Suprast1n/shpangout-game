@@ -17,9 +17,21 @@ pub struct Slam {
     pub(super) probe: usize,
 }
 
+/// Render-only snapshot at contact; it does not participate in the physics hash.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SlamVisual {
+    pub time_s: f64,
+    pub point_world: Vec3,
+    pub forward_world: Vec3,
+    pub half_beam: f64,
+    pub closing_m_s: f64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SlamMonitor {
     probes: [Vec3; STATIONS.len()],
+    half_beams: [f64; STATIONS.len()],
+    pub visuals: [Option<SlamVisual>; 3],
     previous: [Option<f64>; STATIONS.len()],
     armed: [bool; STATIONS.len()],
     dry_margin: f64,
@@ -33,7 +45,7 @@ pub struct SlamMonitor {
 impl SlamMonitor {
     pub fn new(hull: &Hull) -> Self {
         let start = hull.frames[0].station;
-        let probes = STATIONS.map(|f| {
+        let nodes = STATIONS.map(|f| {
             let x = start + f * hull.length();
             let i = hull.frames.partition_point(|p| p.station < x);
             let (a, b) = (&hull.frames[i - 1], &hull.frames[i]);
@@ -41,11 +53,18 @@ impl SlamMonitor {
                 p.section.iter().map(|v| v.y).fold(f64::INFINITY, f64::min)
             };
             let za = keel(a);
-            let z = za + (keel(b) - za) * ((x - a.station) / (b.station - a.station));
-            Vec3::new(x, 0.0, z)
+            let t = (x - a.station) / (b.station - a.station);
+            let z = za + (keel(b) - za) * t;
+            let half = |p: &crate::geometry::Frame| {
+                p.section.iter().map(|v| v.x.abs()).fold(0.0, f64::max)
+            };
+            let beam = half(a) + t * (half(b) - half(a));
+            (Vec3::new(x, 0.0, z), beam)
         });
         Self {
-            probes,
+            probes: nodes.map(|(p, _)| p),
+            half_beams: nodes.map(|(_, half)| half),
+            visuals: [None; 3],
             previous: [None; STATIONS.len()],
             armed: [false; STATIONS.len()],
             dry_margin: (0.008 * hull.depth()).clamp(0.025, 0.18),
@@ -57,12 +76,29 @@ impl SlamMonitor {
         }
     }
 
+    pub(super) fn note_visual(&mut self, hit: Slam, point_world: Vec3, forward_world: Vec3) {
+        self.visuals.rotate_right(1);
+        self.visuals[0] = Some(SlamVisual {
+            time_s: hit.time_s,
+            point_world,
+            forward_world,
+            half_beam: self.half_beams[hit.probe],
+            closing_m_s: hit.closing_m_s,
+        });
+    }
+
     pub fn reset_contact(&mut self) {
         self.previous.fill(None);
         self.armed.fill(false);
     }
 
-    pub fn sample(&mut self, time: f64, dt: f64, rho: f64, clearance: impl Fn(Vec3) -> f64) -> Option<Slam> {
+    pub fn sample(
+        &mut self,
+        time: f64,
+        dt: f64,
+        rho: f64,
+        clearance: impl Fn(Vec3) -> f64,
+    ) -> Option<Slam> {
         let mut best: Option<Slam> = None;
         for (i, probe) in self.probes.iter().enumerate() {
             let gap = clearance(*probe);
@@ -101,7 +137,10 @@ impl SlamMonitor {
         } else if self.latest.is_none_or(|b| hit.closing_m_s > b.closing_m_s) {
             self.latest = Some(hit);
         }
-        if self.strongest.is_none_or(|b| hit.closing_m_s > b.closing_m_s) {
+        if self
+            .strongest
+            .is_none_or(|b| hit.closing_m_s > b.closing_m_s)
+        {
             self.strongest = Some(hit);
         }
         Some(hit)
@@ -124,9 +163,7 @@ mod tests {
         let _ = m.sample(10.04, dt, 1000., |_| -0.001);
         assert_eq!(m.count, 0);
         let _ = m.sample(11., dt, 1000., |_| 0.2);
-        let _ = m.sample(11.02, dt, 1000., |p| {
-            if p.x < 4. { -0.02 } else { 0.2 }
-        });
+        let _ = m.sample(11.02, dt, 1000., |p| if p.x < 4. { -0.02 } else { 0.2 });
         let _ = m.sample(11.04, dt, 1000., |_| -0.04);
         assert_eq!(m.count, 1, "one slam, not one per station");
         assert!(m.latest.unwrap().velocity_head_kpa > 60.);
@@ -148,9 +185,7 @@ mod tests {
         for i in 1..=1400 {
             let time = f64::from(i) * dt;
             let _ = m.sample(time, dt, 1025., |p| -0.25 - wave.elevation(p.x, p.y, time));
-            let _ = still_wet.sample(time, dt, 1025., |p| {
-                -1.0 - wave.elevation(p.x, p.y, time)
-            });
+            let _ = still_wet.sample(time, dt, 1025., |p| -1.0 - wave.elevation(p.x, p.y, time));
         }
         assert!(m.count >= 4);
         assert!(m.latest.unwrap().time_s > 9.);

@@ -1441,12 +1441,24 @@ impl ShipWorld {
             let time = self.clock.time() + dt;
             let orientation = self.body.orientation;
             if let (Some(monitor), Some(waves)) = (&mut self.slam_monitor, &self.wave_field) {
+                let groups = monitor.count;
                 let hit = monitor.sample(time, dt, self.rho, |p| {
                     let p = origin + orientation.transform_vector(&p);
                     p.z - waves.elevation(p.x, p.y, time)
                 });
-                if let (Some(loads), Some(hit)) = (&mut self.slam_loads, hit) {
-                    loads.receive(hit, monitor.count, self.mass.mass, self.flooding.as_mut());
+                if let Some(hit) = hit {
+                    if monitor.count != groups {
+                        let p = origin + orientation.transform_vector(&hit.point);
+                        let sea_z = waves.elevation(p.x, p.y, hit.time_s);
+                        monitor.note_visual(
+                            hit,
+                            Vec3::new(p.x, p.y, sea_z),
+                            orientation.transform_vector(&Vec3::x()),
+                        );
+                    }
+                    if let Some(loads) = &mut self.slam_loads {
+                        loads.receive(hit, monitor.count, self.mass.mass, self.flooding.as_mut());
+                    }
                 }
             }
         }

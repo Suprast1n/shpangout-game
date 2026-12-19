@@ -25,6 +25,54 @@ uniform mat4 ship_world_to_local;
 varying vec3 world_point;
 varying float wave_height;
 
+uniform int slam_foam_count = 0;
+uniform vec4 slam_foam_anchors[6]; // x, z, age, strength
+uniform vec4 slam_foam_axes[6];    // outward xz, visual scale, reserved
+
+// Warped crossing ripples: world-aligned highlights, never a repeated tile
+// or a second displaced surface. Fine detail disappears before it aliases.
+vec3 surface_ripples(vec2 p, float t, float pixel_m) {
+	vec2 long_wave = vec2(
+		sin(dot(p, vec2(0.58, -0.37)) + t * 0.39),
+		sin(dot(p, vec2(0.31, 0.73)) - t * 0.29));
+	vec2 warped = p + long_wave * 0.72;
+	float a = sin(dot(warped, vec2(3.90, 1.91)) - t * 1.74);
+	float b = sin(dot(warped, vec2(-2.39, 3.17)) + t * 1.31 + long_wave.x);
+	float c = sin(dot(p - long_wave * 0.18, vec2(7.11, -6.31)) - t * 2.58 + 1.4);
+	float mid = 1.0 - smoothstep(0.25, 0.85, pixel_m);
+	float fine = 1.0 - smoothstep(0.09, 0.38, pixel_m);
+	float gust = 0.72 + 0.28 * long_wave.x * long_wave.y;
+	return vec3(
+		(a * 0.79 - b * 0.54) * mid + c * 0.36 * fine,
+		(a * 0.36 + b * 0.83) * mid - c * 0.32 * fine,
+		(a * b * mid * 0.46 + long_wave.x * 0.30) * mid) * gust;
+}
+
+float impact_foam(vec2 p, float pixel_m) {
+	float white = 0.0;
+	for (int i = 0; i < slam_foam_count; i++) {
+		vec4 hit = slam_foam_anchors[i];
+		vec4 axis = slam_foam_axes[i];
+		float t = hit.z;
+		vec2 delta = p - hit.xy - axis.xy * t * axis.z * 0.74;
+		float radius = axis.z * (0.50 + t * 1.18);
+		float side = dot(delta, axis.xy);
+		float ahead = dot(delta, vec2(-axis.y, axis.x));
+		float r = length(vec2(side, ahead * 0.58)) / radius;
+		if (r < 1.4) {
+			float ragged = wake_noise(p / axis.z * 1.93 + vec2(float(i) * 3.17, t * 0.43));
+			float grain = wake_noise(p * (8.3 / axis.z) + axis.xy * t * 0.95);
+			grain = mix(grain, 0.5, smoothstep(0.08, 0.29, pixel_m / axis.z));
+			float flecks = smoothstep(0.24, 0.76, 0.62 * ragged + 0.38 * grain);
+			float lip = 1.0 - smoothstep(0.05, 0.29, abs(r - 0.78 + (ragged - 0.5) * 0.33));
+			float core = 1.0 - smoothstep(0.18, 0.85, r);
+			float fade = smoothstep(0.018, 0.13, t) * (1.0 - smoothstep(0.49, 2.4, t));
+			white = max(white, hit.w * fade * flecks * (0.86 * lip + 0.61 * core));
+		}
+	}
+	return min(0.89, white);
+}
+
 vec4 box_texel(int i) {
 	return texelFetch(ship_water_boxes, ivec2(i % 256, i / 256), 0);
 }
@@ -62,8 +110,10 @@ void vertex() {
 			float c = a.z * cos(psi);
 			h += c;
 			offset += dir * (a.w * s);
-			normal.xz += dir * (b.x * s);
-			normal.y += a.w * b.x * c;
+			// Suppress the shortest crests in specular normals, not in displacement.
+			float sparse = 1.0 - 0.78 * smoothstep(0.42, 1.75, b.x);
+			normal.xz += dir * (b.x * s * sparse);
+			normal.y += a.w * b.x * c * sparse;
 		}
 		VERTEX.xz += offset;
 	} else {
@@ -92,18 +142,21 @@ void fragment() {
 	float a = max(wave_count > 0 ? height_scale : amplitude, 0.0001);
 	float crest = clamp(wave_height / a * 0.5 + 0.5, 0.0, 1.0);
 	ALBEDO = mix(deep_color.rgb, shallow_color.rgb, crest * 0.6);
-	ROUGHNESS = 0.12;
-	SPECULAR = 0.5;
-	if (yard_ripple) {
-		// Только блики: фиксированный уровень воды и волны ядра прежние.
-		float r = sin(dot(world_point.xz, vec2(4.63, 1.71)) - TIME * 0.8);
-		float s = sin(dot(world_point.xz, vec2(-1.32, 3.31)) + TIME * 0.61);
-		float fade = 1.0 - smoothstep(0.18, 0.58, length(fwidth(world_point.xz)));
-		NORMAL = normalize(NORMAL + vec3(r, s, 0.0) * (0.028 * fade));
-		ALBEDO *= 1.0 + r * s * 0.024 * fade;
-		ROUGHNESS = 0.38;
-		SPECULAR = 0.25;
-	}
+	float luma = dot(ALBEDO, vec3(0.2126, 0.7152, 0.0722));
+	ALBEDO = mix(ALBEDO, luma * vec3(0.81, 1.01, 1.09), 0.16);
+	float pixel_m = length(fwidth(world_point.xz));
+	vec3 up_view = (VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz;
+	float far = 0.63 * smoothstep(14.0, 68.0, length(VERTEX));
+	float unresolved = 0.71 * smoothstep(0.70, 5.0, pixel_m);
+	NORMAL = normalize(mix(NORMAL, up_view, max(far, unresolved)));
+	float t = yard_ripple ? TIME : sim_time;
+	vec3 ripples = surface_ripples(world_point.xz, t, pixel_m);
+	vec3 world_normal_delta = vec3(ripples.x, 0.0, ripples.y)
+		* (yard_ripple ? 0.042 : 0.056);
+	NORMAL = normalize(NORMAL + (VIEW_MATRIX * vec4(world_normal_delta, 0.0)).xyz);
+	ALBEDO *= 1.0 + ripples.z * (yard_ripple ? 0.065 : 0.091);
+	ROUGHNESS = clamp((yard_ripple ? 0.33 : 0.26) + ripples.z * 0.11, 0.16, 0.48);
+	SPECULAR = yard_ripple ? 0.30 : 0.46;
 	if (!inspecting && wake_strength > 0.001 && world_point.x < wake_coast) {
 		vec2 trail = hull_wake(world_point.xz);
 		trail *= 1.0-smoothstep(wake_coast-1.6,wake_coast,world_point.x);
@@ -115,6 +168,11 @@ void fragment() {
 		float froth = prop_foam(world_point.xz) * (1.0-smoothstep(wake_coast-1.6,wake_coast,world_point.x));
 		ALBEDO = mix(ALBEDO,vec3(0.52,0.73,0.74),min(0.76,froth));
 		ROUGHNESS = mix(ROUGHNESS,0.64,froth);
+	}
+	if (!inspecting && slam_foam_count > 0) {
+		float churn = impact_foam(world_point.xz, pixel_m);
+		ALBEDO = mix(ALBEDO, vec3(0.69, 0.77, 0.76), churn);
+		ROUGHNESS = mix(ROUGHNESS, 0.68, churn);
 	}
 	METALLIC = 0.0;
 }
