@@ -3,10 +3,6 @@
 uniform bool riveted_steel = false;
 uniform float steel_wear = 0.0;
 
-float rim_distance(float v, float period) {
-	return abs(fract(v / period + 0.5) - 0.5) * period;
-}
-
 float plate_band(float distance_m, float width, float footprint) {
 	return (1.0 - smoothstep(max(width - footprint, 0.0), width + footprint, distance_m))
 		* (1.0 - smoothstep(width * 2.0, width * 8.0, footprint));
@@ -32,9 +28,14 @@ vec3 riveted_plate(vec2 p) {
 	vec2 px=max(fwidth(p),vec2(0.0001));
 	float footprint=max(px.x,px.y);
 	float seam=max(plate_band(edge.x,0.006,px.x),plate_band(edge.y,0.006,px.y));
-	float lap=max(plate_band(edge.x,0.028,px.x),plate_band(edge.y,0.028,px.y));
-	float r=min(length(vec2(edge.y-0.052,rim_distance(p.x+0.075,0.15))),
-		length(vec2(edge.x-0.052,rim_distance(p.y+0.075,0.15))));
+	float lap=max(plate_band(edge.x,0.036,px.x),plate_band(edge.y,0.036,px.y));
+	float shoulder=max(plate_band(edge.x,0.066,px.x),plate_band(edge.y,0.066,px.y));
+	// At middle distance keep the shape of the lap, not a row of false bolts.
+	float mid_lap=shoulder*smoothstep(0.013,0.061,footprint);
+	vec2 rv1=vec2((fract((p.x+0.075)/0.15+0.5)-0.5)*0.15,edge.y-0.052);
+	vec2 rv2=vec2(edge.x-0.052,(fract((p.y+0.075)/0.15+0.5)-0.5)*0.15);
+	vec2 rivet=dot(rv1,rv1)<dot(rv2,rv2)?rv1:rv2;
+	float r=length(rivet);
 	float head=plate_band(r,0.016,footprint);
 	float dome=head*sqrt(max(0.0,1.0-r*r/0.000289));
 	float contact=plate_band(r,0.022,footprint)-head;
@@ -43,10 +44,11 @@ vec3 riveted_plate(vec2 p) {
 	float grain=steel_noise(p*vec2(17.0,120.0))*(1.0-smoothstep(0.002,0.014,footprint));
 	float streak=steel_noise(p*vec2(32.0,1.3))*(1.0-smoothstep(0.008,0.05,footprint));
 	float bead=plate_band(edge.x,0.009,px.x)*(0.65+0.25*cos(390.0*p.y)*(1.0-smoothstep(0.002,0.01,footprint)));
-	float tone=1.0+variation*0.14+cloud*0.11+grain*0.13+streak*0.05
-		-seam*0.53-lap*0.095-contact*0.36+head*0.16;
-	return vec3(tone,0.008*dome+0.004*bead-0.003*seam+0.001*lap+0.0004*grain,
-		0.53+cloud*0.13+grain*0.14+variation*0.06-head*0.14);
+	float rim_light=clamp(dot(rivet,vec2(-0.62,0.78))/0.019,-0.75,0.75);
+	float tone=1.0+variation*0.18+cloud*0.10+grain*0.105+streak*0.05
+		-seam*0.45-lap*0.105-mid_lap*0.12-contact*0.39+head*(0.16+0.13*rim_light);
+	return vec3(tone,0.009*dome+0.0038*bead-0.0026*seam+0.0014*lap+0.00034*grain,
+		0.53+cloud*0.13+grain*0.14+variation*0.07-head*0.16+shoulder*0.026);
 }
 vec3 steel_cladding(vec3 base, vec3 point, vec3 local_normal,vec3 pos,float alloy,inout vec3 normal,inout float rough) {
 	vec3 w=pow(abs(local_normal),vec3(12.0));

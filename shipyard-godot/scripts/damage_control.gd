@@ -73,6 +73,7 @@ const KIND_RU := {
 
 func _ready() -> void:
 	$Sun.rotation_degrees = Vector3(-55, 35, 0)
+	trial_lighting.setup($WorldEnvironment,$Sun)
 	var resuming := not TrialSession.pending.is_empty()
 	var loaded: bool = ship.load_trial(TrialSession.pending) if resuming else _start_new()
 	TrialSession.pending = ""
@@ -382,6 +383,7 @@ func _sync_sea_mask(bind: bool = false) -> void:
 		mat.set_shader_parameter("ship_world_to_local",hull.global_transform.affine_inverse())
 
 var fittings := preload("res://scripts/bench/fixtures.gd").new()
+var trial_lighting := preload("res://scripts/trial_lighting.gd").new()
 var skin_steel: ShaderMaterial
 var initial_wear := 0.0
 var last_hit_json := ""
@@ -747,12 +749,15 @@ func _sync_ocean() -> void:
 	var mat := ocean.mesh.material as ShaderMaterial
 	var count: int = ship.wave_count()
 	_spectral = count > 0
+	var settings: Dictionary=JSON.parse_string(ship.active_weather())
+	var wetness := trial_lighting.weather(settings,_spectral)
+	if skin_steel:
+		skin_steel.set_shader_parameter("weather_wetness",wetness)
 	mat.set_shader_parameter("amplitude", p[0])
 	mat.set_shader_parameter("wavelength", p[1])
 	mat.set_shader_parameter("phase", p[2])
 	mat.set_shader_parameter("wave_count", count)
 	if _spectral:
-		var settings: Dictionary = JSON.parse_string(ship.active_weather())
 		mat.set_shader_parameter("waves_a", _uniforms(ship.wave_uniforms_a()))
 		mat.set_shader_parameter("waves_b", _uniforms(ship.wave_uniforms_b()))
 		mat.set_shader_parameter("sim_time", ship.simulation_time())

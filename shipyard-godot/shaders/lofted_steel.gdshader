@@ -2,6 +2,8 @@ shader_type spatial;
 render_mode cull_disabled;
 #include "res://shaders/riveted_plating.gdshaderinc"
 uniform bool custom_paint = false;
+// Presentation only: atmosphere does not modify the hull or its waterline.
+uniform float weather_wetness : hint_range(0.0, 1.0) = 0.0;
 uniform float hull_paint_line = 1.0;
 uniform vec4 hull_upper : source_color;
 uniform vec4 hull_lower : source_color;
@@ -27,9 +29,18 @@ void fragment() {
 	if(UV.x>0.5) base=vec3(0.35,0.39,0.43);
 	ALBEDO = steel_cladding(base,local_point,local_normal,VERTEX,UV.x,NORMAL,ROUGHNESS);
 	METALLIC = 0.36;
-	float wet=1.0-smoothstep(-0.02,0.28,world_height);
-	ROUGHNESS=mix(ROUGHNESS,0.18,wet);
-	ALBEDO*=1.0-0.24*wet;
+	float water_wet=1.0-smoothstep(-0.04,0.40,world_height);
+	vec2 sheet_uv=vec2(local_point.x+local_point.y*0.25,local_point.z);
+	float broad_run=steel_noise(sheet_uv*vec2(4.4,0.42));
+	float tight_run=steel_noise(sheet_uv*vec2(19.0,0.90));
+	float resolution=length(fwidth(sheet_uv));
+	tight_run*=1.0-smoothstep(0.016,0.075,resolution);
+	float lower=1.0-smoothstep(0.4,2.95,world_height);
+	float film=weather_wetness*(0.47+0.28*lower+0.17*broad_run+0.08*tight_run);
+	float wet=max(water_wet,film);
+	ROUGHNESS=mix(ROUGHNESS,0.30+0.05*broad_run,wet);
+	ALBEDO*=1.0-wet*(0.14-0.08*tight_run);
+	SPECULAR=mix(0.46,0.57,wet);
 	if(dent.w>0.0){
 		vec3 delta=local_point-dent.xyz;
 		float d=length(delta)/dent.w;
