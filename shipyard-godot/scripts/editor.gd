@@ -1,4 +1,6 @@
 extends Control
+const Units := preload("res://scripts/bench/length_units.gd")
+const LengthInput := preload("res://scripts/bench/length_input.gd")
 ## ПАКЕТ 011 (Фаза 3): редактор корпусов v1 + панель жизнеспособности.
 ##
 ## Принцип (AGENTS.md): GDScript не считает физику и не сериализует f64 —
@@ -56,6 +58,8 @@ var undo_stack: Array = []
 var redo_stack: Array = []
 var selected_frame: int = 0
 const SNAP_STEPS := [0.01, 0.1, 0.25, 0.5, 1.0]
+const INCH_STEPS := [Units.INCH/4,Units.INCH,Units.INCH*3,Units.INCH*6,Units.FOOT]
+var available_snaps: Array = []
 var snap_step: float = 0.25
 var snap_menu := OptionButton.new()
 var symmetry: bool = true
@@ -94,6 +98,7 @@ func _ready() -> void:
 		panel.set_corner_radius_all(5)
 		panel.set_content_margin_all(7)
 		theme.set_stylebox(state,"Button",panel)
+	Units.load_preference()
 	_build_ui()
 	if ship == null:
 		_status.text = "GDExtension не загружен: редактор недоступен (соберите shipyard-gdext)"
@@ -161,11 +166,17 @@ func _build_ui() -> void:
 	view_choice.tooltip_text="Вид редактора: чертежи, интерьер или 3D"
 	bar.add_child(view_choice)
 	view_choice.item_selected.connect(_set_mode)
-	for s in ["0.01", "0.1", "0.25", "0.5", "1.0"]:
-		snap_menu.add_item("снап " + s + " м")
-	snap_menu.select(2)
-	snap_menu.item_selected.connect(func(i: int): set_snap(SNAP_STEPS[i]))
+	_update_snap_menu()
+	snap_menu.item_selected.connect(func(i: int): set_snap(available_snaps[i]))
 	bar.add_child(snap_menu)
+	var unit_menu := OptionButton.new()
+	unit_menu.name = "EditorLengthUnits"
+	unit_menu.add_item("Метрические")
+	unit_menu.add_item("Футы и дюймы")
+	unit_menu.select(1 if Units.imperial else 0)
+	unit_menu.tooltip_text = "Единицы размеров редактора. Геометрия и сохранения не меняются."
+	unit_menu.item_selected.connect(func(i: int): _set_imperial(i==1))
+	bar.add_child(unit_menu)
 	var sym := CheckButton.new()
 	symmetry_toggle=sym
 	sym.text = "Симметрия"
@@ -269,20 +280,24 @@ func _build_ui() -> void:
 	_frame_spin.max_value = 0
 	_frame_spin.value_changed.connect(func(v: float): select_frame(int(v)))
 	frow.add_child(_frame_spin)
-	frow.add_child(_lbl("Станция X, м:"))
+	frow.add_child(_lbl("Станция X:"))
 	_station_spin = SpinBox.new()
 	_station_spin.min_value = -200.0
 	_station_spin.max_value = 200.0
 	_station_spin.step = 0.25
 	_station_spin.value_changed.connect(_on_station)
 	frow.add_child(_station_spin)
-	frow.add_child(_lbl("Обшивка, м:"))
+	_station_spin.suffix = "м"
+	LengthInput.bind(_station_spin,1.0,true)
+	frow.add_child(_lbl("Обшивка:"))
 	_plate_spin = SpinBox.new()
 	_plate_spin.min_value = 0.001
 	_plate_spin.max_value = 0.2
 	_plate_spin.step = 0.001
 	_plate_spin.value_changed.connect(_on_plate)
 	frow.add_child(_plate_spin)
+	_plate_spin.suffix = "м"
+	LengthInput.bind(_plate_spin,1.0,true)
 	frow.add_child(_lbl("Шов 0..1:"))
 	_weld_spin = SpinBox.new()
 	_weld_spin.min_value = 0.0
@@ -372,7 +387,7 @@ func _build_ui() -> void:
 	_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_view.edit_started.connect(begin_edit)
 	_view.edit_finished.connect(end_edit)
-	_view.point_dragged.connect(func(fi: int, pi: int, pos: Vector2): move_point(fi, pi, pos, false))
+	_view.point_dragged.connect(func(fi: int, pi: int, pos: Vector2, axis: int): move_point(fi, pi, pos, false, axis))
 	_view.frame_clicked.connect(select_frame)
 	_view.deck_height_dragged.connect(_deck_drag)
 	_view.trace_changed.connect(func(_count): _update_trace_panel())
@@ -531,7 +546,7 @@ func _edit_plan(edit: Dictionary) -> void:
 			"outline":
 				_status.text="Контур обновлён. Проверьте открытые проёмы перед спуском."
 			"sheet":
-				_status.text = "Лист снят. Через открытый участок может поступать вода." if edit.mm==0 else "Лист установлен · %.1f мм" % edit.mm
+				_status.text = "Лист снят. Через открытый участок может поступать вода." if edit.mm==0 else "Лист установлен · %s" % Units.length(edit.mm*0.001,0.001,1)
 			"shell_paint":
 				_status.text="Покраска листов корпуса сохранена."
 			"shell_stringers":
@@ -554,6 +569,7 @@ func _trace_spin(spin: SpinBox, minimum: float, maximum: float, value: float) ->
 	spin.step=0.01
 	spin.value=value
 	spin.suffix=" м"
+	LengthInput.bind(spin,1.0,true)
 	trace_row.add_child(spin)
 
 
@@ -625,10 +641,10 @@ func _place_profile_station(x: float) -> void:
 			_status.text="Станция за границами стапеля. Увеличьте его длину в «Габариты верфи»."
 			return
 		trace_x.value=x
-		_status.text="Первая станция: X = %.2f м. Перейдите в «Сечение», чтобы начертить контур." % x
+		_status.text="Первая станция: X = %s. Перейдите в «Сечение», чтобы начертить контур." % Units.length(x)
 	elif not hull.frames.is_empty():
 		if _on_station(x):
-			_status.text="Шпангоут №%d перенесён на X = %.2f м." % [selected_frame,x]
+			_status.text="Шпангоут №%d перенесён на X = %s." % [selected_frame,Units.length(x)]
 
 
 # ---------------- загрузка / канонический JSON ----------------
@@ -735,11 +751,32 @@ func select_frame(i: int) -> void:
 	_view.queue_redraw()
 
 
+func _set_imperial(on: bool) -> void:
+	Units.save_preference(on)
+	get_tree().call_group("editor_length_inputs", "refresh_units")
+	_update_snap_menu()
+	_view.queue_redraw()
+	bench.stage.handles.refresh_units()
+	bench.frames.curve.queue_redraw()
+	underlay.refresh_units()
+	profile_underlay.refresh_units()
+	if ship!=null and not hull.get("frames",[]).is_empty():
+		refresh_panel()
+
+
+func _update_snap_menu() -> void:
+	available_snaps.assign(INCH_STEPS if Units.imperial else SNAP_STEPS)
+	if not available_snaps.has(snap_step):
+		available_snaps.append(snap_step)
+	snap_menu.clear()
+	for step in available_snaps:
+		snap_menu.add_item("Шаг " + Units.length(step))
+	snap_menu.select(available_snaps.find(snap_step))
+
+
 func set_snap(step: float) -> void:
 	snap_step = step
-	var menu_index := SNAP_STEPS.find(step)
-	if menu_index>=0:
-		snap_menu.select(menu_index)
+	_update_snap_menu()
 	_view.snap_step = step
 	_view.queue_redraw()
 
@@ -784,7 +821,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 ## Правка точки сечения: снап к сетке (UI), симметрия — зеркальная пара
 ## (семантика mirror_starboard_half ядра). push_snapshot=false — непрерывное
 ## перетаскивание (история записывается в end_edit).
-func move_point(fi: int, pi: int, pos: Vector2, push_snapshot: bool = true) -> bool:
+func move_point(fi: int, pi: int, pos: Vector2, push_snapshot: bool = true, axis: int = -1) -> bool:
 	if ship == null:
 		return false
 	var frames: Array = hull.get("frames", [])
@@ -803,7 +840,8 @@ func move_point(fi: int, pi: int, pos: Vector2, push_snapshot: bool = true) -> b
 	var previous := canonical
 	var edit := {
 		"kind": "point", "frame": fi, "point": pi,
-		"x": np.x, "y": np.y, "symmetry": symmetry,
+		"x": sec[pi].x if axis==1 else np.x,
+		"y": sec[pi].y if axis==0 else np.y, "symmetry": symmetry,
 	}
 	var applied := _apply_edit(edit)
 	if applied and push_snapshot and previous!=canonical:
@@ -1016,13 +1054,13 @@ func refresh_panel() -> Dictionary:
 	var full_t: float = design.displacement_t / maxf(0.05, 1.0 - reserve / 100.0)
 	_set_metric("displacement", "Водоизмещение %.2f т" % design.displacement_t,
 		design.displacement_t / full_t, Color("#1565C0"))
-	_set_metric("draft", "Осадка %.3f м" % design.draft_m, design.draft_m / maxf(depth, 1e-6),
+	_set_metric("draft", "Осадка %s" % Units.length(design.draft_m,1.0,3), design.draft_m / maxf(depth, 1e-6),
 		Color("#1565C0"))
-	_set_metric("kg", "KG %.3f м" % kg, kg / maxf(depth, 1e-6), Color("#6A1B9A"))
-	_set_metric("kb", "KB %.3f м" % design.kb_m, design.kb_m / maxf(depth, 1e-6), Color("#00838F"))
-	_set_metric("bm", "BM %.3f м" % design.bm_t_m, design.bm_t_m / maxf(5.0, design.bm_t_m),
+	_set_metric("kg", "KG %s" % Units.length(kg,1.0,3), kg / maxf(depth, 1e-6), Color("#6A1B9A"))
+	_set_metric("kb", "KB %s" % Units.length(design.kb_m,1.0,3), design.kb_m / maxf(depth, 1e-6), Color("#00838F"))
+	_set_metric("bm", "BM %s" % Units.length(design.bm_t_m,1.0,3), design.bm_t_m / maxf(5.0, design.bm_t_m),
 		Color("#00838F"))
-	plan.metrics.text = "%.2f т   ·   Осадка %.2f м   ·   GM %.2f м" % [design.displacement_t, design.draft_m, design.gm_m]
+	plan.metrics.text = "%.2f т   ·   Осадка %s   ·   GM %s" % [design.displacement_t, Units.length(design.draft_m), Units.length(design.gm_m)]
 	bench.status.text = plan.metrics.text + "   ·   %d дет." % bench.part_count()
 	bench.stage.centers(design)
 	var gm: float = design.gm_m
@@ -1033,7 +1071,7 @@ func refresh_panel() -> Dictionary:
 		gm_color = LEVEL_COLORS["orange"]
 	elif gm < 0.30:
 		gm_color = LEVEL_COLORS["yellow"]
-	_set_metric("gm", "GM %.3f м" % gm, gm / maxf(3.0, gm), gm_color)
+	_set_metric("gm", "GM %s" % Units.length(gm,1.0,3), gm / maxf(3.0, gm), gm_color)
 	for c in _warnings_box.get_children():
 		c.queue_free()
 	for w in design.get("warnings", []):

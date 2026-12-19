@@ -1,4 +1,5 @@
 extends Control
+const Units := preload("res://scripts/bench/length_units.gd")
 ## ПАКЕТ 011 (Фаза 3): 2D-вид чертежа на миллиметровке, скин blueprint-lite (v6/v7).
 ## GDScript только рисует JSON чертежа и передаёт правки мыши в редактор:
 ## вся геометрия/физика — в ядре (тонкий мост, AGENTS.md).
@@ -6,7 +7,7 @@ extends Control
 
 signal edit_started()                       ## начало перетаскивания точки (undo-снимок)
 signal edit_finished()                      ## конец перетаскивания
-signal point_dragged(frame_idx: int, point_idx: int, pos: Vector2)  ## мировые coords сечения
+signal point_dragged(frame_idx: int, point_idx: int, pos: Vector2, axis: int)  ## мировые coords сечения
 signal profile_station_picked(station: float)
 signal frame_clicked(frame_idx: int)        ## выбор шпангоута кликом
 signal trace_changed(count: int)
@@ -43,6 +44,7 @@ var view_centers: Dictionary = {}
 const TRACE_POINTS := 6
 var trace_active := false
 var trace_points: Array[Vector2] = []
+var _axis_drag := preload("res://scripts/bench/axis_drag.gd").new()
 var _dragging := false
 var _drag_point: int = -1
 
@@ -86,7 +88,7 @@ func _draw() -> void:
 		elif mode==Mode.PROFILE and image and image.texture and image.shown.button_pressed:
 			var x := _to_screen(Vector2(first_profile_station,0)).x
 			draw_dashed_line(Vector2(x,26),Vector2(x,size.y-28),FRAME_COLOR,1.5,6.0)
-			draw_string(ThemeDB.fallback_font,Vector2(x+5,44),"Первая станция: %.2f м" % first_profile_station,
+			draw_string(ThemeDB.fallback_font,Vector2(x+5,44),"Первая станция: %s" % Units.length(first_profile_station),
 				HORIZONTAL_ALIGNMENT_LEFT,-1,12,FRAME_COLOR)
 		if not (mode==Mode.BODY and trace_active) and (not image or not image.texture):
 			var empty_hint := "Загрузите подложку или начертите первое сечение." if mode==Mode.BODY else "Загрузите чертёж профиля через «Подложка»."
@@ -106,12 +108,14 @@ func _draw() -> void:
 	draw_string(ThemeDB.fallback_font, Vector2(12, 20), titles[mode],
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 14, INK)
 	var hint := "ЛКМ — выбрать шпангоут, тянуть точку"
+	if mode==Mode.BODY and not frames.is_empty():
+		hint += " · Shift — по одной оси"
 	if frames.is_empty():
 		hint="ЛКМ — поставить точку сечения" if mode==Mode.BODY and trace_active else "Пустой стапель"
 	elif mode==Mode.BODY and neighbors:
-		hint="Тяните точки шпангоута №%d · соседи для сравнения" % selected_frame
+		hint="Шп. №%d · Shift — по одной оси" % selected_frame
 	draw_string(ThemeDB.fallback_font, Vector2(12, size.y - 10),
-		"%s · снап %s м · сетка в метрах" % [hint,String.num(snap_step,2)],
+		"%s · шаг %s%s" % [hint,Units.length(snap_step),"" if Units.imperial else " · сетка в метрах"],
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 11, INK)
 
 
@@ -170,7 +174,11 @@ func _to_world(s: Vector2) -> Vector2:
 func _draw_grid() -> void:
 	# Миллиметровка: мелкий шаг подбирается так, чтобы клетка была ≥ 8 px.
 	var minor := 0.1
-	for s in [0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0]:
+	var steps := [0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0]
+	if Units.imperial:
+		steps = [Units.INCH/4, Units.INCH, Units.INCH*2, Units.INCH*3, Units.INCH*6,
+			Units.FOOT, Units.FOOT*2, Units.FOOT*5, Units.FOOT*10, Units.FOOT*20, Units.FOOT*50]
+	for s in steps:
 		minor = s
 		if s * _scale >= 8.0:
 			break
@@ -188,7 +196,7 @@ func _draw_grid() -> void:
 		var b := _to_screen(Vector2(x, y1))
 		draw_line(a, b, GRID_MAJOR if is_major else GRID_MINOR, 1.0)
 		if is_major:
-			draw_string(ThemeDB.fallback_font, Vector2(a.x + 2, size.y - 24), String.num(x,2),
+			draw_string(ThemeDB.fallback_font, Vector2(a.x + 2, size.y - 24), Units.length(x) if Units.imperial else String.num(x,2),
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 9, GRID_MAJOR.darkened(0.3))
 		x += minor
 	var y := y0
@@ -198,7 +206,7 @@ func _draw_grid() -> void:
 		var b := _to_screen(Vector2(x1, y))
 		draw_line(a, b, GRID_MAJOR if is_major else GRID_MINOR, 1.0)
 		if is_major:
-			draw_string(ThemeDB.fallback_font, Vector2(4, a.y - 2), String.num(y,2),
+			draw_string(ThemeDB.fallback_font, Vector2(4, a.y - 2), Units.length(y) if Units.imperial else String.num(y,2),
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 9, GRID_MAJOR.darkened(0.3))
 		y += minor
 
@@ -323,7 +331,7 @@ func _draw_body(frames: Array) -> void:
 		var br := _to_world(size)
 		_dashed_world(Vector2(tl.x, design_draft), Vector2(br.x, design_draft), WATER_COLOR)
 		draw_string(ThemeDB.fallback_font, _to_screen(Vector2(br.x - 1.2, design_draft)) + Vector2(0, -4),
-			"ВЛ %.2f м" % design_draft, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, WATER_COLOR)
+			"ВЛ %s" % Units.length(design_draft), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, WATER_COLOR)
 
 
 func _draw_profile(frames: Array) -> void:
@@ -348,7 +356,7 @@ func _draw_profile(frames: Array) -> void:
 		var br := _to_world(size)
 		_dashed_world(Vector2(tl.x, design_draft), Vector2(br.x, design_draft), WATER_COLOR)
 		draw_string(ThemeDB.fallback_font, _to_screen(Vector2(br.x - 1.2, design_draft)) + Vector2(0, -4),
-			"ВЛ %.2f м" % design_draft, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, WATER_COLOR)
+			"ВЛ %s" % Units.length(design_draft), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, WATER_COLOR)
 
 
 func _draw_half_breadth(frames: Array) -> void:
@@ -511,7 +519,11 @@ func _gui_input(event: InputEvent) -> void:
 	elif event is InputEventMouseMotion and _deck_handle>=0:
 		deck_height_dragged.emit(active_deck,_deck_handle,_to_world(event.position).y)
 	elif event is InputEventMouseMotion and _dragging:
-		point_dragged.emit(selected_frame, _drag_point, _to_world(event.position))
+		var current := _v2(frames[selected_frame].section[_drag_point])
+		var target := _axis_drag.target(_to_world(event.position), current, event.shift_pressed,
+			symmetry and absf(current.x)<1e-9, 3.0 / _scale)
+		if not event.shift_pressed or _axis_drag.axis>=0:
+			point_dragged.emit(selected_frame, _drag_point, target, _axis_drag.axis)
 
 
 func _press(pos: Vector2, frames: Array) -> void:
@@ -537,6 +549,7 @@ func _press(pos: Vector2, frames: Array) -> void:
 				_drag_point=pi
 		if _drag_point>=0:
 			_dragging=true
+			_axis_drag.begin(_to_world(pos), _v2(f.section[_drag_point]))
 			edit_started.emit()
 			return
 		if neighbors:

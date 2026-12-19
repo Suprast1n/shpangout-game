@@ -1,4 +1,5 @@
 extends VBoxContainer
+const LengthInput := preload("res://scripts/bench/length_input.gd")
 
 signal selected(index: int)
 signal edited(edit: Dictionary)
@@ -71,6 +72,7 @@ func _ready() -> void:
 			spin.suffix="м"
 			spin.custom_minimum_size.x=100
 			row.add_child(spin)
+			LengthInput.bind(spin,1.0,true)
 			fields[spec[0]]=spin
 	fields["camber"].min_value=0.0
 	fields["thickness"].min_value=0.003
@@ -93,6 +95,7 @@ func _ready() -> void:
 		spin.suffix="м"
 		spin.custom_minimum_size.x=96.0
 		hatch_row.add_child(spin)
+		LengthInput.bind(spin,1.0,true)
 		hatch_fields[spec[0]]=spin
 	scuppers.name="DeckScuppers"
 	scuppers.text="Шпигаты в фальшбортах"

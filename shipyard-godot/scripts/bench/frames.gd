@@ -2,6 +2,7 @@ extends VBoxContainer
 ## Каркас остаётся набором обычных редактируемых профилей.
 const Grid := preload("res://scripts/bench/chunks.gd")
 const Select := preload("res://scripts/bench/selection.gd")
+const LengthInput := preload("res://scripts/bench/length_input.gd")
 var bench
 var fold: FoldableContainer
 var fields := {}
@@ -49,6 +50,7 @@ func setup(owner_bench, group: FoldableContainer) -> void:
 		spin.suffix="см"
 		spin.custom_minimum_size.x=125
 		row.add_child(spin)
+		LengthInput.bind(spin,0.01)
 		fields[spec[0]]=spin
 		spin.value_changed.connect(func(_value):refresh())
 	deck.text="Замкнуть рамы бимсами"
@@ -76,7 +78,15 @@ func setup(owner_bench, group: FoldableContainer) -> void:
 	dialog.cancel_button_text="Отмена"
 	dialog.add_button("Выпрямить",true,"reset")
 	dialog.custom_action.connect(func(_action):curve.reset())
-	dialog.add_child(curve)
+	dialog.unresizable = true
+	var content := VBoxContainer.new()
+	dialog.add_child(content)
+	curve.size_flags_vertical = SIZE_EXPAND_FILL
+	content.add_child(curve)
+	var grip := preload("res://scripts/bench/keel_resize.gd").new()
+	grip.dialog = dialog
+	grip.size_flags_horizontal = SIZE_SHRINK_BEGIN
+	content.add_child(grip)
 	keel_button.pressed.connect(func():
 		curve.configure(seed)
 		dialog.popup_centered())

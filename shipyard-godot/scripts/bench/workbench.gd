@@ -2,6 +2,8 @@ extends VBoxContainer
 ## Вся правка, включая отражённые детали и связи, — одна транзакция редактора.
 signal edit_requested(edit: Dictionary)
 signal notice(text: String)
+const Units := preload("res://scripts/bench/length_units.gd")
+const LengthInput := preload("res://scripts/bench/length_input.gd")
 const Grid := preload("res://scripts/bench/chunks.gd")
 const DriveMesh := preload("res://scripts/bench/propulsion_mesh.gd")
 const Select := preload("res://scripts/bench/selection.gd")
@@ -123,13 +125,16 @@ func _row() -> HBoxContainer:
 	sidebar.add_child(row)
 	return row
 
-func _spin(row: Control, spin: SpinBox, low: int, high: int, current: int) -> SpinBox:
+func _spin(row: Control, spin: SpinBox, low: int, high: int, current: int, metric_scale := 0.0) -> SpinBox:
 	spin.min_value = low
 	spin.max_value = high
 	spin.value = current
 	spin.custom_minimum_size.x = 78
 	spin.size_flags_horizontal = SIZE_EXPAND_FILL
 	row.add_child(spin)
+	if metric_scale>0.0:
+		spin.suffix = "см" if metric_scale==0.01 else ("м" if metric_scale==1.0 else "мм")
+		LengthInput.bind(spin,metric_scale)
 	return spin
 
 func _check(box: Control, text: String, fn: Callable) -> CheckBox:
@@ -164,10 +169,10 @@ func _ready() -> void:
 	var spacer := Control.new()
 	spacer.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	tools.add_child(spacer)
-	_label(tools,"Шаг, см")
-	_spin(tools,step,1,1000,25).value_changed.connect(change_step)
-	_label(tools,"Плоскость Z, см")
-	_spin(tools,elevation,0,100000,300).value_changed.connect(func(v):stage.plane = int(v); stage.update_grid();_update())
+	_label(tools,"Шаг")
+	_spin(tools,step,1,1000,25,0.01).value_changed.connect(change_step)
+	_label(tools,"Плоскость Z")
+	_spin(tools,elevation,0,100000,300,0.01).value_changed.connect(func(v):stage.plane = int(v); stage.update_grid();_update())
 	step.size_flags_horizontal=Control.SIZE_SHRINK_BEGIN
 	elevation.size_flags_horizontal=Control.SIZE_SHRINK_BEGIN
 	step.custom_minimum_size.x=96
@@ -185,7 +190,7 @@ func _ready() -> void:
 	mid.add_child(left)
 	left.add_child(stage)
 	stage.action.connect(_action)
-	stage.hovered.connect(func(p):coords.text="X %.2f   Y %.2f   Z %.2f м" % [p.x*0.01,p.y*0.01,p.z*0.01])
+	stage.hovered.connect(func(p):coords.text="X %s   Y %s   Z %s" % [Units.length(p.x*0.01),Units.length(p.y*0.01),Units.length(p.z*0.01)])
 	var view := HFlowContainer.new()
 	left.add_child(view)
 	_check(view,"Сетка",func(on):stage.visible_grid=on;stage.update_grid()).button_pressed = true
@@ -213,7 +218,7 @@ func _ready() -> void:
 		_update_help())
 	view.add_child(camera_mode)
 	view.add_child(coords)
-	stage.measured.connect(func(d):coords.text="%.2f × %.2f × %.2f м" % [d.x*0.01,d.y*0.01,d.z*0.01])
+	stage.measured.connect(func(d):coords.text="%s × %s × %s" % [Units.length(d.x*0.01),Units.length(d.y*0.01),Units.length(d.z*0.01)])
 	status.clip_text=true
 	help.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	left.add_child(status)
@@ -242,22 +247,22 @@ func _ready() -> void:
 	stock_menu.fit_to_longest_item=false
 	stock_menu.custom_minimum_size.x=125
 	door_gap_row = _row()
-	var gap_label := _label(door_gap_row,"Помеха двери, мм")
+	var gap_label := _label(door_gap_row,"Помеха двери")
 	gap_label.tooltip_text = "Зазор под водонепроницаемой дверью при закрытии. Деревянная дверь имеет свои щели."
-	_spin(door_gap_row,door_gap,0,200,0).step = 1
+	_spin(door_gap_row,door_gap,0,200,0,0.001).step = 1
 	door_gap_row.hide()
 	sidebar.add_child(drive_fields)
 	drive_fields.hide()
 	var dr:=HBoxContainer.new()
 	drive_fields.add_child(dr)
-	_label(dr,"Диаметр, см")
-	_spin(dr,drive_diameter,4,1500,100).value_changed.connect(func(_v):_brush())
+	_label(dr,"Диаметр")
+	_spin(dr,drive_diameter,4,1500,100,0.01).value_changed.connect(func(_v):_brush())
 	drive_fields.add_child(drive_length_row)
-	_label(drive_length_row,"Длина, см")
-	_spin(drive_length_row,drive_length,4,100000,140).value_changed.connect(func(_v):_brush())
+	_label(drive_length_row,"Длина")
+	_spin(drive_length_row,drive_length,4,100000,140,0.01).value_changed.connect(func(_v):_brush())
 	drive_fields.add_child(drive_pitch_row)
-	_label(drive_pitch_row,"Шаг, см")
-	_spin(drive_pitch_row,drive_pitch,4,2000,85).value_changed.connect(func(_v):_brush())
+	_label(drive_pitch_row,"Шаг")
+	_spin(drive_pitch_row,drive_pitch,4,2000,85,0.01).value_changed.connect(func(_v):_brush())
 	drive_fields.add_child(drive_blades_row)
 	_label(drive_blades_row,"Лопасти")
 	_spin(drive_blades_row,drive_blades,2,8,4)
@@ -275,10 +280,10 @@ func _ready() -> void:
 	_spin(heading_row,drive_tilt,-80,80,0).value_changed.connect(func(_v):_brush())
 	drive_feedback.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	drive_fields.add_child(drive_feedback)
-	_label(sidebar,"Размер по X, Y, Z  ·  см")
+	_label(sidebar,"Размер по X, Y, Z")
 	row = _row()
 	for i in 3:
-		var s := _spin(row,SpinBox.new(),1,100000,25)
+		var s := _spin(row,SpinBox.new(),1,100000,25,0.01)
 		dimensions.append(s)
 		s.value_changed.connect(func(_v):_brush())
 	row = _row()
@@ -286,8 +291,8 @@ func _ready() -> void:
 		_button(row,"↻ "+"XYZ"[k],turn.bind(k,false))
 		_button(row,"↔"+"XYZ"[k],turn.bind(k,true))
 	gauge_row = _row()
-	_label(gauge_row,"Стенка и полки, мм")
-	_spin(gauge_row,gauge,1,100,6)
+	_label(gauge_row,"Стенка и полки")
+	_spin(gauge_row,gauge,1,100,6,0.001)
 	gauge_button = _button(gauge_row,"Задать",_set_gauge)
 	gauge_row.hide()
 	load_row = _row()
@@ -331,7 +336,7 @@ func _ready() -> void:
 		_button(hull_paint_row,"Низ корпуса",_paint_hull.bind(1))
 		hull_paint_row.hide()
 	_section("Срез и симметрия")
-	_label(sidebar,"Ось     Срез            Зеркало    Центр, см")
+	_label(sidebar,"Ось     Срез            Зеркало    Центр")
 	for i in 3:
 		row = _row()
 		_label(row,"XYZ"[i])
@@ -344,18 +349,18 @@ func _ready() -> void:
 		var mirror := CheckBox.new()
 		row.add_child(mirror)
 		mirrors.append(mirror)
-		var offset := _spin(row,SpinBox.new(),-100000,100000,0)
+		var offset := _spin(row,SpinBox.new(),-100000,100000,0,0.01)
 		offset.step = 0.5
 		offsets.append(offset)
 	_section("Точная установка")
 	row = _row()
-	_label(row,"Угол X, Y, Z  ·  см")
+	_label(row,"Угол X, Y, Z")
 	position_button = _button(row,"Поставить",_position)
 	position_button.size_flags_horizontal = SIZE_EXPAND_FILL
 	position_button.tooltip_text = "Координаты нижнего угла с минимальными X и Y. В выборе меняются также размеры одной детали."
 	row = _row()
 	for k in 3:
-		origin.append(_spin(row,SpinBox.new(),-150000,300000,0))
+		origin.append(_spin(row,SpinBox.new(),-150000,300000,0,0.01))
 	_section("Свойства и связи")
 	title.placeholder_text = "Имя детали"
 	sidebar.add_child(title)
@@ -390,10 +395,10 @@ func _ready() -> void:
 		_button(history,"Отменить",_detail_history.bind(false))
 		_button(history,"Повторить",_detail_history.bind(true))
 	_section("Габариты верфи")
-	_label(sidebar,"Длина, ширина, высота  ·  м")
+	_label(sidebar,"Длина, ширина, высота")
 	row = _row()
 	for i in 3:
-		dock.append(_spin(row,SpinBox.new(),1,3000,40))
+		dock.append(_spin(row,SpinBox.new(),1,3000,40,1.0))
 	_button(sidebar,"Изменить габариты",set_bounds)
 	choose(0)
 

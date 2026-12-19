@@ -37,9 +37,9 @@ func _pair(a: String, b: String, defaults: Vector2i, minimum: Vector2i) -> void:
 		col.size_flags_horizontal=SIZE_EXPAND_FILL
 		row.add_child(col)
 		var title: String=[a,b][i]
-		bench._label(col,title)
+		bench._label(col,title.trim_suffix(", см"))
 		var spin := SpinBox.new()
-		bench._spin(col,spin,minimum[i],32 if title=="Окон на борт" else 100000,defaults[i])
+		bench._spin(col,spin,minimum[i],32 if title=="Окон на борт" else 100000,defaults[i],0.0 if title=="Окон на борт" else 0.01)
 		spin.value_changed.connect(refresh)
 		fields[title]=spin
 
@@ -51,7 +51,7 @@ func setup(host, tab: FoldableContainer) -> void:
 		layer.add_item(title)
 	layer.item_selected.connect(refresh)
 	add_child(layer)
-	bench._label(self,"Размеры в см · от плоскости Z")
+	bench._label(self,"Размеры от плоскости Z")
 	_pair("Центр X","Центр Y",Vector2i.ZERO,Vector2i(-100000,-100000))
 	_pair("Длина палубы","Ширина палубы",Vector2i(700,500),Vector2i(60,60))
 	_pair("Длина рубки","Ширина рубки",Vector2i(500,260),Vector2i(150,140))

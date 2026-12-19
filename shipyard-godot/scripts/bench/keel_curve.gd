@@ -1,5 +1,6 @@
 extends Control
 ## Высота нижней точки в долях высоты борта. Одна ручка на шпангоут.
+const Units := preload("res://scripts/bench/length_units.gd")
 var rise: Array[float] = []
 var height_m := 0.0
 var length_m := 0.0
@@ -39,9 +40,9 @@ func _draw() -> void:
 	draw_polyline(line,Color("ffb55d"),3,true)
 	for i in rise.size():
 		draw_circle(_at(i),4,Color.WHITE if i==active else Color("ffb55d"))
-	var hint := "Длина %.2f м   ·   Высота борта %.2f м" % [length_m,height_m]
+	var hint := "Длина %s   ·   Высота борта %s" % [Units.length(length_m,0.01),Units.length(height_m,0.01)]
 	if active>=0:
-		hint = "Шпангоут %d   ·   Подъём %.2f м" % [active,rise[active]*height_m]
+		hint = "Шпангоут %d   ·   Подъём %s" % [active,Units.length(rise[active]*height_m,0.01)]
 	draw_string(font,Vector2(14,size.y-12),hint,HORIZONTAL_ALIGNMENT_LEFT,-1,14)
 
 func _gui_input(event: InputEvent) -> void:

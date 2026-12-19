@@ -1,4 +1,6 @@
 extends Control
+const Units := preload("res://scripts/bench/length_units.gd")
+const LengthInput := preload("res://scripts/bench/length_input.gd")
 ## Ручки в поперечной плоскости. До отпускания ЛКМ меняется только эскиз.
 var stage
 var editor
@@ -18,7 +20,8 @@ var info := Label.new()
 var index := -1
 var mirror := -1
 var start := Vector2.ZERO
-var offset := Vector2.ZERO
+var axis_drag := preload("res://scripts/bench/axis_drag.gd").new()
+var preview_axis := -1
 var desired := Vector2.ZERO
 var frame: Dictionary
 var extrude := Button.new()
@@ -62,12 +65,13 @@ func setup(owner_editor, viewport_stage) -> void:
 	influence.step = 0.1
 	influence.max_value = 1000
 	influence.allow_greater = true
-	influence.tooltip_text = "Влияние вдоль корпуса. 0 м — только выбранный шпангоут."
+	influence.tooltip_text = "Влияние вдоль корпуса. Ноль — только выбранный шпангоут."
 	open_section.text = "В сечение"
 	open_section.tooltip_text = "Открыть выбранный шпангоут в виде «Сечение»"
 	open_section.pressed.connect(func(): editor._set_mode(0))
 	for item in [previous,focus_station,next,open_section,influence,info]:
 		tools.add_child(item)
+	LengthInput.bind(influence,1.0,true)
 	_extension_setup()
 	_station_tools()
 	info.add_theme_color_override("font_color",Color("ffda85"))
@@ -98,7 +102,7 @@ func _refresh_help() -> void:
 		editor.bench.help.text = "ЛКМ — вытянуть торец наружу и по высоте   ·   % — размер торца   ·   Esc — отменить"
 		return
 	if toggle.button_pressed:
-		editor.bench.help.text = "ЛКМ по контуру — выбрать   ·   Тяните точки   ·   Esc — отменить   ·   Шаг %.2f м   ·   Симметрия %s" % [editor.snap_step, "вкл." if editor.symmetry else "выкл."]
+		editor.bench.help.text = "ЛКМ по контуру — выбрать   ·   Shift — по одной оси   ·   Esc — отменить   ·   Шаг %s   ·   Симметрия %s" % [Units.length(editor.snap_step), "вкл." if editor.symmetry else "выкл."]
 
 func _step(delta: int) -> void:
 	editor.select_frame(station+delta)
@@ -118,7 +122,12 @@ func sync() -> void:
 	extrude.visible = previous.disabled or next.disabled
 	if not extrude.visible:
 		extrude.button_pressed = false
-	focus_station.text = "Шп. %d  ·  %.2f м  +" % [station,frame.station]
+	refresh_units()
+
+func refresh_units() -> void:
+	_refresh_help()
+	if not frame.is_empty():
+		focus_station.text = "Шп. %d  ·  %s  +" % [station,Units.length(frame.station)]
 
 func _focus_frame() -> void:
 	var box := AABB(Vector3(frame.station,frame.section[0].y,-frame.section[0].x),Vector3.ZERO)
@@ -274,7 +283,8 @@ func _begin(pixel: Vector2, hit: Vector2) -> void:
 	var p: Dictionary = frame.section[index]
 	start = pixel
 	desired = Vector2(p.x,p.y)
-	offset = desired-hit
+	axis_drag.begin(hit, desired)
+	preview_axis = -1
 	if editor.symmetry and absf(p.x)>1e-9:
 		for j in frame.section.size():
 			var q: Dictionary = frame.section[j]
@@ -300,13 +310,13 @@ func _spread() -> Array:
 		if editor.symmetry:
 			v.x = 0.0 if absf(p.x)<1e-9 else signf(p.x)*maxf(0,signf(p.x)*v.x)
 		preview[f.station] = {index:v}
-		points.append([n,index,v.x,v.y])
+		points.append([n,index,p.x if preview_axis==1 and delta.x==0.0 else v.x,p.y if preview_axis==0 and delta.y==0.0 else v.y])
 		if editor.symmetry and absf(p.x)>1e-9:
 			for j in f.section.size():
 				var q: Dictionary = f.section[j]
 				if j!=index and absf(q.x+p.x)<1e-6 and absf(q.y-p.y)<1e-6:
 					preview[f.station][j] = Vector2(-v.x,v.y)
-					points.append([n,j,-v.x,v.y])
+					points.append([n,j,q.x if preview_axis==1 and delta.x==0.0 else -v.x,q.y if preview_axis==0 and delta.y==0.0 else v.y])
 					break
 	return points
 
@@ -361,11 +371,20 @@ func handle(event: InputEvent) -> bool:
 		return true
 	var hit := Vector2(point.y,point.z)*0.01
 	var old: Dictionary = frame.section[index]
-	desired = (hit+offset).snapped(Vector2.ONE*editor.snap_step)
+	if not left:
+		var threshold: float = 3.0 * stage.extent / maxf(size.y, 1.0)
+		var raw := axis_drag.target(hit, desired, event.shift_pressed,
+			editor.symmetry and absf(old.x)<1e-9, threshold)
+		preview_axis = axis_drag.axis
+		desired = raw if event.shift_pressed and preview_axis<0 else raw.snapped(Vector2.ONE*editor.snap_step)
+		if preview_axis==0:
+			desired.y = raw.y
+		elif preview_axis==1:
+			desired.x = raw.x
 	if editor.symmetry:
 		desired.x = 0.0 if absf(old.x)<1e-9 else signf(old.x)*maxf(0,signf(old.x)*desired.x)
 	var points := _spread()
-	info.text = " Y %.2f   Z %.2f м" % [desired.x,desired.y]
+	info.text = " Y %s   Z %s" % [Units.length(desired.x),Units.length(desired.y)]
 	if left:
 		var commit := Rect2(Vector2.ZERO,size).has_point(event.position) and start.distance_to(event.position)>2.0
 		cancel()
@@ -418,6 +437,8 @@ func _field(parent: Control, caption: String, initial: float, low: float, high: 
 	field.suffix = unit
 	field.custom_minimum_size.x = 200
 	parent.add_child(field)
+	if unit in ["м","мм"]:
+		LengthInput.bind(field,1.0 if unit=="м" else 0.001,unit=="м",increment)
 	return field
 
 func _insert(direction: int) -> void:
@@ -429,7 +450,7 @@ func _insert(direction: int) -> void:
 			if absf(editor.hull.frames[i].station-x)<0.000001:
 				editor.select_frame(i)
 				_focus_frame()
-				editor._status.text = "Новый шпангоут на %.2f м. Киль и детали остались на месте." % x
+				editor._status.text = "Новый шпангоут на %s. Киль и детали остались на месте." % Units.length(x)
 				break
 
 func _reshape() -> void:
@@ -498,9 +519,9 @@ func _extension_event(event: InputEvent, left: bool) -> void:
 		for p in frame.section:
 			section.append({"x":p.x*ratio,"y":anchor.y+dz+(p.y-anchor.y)*ratio})
 		extension = {"station":frame.station+dx,"section":section}
-		info.text = " X %+.2f  Z %+.2f м" % [dx,dz]
+		info.text = " X %s  Z %s" % [Units.length(dx),Units.length(dz)]
 	else:
-		info.text = "Тяните наружу от 5 см"
+		info.text = "Тяните наружу от %s" % Units.length(0.05,0.01)
 	if left:
 		var shape := extension
 		cancel()
@@ -510,7 +531,7 @@ func _extension_event(event: InputEvent, left: bool) -> void:
 		editor._edit_plan({"kind":"local_station","frame":station,"station":shape.station,"end_section":shape.section})
 		if editor.hull.frames.size()==count+1:
 			editor.select_frame(0 if direction<0 else count)
-			editor._status.text = "Вылет %.2f м. Киль и блоки остались на месте." % absf(dx)
+			editor._status.text = "Вылет %s. Киль и блоки остались на месте." % Units.length(absf(dx))
 
 func _draw_extension() -> void:
 	if extension.is_empty():
@@ -652,7 +673,7 @@ func _sheet_input(event: InputEvent) -> bool:
 			var value: Array = editor.hull.get("sheets",{}).get(str(sheet_hit.x*11+sheet_hit.y),[])
 			var state := "сталь" if editor.hull.lofted_shell else "открыто"
 			if not value.is_empty():
-				state = "открыто" if value[1]==0 else "%s %.1f мм" % ["сталь" if value[0]==1 else "алюм.",value[1]]
+				state = "открыто" if value[1]==0 else "%s %s" % ["сталь" if value[0]==1 else "алюм.",Units.length(value[1]*0.001,0.001,1)]
 			sheet_hint.text = "Шп. %d–%d · %s" % [sheet_hit.x,sheet_hit.x+1,state]
 	return true
 

@@ -38,8 +38,8 @@ func setup(host, tab: FoldableContainer) -> void:
 			["Стенка профиля, мм",wall_mm,1,18,4],["Лист, мм",sheet_mm,1,50,6]]:
 		var row := HBoxContainer.new()
 		add_child(row)
-		bench._label(row,spec[0])
-		bench._spin(row,spec[1],spec[2],spec[3],spec[4])
+		bench._label(row,spec[0].get_slice(",",0))
+		bench._spin(row,spec[1],spec[2],spec[3],spec[4],0.001 if spec[0].ends_with("мм") else 0.01)
 	for title in ["Целый лист","Окно","Дверь","Открытый проём"]:
 		finish.add_item(title)
 	add_child(finish)
@@ -48,8 +48,8 @@ func setup(host, tab: FoldableContainer) -> void:
 			["Подоконник, см",sill,0,85],["От центра, см",offset_cm,-30000,0]]:
 		var row := HBoxContainer.new()
 		add_child(row)
-		bench._label(row,spec[0])
-		bench._spin(row,spec[1],spec[2],30000,spec[3])
+		bench._label(row,spec[0].get_slice(",",0))
+		bench._spin(row,spec[1],spec[2],30000,spec[3],0.01)
 	for title in ["Без отделки","Дерево · слева","Дерево · справа"]:
 		lining.add_item(title)
 	lining.tooltip_text="Смотрите от первой выбранной стойки ко второй."

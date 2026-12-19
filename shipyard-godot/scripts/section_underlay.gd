@@ -1,4 +1,6 @@
 extends VBoxContainer
+const Units := preload("res://scripts/bench/length_units.gd")
+const LengthInput := preload("res://scripts/bench/length_input.gd")
 
 const ProjectFileDialog := preload("res://scripts/project_file_dialog.gd")
 ## Image coordinates are pixels relative to the centre, Y down.
@@ -47,6 +49,7 @@ func setup(canvas, side := false) -> void:
 	length_m.value=1
 	length_m.suffix="м"
 	bar.add_child(length_m)
+	LengthInput.bind(length_m,1.0,true)
 	apply.text="Калибровать"
 	apply.pressed.connect(calibrate)
 	bar.add_child(apply)
@@ -83,8 +86,12 @@ func reset_tool(index := Tool.EDIT) -> void:
 	apply.disabled=true
 	var align_hint := "Отметьте точку X=0 на базовой линии профиля (нос справа)." if profile else "Нажмите на пересечение осевой и базовой линий рисунка."
 	hint.text=["Средняя кнопка — панорама. Масштаб задайте по известному отрезку.","Тяните рисунок ЛКМ. Затем включите замок.","Отметьте два конца известного отрезка на рисунке.",align_hint][tools.selected]
+	view.queue_redraw()
+	refresh_units()
+
+func refresh_units() -> void:
 	if texture and tools.selected==Tool.EDIT:
-		var scale_text := "%.4f м на 100 пикселей" % (metres*100) if calibrated else "Масштаб условный · выберите «Две точки»"
+		var scale_text := "%s на 100 пикселей" % Units.length(metres*100,1.0,4) if calibrated else "Масштаб условный · выберите «Две точки»"
 		hint.text=scale_text+"   ·   Средняя кнопка — панорама"
 	view.queue_redraw()
 
