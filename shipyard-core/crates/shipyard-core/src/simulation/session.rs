@@ -16,6 +16,8 @@ pub struct WorldRecipe {
     pub hull_resistance: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wave_drag: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub maneuvering: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

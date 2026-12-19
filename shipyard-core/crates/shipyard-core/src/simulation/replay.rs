@@ -45,6 +45,7 @@ pub enum ReplayInput {
     /// Отключить волновое поле (`world.clear_wave_field`, ПАКЕТ 010).
     ClearWaveField,
     Passing(PassingMode),
+    WindOnly { speed: f64, radians: f64 },
 }
 
 /// Вход, привязанный к тику (подаётся ДО шага с этим номером, 0-based).
@@ -105,9 +106,10 @@ impl ReplayInput {
                 return false;
             }
             ReplayInput::Sea(s) => world.sea = *s,
-            ReplayInput::WaveSpectrum(spec) => world.set_wave_field(spec.generate()),
+            ReplayInput::WaveSpectrum(spec) => world.set_spectrum(spec),
             ReplayInput::ClearWaveField => world.clear_wave_field(),
             ReplayInput::Passing(mode) => return world.set_passing(*mode),
+            ReplayInput::WindOnly { speed, radians } => return world.set_wind_only(*speed, *radians),
         }
         true
     }

@@ -74,6 +74,24 @@ fn main() {
 
     {
         use shipyard_core::hydrostatics::Vec3;
+        use shipyard_core::simulation::{Rudder, Windage};
+        use std::f64::consts::PI;
+        let wind = Windage::from_hull(&barge(),WaterPlane::upright(1.));
+        let (f, m) = wind.load(Vec3::new(0.,10.,0.),Vec3::new(-1.,0.,1.));
+        // Прямоугольная баржа: надводный борт 20×2, центр на 1 м
+        // выше и на 1 м впереди заданного ЦТ. q=61.25 Па, Cd=1.05.
+        add("Парусность", "Сила ветра на прямоугольный борт", "Н", f.y, 2572.5, 1e-8);
+        add("Парусность", "Кренящий момент бокового ветра", "Н·м", m.x, -2572.5, 1e-8);
+        let r = Rudder { center: Vec3::new(-9.,0.,0.5), span: 1., area: 2., angle: PI / 6. };
+        let force = r.force(Vec3::new(2.,0.,0.),1025.,&WaterPlane::upright(1.0));
+        // При 30° sin=1/2, нормальный коэффициент 0.790625 и qA=4100 Н.
+        add("Руль", "Нормальная сила полного пера на ходу", "Н", force.norm(), 3241.5625, 1e-8);
+        add("Руль", "Стоячая вода и нулевой ход", "Н",
+            r.force(Vec3::zeros(),1025.,&WaterPlane::upright(1.0)).norm(), 0., 1e-12);
+    }
+
+    {
+        use shipyard_core::hydrostatics::Vec3;
         use shipyard_core::wave::WaveComponent;
         use std::f64::consts::PI;
         let model = WaveDrag { length: 100., beam: 10., bow_length: 10. };

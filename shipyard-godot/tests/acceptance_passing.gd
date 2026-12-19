@@ -75,8 +75,12 @@ func exercise() -> void:
 	# максимум последующего притяжения не обязан расти при свободном сносе.
 	check(far.y<near.y*0.6 and absf(shallow.x)>absf(near.x)*1.25 and shallow.w>near.w,
 		"distance weakens suction; shoaling increases the peak load and actual drift")
-	var earlier:=original.replace(",\"wave_drag\":true","")
-	# Спокойный исходный тик имеет тот же хеш в обоих рецептах.
+	# Начальный хеш из явного legacy-загрузчика. Новая геометрия хода
+	# в старом рецепте не меняла этот хеш до первого тика.
+	var legacy_recipe: Dictionary=JSON.parse_string(original).recipe
+	check(restored.load_blueprint(legacy_recipe.blueprint_json,legacy_recipe.mass_kg,legacy_recipe.kg),
+		"create old-style trial without advancing physics")
+	var earlier: String=restored.trial_save().replace("\"breakup\":false","\"breakup\":false,\"hull_resistance\":true")
 	check(restored.load_trial(earlier),"trial saved before wave resistance stays loadable")
 	restored.set_controls(restored.trial_thrust_limit(),0.0)
 	restored.set_directed_spectrum("jonswap",8.0,50000.0,47,180.0)

@@ -590,8 +590,13 @@ func _save() -> void:
 	else:
 		trial_notice.text = "Ошибка сохранения · " + error_string(result)
 
-func _set_weather(wind: float, direction: float, seed_value: int) -> void:
-	if wind == 0.0:
+func _set_weather(wind: float, direction: float, seed_value: int, wind_only := false) -> void:
+	if wind_only:
+		if not ship.set_wind_only(wind,direction):
+			trial_notice.text="Ветер без волн доступен в новом испытании."
+			trial_notice.show()
+			return
+	elif wind == 0.0:
 		ship.clear_wave_field()
 		ship.set_calm()
 	elif not ship.set_directed_spectrum("jonswap", wind, 125000.0 if wind >= 18.0 else 50000.0, seed_value, direction):
@@ -623,7 +628,11 @@ func _sync_ocean() -> void:
 		weather_label.text = "Ветер %d м/с · Hs %.2f м\nВолны %d° · seed %s" % [
 			settings.wind, settings.height, roundi(settings.direction), settings.seed]
 	else:
-		weather_label.text = "Штиль" if p[0] == 0.0 else "Регулярная волна"
+		var air: Dictionary=JSON.parse_string(ship.active_weather())
+		if air.get("wind_only",false):
+			weather_label.text="Ветер %.0f м/с · направление %.0f°\nБез волн" % [air.wind,air.direction]
+		else:
+			weather_label.text = "Штиль" if p[0] == 0.0 else "Регулярная волна"
 
 # ---------------- построение строк консоли ----------------
 
@@ -742,6 +751,12 @@ func _update_hud() -> void:
 		var extra: float=ship.wave_drag_n()
 		if extra>0.5:
 			txt += "Встречная волна: +%.2f кН\n" % (extra*0.001)
+	var helm: PackedFloat64Array=ship.rudder_report()
+	if helm.size()==3:
+		txt += "Руль: %+.0f°  ·  Сила: %.2f кН\n" % [helm[0], helm[1]*0.001]
+	var wind: PackedFloat64Array=ship.windage_report()
+	if wind.size()==5:
+		txt += "Воздух: %.2f кН  ·  Парусность: %.0f м²\n" % [wind[2]*0.001,wind[1]]
 	for w in h.get("warnings", []):
 		txt += "[color=%s]• %s[/color]\n" % [_level_color(w.get("level", "info")), w.get("message", "")]
 	report.text = txt.strip_edges()

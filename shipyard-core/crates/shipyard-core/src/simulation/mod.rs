@@ -10,8 +10,10 @@ mod orders;
 mod passing;
 mod replay;
 mod resistance;
+mod rudder;
 mod session;
 mod wave_drag;
+mod windage;
 mod world;
 
 pub use blackbox::{BlackBox, BlackBoxEvent, BlackBoxFrame};
@@ -23,7 +25,9 @@ pub use passing::{PassingLoad, PassingMode, PassingTarget, PassingVessel};
 pub use wave_drag::WaveDrag;
 pub use replay::{record, replay, ReplayInput, ReplayLog, ReplayVerification, ScheduledInput};
 pub use resistance::HullResistance;
+pub use rudder::Rudder;
 pub use session::{TrialSave, WorldRecipe};
+pub use windage::Windage;
 pub use world::{
     Controls, Damping, HullSegment, ShipWorld, StepReport, StructuralEvent, StructureState,
 };

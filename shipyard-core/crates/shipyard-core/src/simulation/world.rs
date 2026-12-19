@@ -8,7 +8,7 @@ use super::debris::DebrisField;
 use super::orders::{Order, OrderRecord, ScheduledOrder};
 use super::{
     box_inertia, FixedClock, HullResistance, PassingLoad, PassingMode, PassingTarget, PassingVessel,
-    RigidBody6, WaveDrag,
+    RigidBody6, Rudder, WaveDrag, Windage,
 };
 use crate::error::{CoreError, Result};
 use crate::flooding::{
@@ -21,7 +21,7 @@ use crate::hydrostatics::{
     MassProperties, SeaSurface, Vec3, WaterPlane,
 };
 use crate::structure::{AnalysisReport, BeamModel, DamageKind, PointLoad};
-use crate::wave::WaveField;
+use crate::wave::{Spectrum, WaveField};
 use crate::GRAVITY;
 use nalgebra::UnitQuaternion;
 use serde::{Deserialize, Serialize};
@@ -136,6 +136,9 @@ pub struct ShipWorld {
     pub damping: Damping,
     pub hull_resistance: Option<HullResistance>,
     pub wave_drag: Option<WaveDrag>,
+    pub rudder: Option<Rudder>,
+    pub wind_world: Vec3,
+    pub windage: Option<Windage>,
     pub passing: Option<PassingVessel>,
     pub controls: Controls,
     pub rule: IntegrationRule,
@@ -245,6 +248,9 @@ impl ShipWorld {
             damping: Damping::default(),
             hull_resistance: None,
             wave_drag: None,
+            rudder: None,
+            wind_world: Vec3::zeros(),
+            windage: None,
             passing: None,
             controls: Controls::default(),
             rule,
@@ -329,6 +335,9 @@ impl ShipWorld {
             damping: Damping::default(),
             hull_resistance: None,
             wave_drag: None,
+            rudder: None,
+            wind_world: Vec3::zeros(),
+            windage: None,
             passing: None,
             controls: Controls::default(),
             rule,
@@ -912,13 +921,34 @@ impl ShipWorld {
     }
 
     /// Задать полное волновое поле (имеет приоритет над `sea`).
+    pub fn set_spectrum(&mut self, spectrum: &Spectrum) {
+        self.set_wave_field(spectrum.generate());
+        let (sin, cos) = spectrum.mean_direction.sin_cos();
+        self.wind_world = Vec3::new(cos, sin, 0.) * spectrum.wind_speed.clamp(0., 60.);
+    }
+
+    pub fn set_wind_only(&mut self, speed: f64, radians: f64) -> bool {
+        if self.windage.is_none() || !speed.is_finite() || !(0.0..=60.0).contains(&speed)
+            || !radians.is_finite()
+        {
+            return false;
+        }
+        self.clear_wave_field();
+        self.sea = SeaSurface::Calm;
+        let (sin, cos) = radians.sin_cos();
+        self.wind_world = Vec3::new(cos, sin, 0.) * speed;
+        true
+    }
+
     pub fn set_wave_field(&mut self, field: WaveField) {
+        self.wind_world = Vec3::zeros();
         self.wave_field = Some(field);
         self.last_hydro = self.hydrostatics_now();
     }
 
     /// Вернуться к упрощённой поверхности `sea` (Calm/Sine).
     pub fn clear_wave_field(&mut self) {
+        self.wind_world = Vec3::zeros();
         self.wave_field = None;
         self.last_hydro = self.hydrostatics_now();
     }
@@ -941,6 +971,47 @@ impl ShipWorld {
     pub fn enable_hull_resistance(&mut self) -> Result<()> {
         self.hull_resistance = Some(HullResistance::from_hull(&self.hull, self.plane_now())?);
         Ok(())
+    }
+
+    pub fn enable_maneuvering(&mut self) {
+        self.rudder = Some(Rudder::from_hull(&self.hull, self.draft() - self.hull.min_y()));
+        self.windage = Some(Windage::from_hull(&self.hull, self.plane_now()));
+    }
+
+    pub fn rudder_load(&self, volume: f64) -> (Vec3, Vec3) {
+        let Some(rudder) = self.rudder.filter(|_| volume > 1e-8 && self.debris.is_none()) else {
+            return (Vec3::zeros(), Vec3::zeros());
+        };
+        let arm = self.body.orientation.transform_vector(&(rudder.center - self.mass.cg()));
+        let velocity = self.body.velocity + self.body.angular_velocity.cross(&arm);
+        let local = self.body.orientation.inverse_transform_vector(&velocity);
+        let force = self.body.orientation.transform_vector(&rudder.force(local, self.rho, &self.plane_now()));
+        (force, arm.cross(&force))
+    }
+
+    pub fn windage_load(&self) -> (Vec3, Vec3) {
+        let Some(model) = self.windage.filter(|_| self.debris.is_none()) else {
+            return (Vec3::zeros(), Vec3::zeros());
+        };
+        if self.plane_now().offset > model.top + 0.25 {
+            return (Vec3::zeros(), Vec3::zeros());
+        }
+        let v = self.wind_world - Vec3::new(self.body.velocity.x, self.body.velocity.y, 0.);
+        let local = self.body.orientation.inverse_transform_vector(&v);
+        let (mut air_force, mut air_moment) = (Vec3::zeros(), Vec3::zeros());
+        // Проецируем каждую компоненту отдельно, чтобы момент точно
+        // соответствовал приложенной горизонтальной силе.
+        for axis in 0..2 {
+            let mut component = Vec3::zeros();
+            component[axis] = local[axis];
+            let (f, _) = model.load(component, self.mass.cg());
+            let mut world = self.body.orientation.transform_vector(&f);
+            world.z = 0.0;
+            let arm = self.body.orientation.transform_vector(&(model.center[axis] - self.mass.cg()));
+            air_force += world;
+            air_moment += arm.cross(&world);
+        }
+        (air_force, air_moment)
     }
 
     pub fn enable_wave_drag(&mut self) -> Result<()> {
@@ -1121,21 +1192,30 @@ impl ShipWorld {
         );
         torque += self.body.orientation.transform_vector(&damp_body);
 
-        // Тяга и руль (MVP: тяга вдоль ДП, руль даёт момент по рысканью).
+        // Тяга вдоль ДП. У старых рецептов руль по-прежнему связан с тягой.
         if self.controls.thrust_n != 0.0 {
             let dir = self
                 .body
                 .orientation
                 .transform_vector(&Vec3::new(1.0, 0.0, 0.0));
             force += dir * self.controls.thrust_n;
-            let rudder_arm = 0.25 * self.hull.length();
-            let yaw = -self.controls.thrust_n * self.controls.rudder_rad.sin() * rudder_arm;
-            torque += self
-                .body
-                .orientation
-                .transform_vector(&Vec3::new(0.0, 0.0, yaw));
+            if self.rudder.is_none() {
+                let rudder_arm = 0.25 * self.hull.length();
+                let yaw = -self.controls.thrust_n * self.controls.rudder_rad.sin() * rudder_arm;
+                torque += self.body.orientation.transform_vector(&Vec3::new(0.0, 0.0, yaw));
+            }
         }
-
+        if let Some(rudder) = self.rudder.as_mut() {
+            rudder.advance(self.controls.rudder_rad, dt);
+            let (f, m) = self.rudder_load(h.volume);
+            force += f;
+            torque += m;
+        }
+        if self.windage.is_some() {
+            let (f, m) = self.windage_load();
+            force += f;
+            torque += m;
+        }
         if self.passing.is_some() {
             let (lateral, yaw) = self.update_passing(h.volume);
             force += lateral;
@@ -1207,6 +1287,16 @@ impl ShipWorld {
         for b in self.clock.tick.to_le_bytes() {
             h ^= b as u64;
             h = h.wrapping_mul(0x100000001b3);
+        }
+        if let Some(rudder) = self.rudder {
+            h ^= rudder.angle.to_bits();
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        if self.windage.is_some() {
+            for v in [self.wind_world.x, self.wind_world.y] {
+                h ^= v.to_bits();
+                h = h.wrapping_mul(0x100000001b3);
+            }
         }
         if let Some(p) = &self.passing {
             for v in [p.start.x, p.start.y, p.forward.x, p.forward.y, p.speed, p.length,

@@ -183,6 +183,14 @@ impl ShipSim {
 
     #[func]
     fn active_weather(&self) -> GString {
+        if let Some(w) = &self.world {
+            if w.wave_field.is_none() && w.wind_world.norm() > 0.001 {
+                let degrees = w.wind_world.y.atan2(w.wind_world.x).to_degrees().rem_euclid(360.0);
+                return GString::from(serde_json::json!({
+                    "wind": w.wind_world.norm(), "direction": degrees, "wind_only": true
+                }).to_string().as_str());
+            }
+        }
         let Some(field) = self.world.as_ref().and_then(|w| w.wave_field.as_ref()) else {
             return "{}".into();
         };
@@ -216,6 +224,7 @@ impl ShipSim {
             breakup: false,
             hull_resistance,
             wave_drag: hull_resistance,
+            maneuvering: hull_resistance,
         };
         match Self::build_world(&recipe) {
             Ok(world) => {
@@ -462,6 +471,26 @@ impl ShipSim {
     }
 
     #[func]
+    fn rudder_report(&self) -> PackedFloat64Array {
+        let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else {
+            return PackedFloat64Array::new();
+        };
+        let Some(r) = w.rudder else { return PackedFloat64Array::new(); };
+        let (force, torque) = w.rudder_load(w.last_hydro.volume);
+        PackedFloat64Array::from(&[r.angle.to_degrees(), force.norm(), torque.z][..])
+    }
+
+    #[func]
+    fn windage_report(&self) -> PackedFloat64Array {
+        let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else {
+            return PackedFloat64Array::new();
+        };
+        let Some(wind) = w.windage else { return PackedFloat64Array::new(); };
+        let (force, torque) = w.windage_load();
+        PackedFloat64Array::from(&[wind.area[0], wind.area[1], force.norm(), torque.x, torque.z][..])
+    }
+
+    #[func]
     fn set_passing_trial(&mut self, mode: i64) -> bool {
         let mode = match mode {
             0 => PassingMode::Stop,
@@ -578,8 +607,17 @@ impl ShipSim {
         };
         let mut spec = Spectrum::new(m, wind_speed, fetch, seed as u64);
         spec.mean_direction = degrees.to_radians();
-        w.set_wave_field(spec.generate());
+        w.set_spectrum(&spec);
         self.record_input(ReplayInput::WaveSpectrum(spec));
+        true
+    }
+
+    #[func]
+    fn set_wind_only(&mut self, speed: f64, degrees: f64) -> bool {
+        let radians = degrees.to_radians();
+        let Some(w) = self.world.as_mut() else { return false; };
+        if !w.set_wind_only(speed, radians) { return false; }
+        self.record_input(ReplayInput::WindOnly { speed, radians });
         true
     }
 
@@ -1796,6 +1834,9 @@ impl ShipSim {
             if r.wave_drag {
                 world.enable_wave_drag().map_err(|e| format!("Сопротивление волн: {e}"))?;
             }
+        }
+        if r.maneuvering {
+            world.enable_maneuvering();
         }
         if let Some(fj) = &r.flooding_json {
             let net: FloodingNetwork =
