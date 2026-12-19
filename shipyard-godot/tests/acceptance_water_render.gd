@@ -173,4 +173,17 @@ func liner_waterline() -> bool:
 	var still := await _frame()
 	ok=_expect(_delta(still.get_pixelv(tail),visible_sea.get_pixelv(tail))<0.015,
 		"stopping the effect restores clean water with no extra geometry") and ok
+	# Отдельная струя не требует движения корпуса или следа от его хода.
+	var aft := hull.get_aabb().position.x
+	mat.set_shader_parameter("prop_origin",Vector2(aft,0))
+	mat.set_shader_parameter("prop_axis",Vector2(-1,0))
+	mat.set_shader_parameter("prop_size",Vector2(45,5))
+	mat.set_shader_parameter("prop_strength",0.85)
+	var foam := await _frame()
+	var strongest := 0.0
+	for x in range(9,24,2):
+		var pixel := Vector2i(cam.unproject_position(Vector3(aft-x,0,0)))
+		strongest=maxf(strongest,_delta(foam.get_pixelv(pixel),still.get_pixelv(pixel)))
+	ok=_expect(strongest>0.06,"propeller jet foams independently of hull movement") and ok
+	mat.set_shader_parameter("prop_strength",0.0)
 	return ok

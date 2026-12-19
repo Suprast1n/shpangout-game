@@ -62,3 +62,29 @@ vec2 hull_wake(vec2 point) {
 	float ripple=fade*(arm*0.24+second*0.34)+churn*rings*0.28;
 	return vec2(foam,ripple)*wake_strength;
 }
+
+// Струя может вспенить воду, даже когда обычного следа от хода нет.
+uniform vec2 prop_origin;
+uniform vec2 prop_axis = vec2(-1.0,0.0);
+uniform vec2 prop_size;
+uniform float prop_strength = 0.0;
+uniform float prop_time = 0.0;
+
+float prop_foam(vec2 point) {
+	vec2 relative = point - prop_origin;
+	float x = dot(relative,prop_axis);
+	float y = dot(relative,vec2(-prop_axis.y,prop_axis.x));
+	float length_m = prop_size.x;
+	float diameter = prop_size.y;
+	if (x <= 0.0 || x >= length_m || abs(y) > diameter * 3.0) {
+		return 0.0;
+	}
+	float spread = diameter * 0.62 + x * 0.057;
+	float outline = (1.0 - smoothstep(spread * 0.25,spread,abs(y)))
+		* smoothstep(0.0,diameter*0.8,x)
+		* (1.0-smoothstep(length_m*0.31,length_m,x));
+	float bubbles = wake_noise(vec2((x-prop_time*2.7)/max(diameter*0.7,0.25),y/max(diameter*0.45,0.15)));
+	float grains = wake_noise(vec2(x-prop_time*2.9,y)*3.2);
+	grains = mix(grains,0.5,smoothstep(0.16,0.52,length(fwidth(point))));
+	return prop_strength * outline * smoothstep(0.17,0.79,bubbles*0.65+0.35*grains);
+}

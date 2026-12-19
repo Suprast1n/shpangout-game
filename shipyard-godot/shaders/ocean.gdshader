@@ -111,5 +111,10 @@ void fragment() {
 		ROUGHNESS = mix(ROUGHNESS,0.61,clamp(trail.x*1.1,0.0,1.0));
 		SPECULAR *= 1.0-clamp(trail.x*0.60,0.0,0.48);
 	}
+	if (!inspecting && prop_strength > 0.001 && world_point.x < wake_coast) {
+		float froth = prop_foam(world_point.xz) * (1.0-smoothstep(wake_coast-1.6,wake_coast,world_point.x));
+		ALBEDO = mix(ALBEDO,vec3(0.52,0.73,0.74),min(0.76,froth));
+		ROUGHNESS = mix(ROUGHNESS,0.64,froth);
+	}
 	METALLIC = 0.0;
 }

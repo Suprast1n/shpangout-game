@@ -8,7 +8,7 @@ use super::debris::DebrisField;
 use super::orders::{Order, OrderRecord, ScheduledOrder};
 use super::{
     box_inertia, FixedClock, HullResistance, PassingLoad, PassingMode, PassingTarget, PassingVessel,
-    RigidBody6, Rudder, WaveDrag, Windage,
+    Propeller, PropellerSample, RigidBody6, Rudder, WaveDrag, Windage,
 };
 use crate::error::{CoreError, Result};
 use crate::flooding::{
@@ -56,7 +56,7 @@ impl Damping {
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Controls {
-    /// Тяга, Н (вдоль ДП в нос).
+    /// Тяга, Н. Для винта — задание статической тяги, прежде — фактическая сила.
     pub thrust_n: f64,
     /// Угол руля, рад (+ вправо).
     pub rudder_rad: f64,
@@ -137,6 +137,7 @@ pub struct ShipWorld {
     pub hull_resistance: Option<HullResistance>,
     pub wave_drag: Option<WaveDrag>,
     pub rudder: Option<Rudder>,
+    pub propeller: Option<Propeller>,
     pub wind_world: Vec3,
     pub windage: Option<Windage>,
     pub passing: Option<PassingVessel>,
@@ -249,6 +250,7 @@ impl ShipWorld {
             hull_resistance: None,
             wave_drag: None,
             rudder: None,
+            propeller: None,
             wind_world: Vec3::zeros(),
             windage: None,
             passing: None,
@@ -336,6 +338,7 @@ impl ShipWorld {
             hull_resistance: None,
             wave_drag: None,
             rudder: None,
+            propeller: None,
             wind_world: Vec3::zeros(),
             windage: None,
             passing: None,
@@ -978,13 +981,41 @@ impl ShipWorld {
         self.windage = Some(Windage::from_hull(&self.hull, self.plane_now()));
     }
 
+    pub fn nominal_trial_thrust(&self) -> f64 {
+        if self.hull_resistance.is_some() {
+            (0.03 * self.mass.mass).clamp(750.0, 1_800_000.0)
+        } else {
+            20_000.0
+        }
+    }
+
+    pub fn enable_propeller(&mut self) {
+        self.propeller = Some(Propeller::from_hull(
+            &self.hull, self.draft() - self.hull.min_y(), self.rho, self.nominal_trial_thrust(),
+        ));
+    }
+
+    pub fn propeller_sample(&self, volume: f64) -> PropellerSample {
+        let Some(p) = self.propeller.filter(|_| volume > 1e-8 && self.debris.is_none()) else {
+            return PropellerSample::default();
+        };
+        let arm = self.body.orientation.transform_vector(&(p.center - self.mass.cg()));
+        let velocity = self.body.velocity + self.body.angular_velocity.cross(&arm);
+        let advance = self.body.orientation.inverse_transform_vector(&velocity).x;
+        p.sample(advance, self.rho, &self.plane_now())
+    }
+
     pub fn rudder_load(&self, volume: f64) -> (Vec3, Vec3) {
         let Some(rudder) = self.rudder.filter(|_| volume > 1e-8 && self.debris.is_none()) else {
             return (Vec3::zeros(), Vec3::zeros());
         };
         let arm = self.body.orientation.transform_vector(&(rudder.center - self.mass.cg()));
         let velocity = self.body.velocity + self.body.angular_velocity.cross(&arm);
-        let local = self.body.orientation.inverse_transform_vector(&velocity);
+        let mut local = self.body.orientation.inverse_transform_vector(&velocity);
+        if let Some(propeller) = &self.propeller {
+            let jet = self.propeller_sample(volume).jet_delta;
+            local.x = propeller.rudder_inflow(local.x, rudder.span, jet);
+        }
         let force = self.body.orientation.transform_vector(&rudder.force(local, self.rho, &self.plane_now()));
         (force, arm.cross(&force))
     }
@@ -1192,8 +1223,16 @@ impl ShipWorld {
         );
         torque += self.body.orientation.transform_vector(&damp_body);
 
-        // Тяга вдоль ДП. У старых рецептов руль по-прежнему связан с тягой.
-        if self.controls.thrust_n != 0.0 {
+        // Новая тяга приложена в валу. Старый рецепт сохранён побитово.
+        if let Some(propeller) = self.propeller.as_mut() {
+            propeller.advance(self.controls.thrust_n, dt);
+            let center = propeller.center;
+            let load = self.propeller_sample(h.volume);
+            let f = self.body.orientation.transform_vector(&Vec3::new(load.thrust, 0., 0.));
+            let arm = self.body.orientation.transform_vector(&(center - self.mass.cg()));
+            force += f;
+            torque += arm.cross(&f);
+        } else if self.controls.thrust_n != 0.0 {
             let dir = self
                 .body
                 .orientation
@@ -1286,6 +1325,10 @@ impl ShipWorld {
         let mut h = self.body.state_hash();
         for b in self.clock.tick.to_le_bytes() {
             h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        if let Some(p) = self.propeller {
+            h ^= p.rps.to_bits();
             h = h.wrapping_mul(0x100000001b3);
         }
         if let Some(rudder) = self.rudder {

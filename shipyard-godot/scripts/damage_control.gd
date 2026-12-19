@@ -41,6 +41,7 @@ var flood_plan := preload("res://scripts/flood_plan.gd").new()
 var skip_ticks := 0
 var _hud_accum := 0.0
 var _trial_thrust := 20000.0
+var _prop_visual := false
 var _comp_rows: Array = []   # [{name: Label, info: Label}]
 var _open_rows: Array = []   # [{state: Label, button: Button, patch: Button, kind: String}]
 var _pump_rows: Array = []   # [{state: Label, button: Button}]
@@ -333,6 +334,28 @@ func _steel_state() -> void:
 		dent=Vector4(p[0],p[1],p[2],minf(2.5,sqrt(float(data.energy_j)/900000.0)))
 	skin_steel.set_shader_parameter("dent",dent)
 
+func _sync_prop_foam() -> void:
+	var mat := ocean.mesh.material as ShaderMaterial
+	var prop: PackedFloat64Array=ship.propeller_report()
+	if prop.size()!=10 or prop[5]<0.008:
+		if _prop_visual:
+			mat.set_shader_parameter("prop_strength",0.0)
+			_prop_visual=false
+		return
+	var axis := Vector2(prop[8],prop[9])
+	if axis.length_squared()<0.01:
+		mat.set_shader_parameter("prop_strength",0.0)
+		_prop_visual=false
+		return
+	_prop_visual=true
+	# Реверс направляет струю к носу, а не за корму.
+	mat.set_shader_parameter("prop_origin",Vector2(prop[6],prop[7]))
+	mat.set_shader_parameter("prop_axis",-axis.normalized()*signf(prop[1]))
+	mat.set_shader_parameter("prop_size",Vector2(12.0*prop[4],prop[4]))
+	mat.set_shader_parameter("prop_strength",minf(0.85,0.85*sqrt(prop[5])))
+	mat.set_shader_parameter("prop_time",ship.simulation_time())
+
+
 func _process(delta: float) -> void:
 	if has_loft_mask or sea_mask.count > 0:
 		_sync_sea_mask()
@@ -341,6 +364,7 @@ func _process(delta: float) -> void:
 		slipway.coast_x if slipway else INF)
 	if passing.menu.visible:
 		passing.update()
+	_sync_prop_foam()
 	if river_camera and river_camera.current:
 		_aim_river_camera()
 	if slipway and slipway.phase!=Slipway.Phase.AFLOAT:
@@ -757,6 +781,10 @@ func _update_hud() -> void:
 	var wind: PackedFloat64Array=ship.windage_report()
 	if wind.size()==5:
 		txt += "Воздух: %.2f кН  ·  Парусность: %.0f м²\n" % [wind[2]*0.001,wind[1]]
+	var prop: PackedFloat64Array=ship.propeller_report()
+	if prop.size()==10:
+		var drive := "Вперёд" if prop[0]>0.5 else "Назад" if prop[0]<-0.5 else "Нейтраль"
+		txt += "Винт: %s · %.0f об/мин · %+.2f кН\n" % [drive,absf(prop[0]),prop[1]*0.001]
 	for w in h.get("warnings", []):
 		txt += "[color=%s]• %s[/color]\n" % [_level_color(w.get("level", "info")), w.get("message", "")]
 	report.text = txt.strip_edges()

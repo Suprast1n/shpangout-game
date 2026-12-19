@@ -225,6 +225,7 @@ impl ShipSim {
             hull_resistance,
             wave_drag: hull_resistance,
             maneuvering: hull_resistance,
+            propeller: hull_resistance,
         };
         match Self::build_world(&recipe) {
             Ok(world) => {
@@ -439,11 +440,7 @@ impl ShipSim {
     #[func]
     fn trial_thrust_limit(&self) -> f64 {
         self.world.as_ref().map_or(20_000.0, |w| {
-            if w.hull_resistance.is_some() {
-                (0.03 * w.mass.mass).clamp(750.0, 1_800_000.0)
-            } else {
-                20_000.0
-            }
+            w.propeller.map_or_else(|| w.nominal_trial_thrust(), |p| p.max_thrust)
         })
     }
 
@@ -488,6 +485,22 @@ impl ShipSim {
         let Some(wind) = w.windage else { return PackedFloat64Array::new(); };
         let (force, torque) = w.windage_load();
         PackedFloat64Array::from(&[wind.area[0], wind.area[1], force.norm(), torque.x, torque.z][..])
+    }
+
+    #[func]
+    fn propeller_report(&self) -> PackedFloat64Array {
+        let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else {
+            return PackedFloat64Array::new();
+        };
+        let Some(p) = w.propeller else { return PackedFloat64Array::new(); };
+        let load = w.propeller_sample(w.last_hydro.volume);
+        let origin = w.origin_world() + w.body.orientation.transform_vector(&p.center);
+        let heading = w.body.orientation.transform_vector(&shipyard_core::hydrostatics::Vec3::x());
+        PackedFloat64Array::from(&[
+            60.0 * p.rps, load.thrust, load.jet_delta, load.wet, p.diameter,
+            (load.thrust.abs() / p.max_thrust).clamp(0.0, 1.0),
+            origin.x, -origin.y, heading.x, -heading.y,
+        ][..])
     }
 
     #[func]
@@ -1837,6 +1850,9 @@ impl ShipSim {
         }
         if r.maneuvering {
             world.enable_maneuvering();
+            if r.propeller {
+                world.enable_propeller();
+            }
         }
         if let Some(fj) = &r.flooding_json {
             let net: FloodingNetwork =

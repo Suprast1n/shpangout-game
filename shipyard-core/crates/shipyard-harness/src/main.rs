@@ -74,6 +74,24 @@ fn main() {
 
     {
         use shipyard_core::hydrostatics::Vec3;
+        use shipyard_core::simulation::Propeller;
+        let p = Propeller {
+            center: Vec3::new(-8.,0.,1.), diameter: 2., max_thrust: 15_744.,
+            max_rps: 2., rps: 2.,
+        };
+        let plane = WaterPlane::upright(3.);
+        // 1025 × 2² × 2⁴ × .24. При Va=2 м/с J=.5 и остаётся 70% тяги.
+        let zero = p.sample(0.,1025.,&plane);
+        add("Винт", "Статическая тяга на месте", "Н",zero.thrust,15_744.,1e-8);
+        add("Винт", "Тяга при числе поступи 0.5", "Н",p.sample(2.,1025.,&plane).thrust,11_020.8,1e-8);
+        // Площадь диска равна π м². Баланс импульса на месте даёт
+        // квадрат прироста скорости дальней струи = 2T/(ρπ).
+        add("Винт", "Скорость струи в швартовном режиме", "м/с",
+            zero.jet_delta,(30.72 / std::f64::consts::PI).sqrt(),1e-10);
+    }
+
+    {
+        use shipyard_core::hydrostatics::Vec3;
         use shipyard_core::simulation::{Rudder, Windage};
         use std::f64::consts::PI;
         let wind = Windage::from_hull(&barge(),WaterPlane::upright(1.));
