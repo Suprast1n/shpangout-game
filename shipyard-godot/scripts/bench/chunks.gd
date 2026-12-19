@@ -2,6 +2,8 @@ extends Node3D
 ## Чертёж в сантиметрах (X в нос, Y вправо, Z вверх).
 ## Блоки хранятся разреженно. Участки по 4 м обновляются независимо.
 const CHUNK := 400
+const DriveMesh := preload("res://scripts/bench/propulsion_mesh.gd")
+var drives := {}
 var meshes := {}
 var joints := {}
 var cache := {}
@@ -81,10 +83,14 @@ func sync(blocks: Array, cut: Vector3i, shell_ids := {}) -> void:
 	var buckets := {}
 	var shear := {}
 	var moving := {}
+	var machinery := {}
 	for b in blocks:
 		var low := xyz(b.at)
 		var high := (low + xyz(b.size)).min(cut)
 		if low.x >= high.x or low.y >= high.y or low.z >= high.z:
+			continue
+		if b.has("drive") and b.kind in ["propeller","shaft"]:
+			machinery[int(b.id)]=b
 			continue
 		if b.kind in ["door","hatch"]:
 			moving[int(b.id)] = [b,low,high]
@@ -161,6 +167,52 @@ func sync(blocks: Array, cut: Vector3i, shell_ids := {}) -> void:
 	for id in moving:
 		if not joints.has(id):
 			_hinge(id,moving[id])
+
+	for id in drives.keys():
+		if not machinery.has(id) or drives[id].data!=machinery[id]:
+			drives[id].root.queue_free()
+			drives.erase(id)
+	for id in machinery:
+		if not drives.has(id):
+			_add_drive(id,machinery[id])
+
+func _add_drive(id: int, b: Dictionary) -> void:
+	var config: Dictionary=b.drive
+	var size:=xyz(b.size)
+	var axis_code:=int(b.axes[0])
+	var axis:=DriveMesh.axis(b.axes,config.get("yaw_deg",0),config.get("tilt_deg",0))
+	var x:=pos(axis).normalized()
+	var y:=Vector3.UP if absf(x.dot(Vector3.UP))<0.9 else Vector3.FORWARD
+	var z:=x.cross(y).normalized()
+	y=z.cross(x)
+	var root:=Node3D.new()
+	root.name="Drive%d" % id
+	root.transform=Transform3D(Basis(x,y,z),pos(Vector3(xyz(b.at))+Vector3(size)*0.5))
+	add_child(root)
+	var part:=MeshInstance3D.new()
+	var diameter:=float(config.diameter_cm)*0.01
+	var material_drive:=StandardMaterial3D.new()
+	material_drive.albedo_color=Color(b.colors[0])
+	material_drive.metallic=0.68
+	material_drive.roughness=0.42
+	part.material_override=material_drive
+	part.mesh=DriveMesh.propeller(diameter,float(config.get("pitch_cm",0))*0.01,
+		int(config.get("blades",4)),config.get("left_hand",false)) if b.kind=="propeller" else \
+		DriveMesh.shaft(float(config.get("length_cm",size[absi(axis_code)-1]))*0.01,diameter)
+	root.add_child(part)
+	drives[id]={"root":root,"part":part,"data":b.duplicate(true)}
+
+func spin_drives(report: PackedFloat64Array, elapsed: float) -> void:
+	var spun := {}
+	for offset in range(0,report.size(),5):
+		var id:=int(report[offset])
+		var shaft:=int(report[offset+1])
+		var angle:=report[offset+2]*TAU/60.0*elapsed
+		if drives.has(id):
+			drives[id].part.rotate_x(angle)
+		if drives.has(shaft) and not spun.has(shaft):
+			drives[shaft].part.rotate_x(angle)
+			spun[shaft]=true
 
 # Единица 0,5 мм позволяет центрировать и нечётную толщину стенки.
 # Сначала строим профиль целиком, затем отсекаем его видимые части.

@@ -74,6 +74,25 @@ fn main() {
 
     {
         use shipyard_core::hydrostatics::Vec3;
+        use shipyard_core::simulation::{InstalledDrive,Propeller};
+        let propeller = Propeller {
+            center: Vec3::new(-8.,2.,1.), diameter: 2., max_thrust: 15_744.,
+            max_rps: 2., rps: 2.,
+        };
+        let drive = InstalledDrive { id: 2, shaft_id:Some(1), axis:Vec3::x(),
+            propeller, pitch_ratio:1.0,blades:4,left_hand:false };
+        let plane=WaterPlane::upright(3.);
+        let load = drive.sample(0.,1025.,&plane);
+        // Симметричное перо D=2, n=2; плечо до ДП ровно 2 м.
+        add("Движители", "Момент бортового винта при полном погружении", "Н·м",
+            propeller.center.cross(&(drive.axis*load.thrust)).z,-31_488.,1e-8);
+        let disconnected = InstalledDrive { shaft_id:None,..drive };
+        add("Движители", "Отсоединённый вал не передаёт тягу", "Н",
+            disconnected.sample(0.,1025.,&plane).thrust,0.,1e-12);
+    }
+
+    {
+        use shipyard_core::hydrostatics::Vec3;
         use shipyard_core::simulation::{AddedInertia, RigidBody6};
         let m = AddedInertia::from_hull(&barge(),&WaterPlane::upright(1.),1025.);
         let expected = 4.0 * std::f64::consts::PI * 1025.0;
@@ -446,6 +465,7 @@ fn main() {
     {
         use shipyard_core::geometry::{Block, Component, Stock, Workbench};
         let b = Block {
+            drive: None,
             id: 1,
             kind: Component::Block,
             gauge_mm: 6,
@@ -471,6 +491,7 @@ fn main() {
             ..b.clone()
         };
         let column = Block {
+            drive: None,
             id: 2,
             kind: Component::Pillar,
             at: [-5, -5, 0],

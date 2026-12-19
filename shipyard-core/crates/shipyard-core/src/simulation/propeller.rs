@@ -137,3 +137,71 @@ mod tests {
         assert_eq!(reverse.jet_delta, 0.);
     }
 }
+
+/// Установленный винт. Ось указывает направление тяги переднего хода;
+/// левое вращение меняет геометрию и вид вращения, не знак тяги.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InstalledDrive {
+    pub id: u32,
+    pub shaft_id: Option<u32>,
+    pub axis: Vec3,
+    pub propeller: Propeller,
+    pub pitch_ratio: f64,
+    pub blades: u8,
+    pub left_hand: bool,
+}
+
+impl InstalledDrive {
+    pub fn from_hull(hull: &Hull, rho: f64, nominal_n: f64) -> Option<Vec<Self>> {
+        use crate::geometry::{Component, GRID};
+        let bench = hull.workbench.as_ref()?;
+        let specs: Vec<_> = bench.blocks.iter().filter(|b| b.kind == Component::Propeller)
+            .filter_map(|b| b.drive.map(|settings| (b, settings, bench.shaft_for(b))))
+            .collect();
+        if specs.is_empty() { return None; }
+        let powered = specs.iter().filter(|(_, _, shaft)| shaft.is_some()).count().max(1);
+        let budget = nominal_n / powered as f64;
+        let mut drives: Vec<_> = specs.into_iter().map(|(b, settings, shaft)| {
+            let diameter = f64::from(settings.diameter_cm)*GRID;
+            Self {
+                id: b.id,
+                shaft_id: shaft.map(|s| s.id),
+                axis: Vec3::from(b.drive_axis()),
+                propeller: Propeller {
+                    center: Vec3::from(b.center()), diameter, max_thrust: budget,
+                    max_rps: (budget / (rho * diameter.powi(4) * K_BOLLARD)).sqrt().min(60.0),
+                    rps: 0.0,
+                },
+                pitch_ratio: (f64::from(settings.pitch_cm) / f64::from(settings.diameter_cm) / 0.85).clamp(0.35, 2.4),
+                blades: settings.blades,
+                left_hand: settings.left_hand,
+            }
+        }).collect();
+        drives.sort_by_key(|d| d.id);
+        Some(drives)
+    }
+
+    pub fn sample(&self, advance_ms: f64, rho: f64, plane: &WaterPlane) -> PropellerSample {
+        let p = self.propeller;
+        let radius = 0.5 * p.diameter;
+        let disk_z = radius * (1.0 - plane.normal.dot(&self.axis).powi(2)).max(0.0).sqrt();
+        let clearance = plane.offset - plane.normal.dot(&p.center);
+        let wet = if disk_z > 1e-9 {
+            (0.5 + clearance / (2.0 * disk_z)).clamp(0.0, 1.0)
+        } else if clearance >= 0.0 { 1.0 } else { 0.0 };
+        let n = p.rps.abs();
+        if self.shaft_id.is_none() || n < 1e-6 || wet <= 0.0 {
+            return PropellerSample { wet, ..Default::default() };
+        }
+        let j = advance_ms * p.rps.signum() / (n * p.diameter);
+        let blade_factor = 1.0 + 0.045 * (f64::from(self.blades) - 4.0);
+        let k = K_BOLLARD * blade_factor * self.pitch_ratio.sqrt()
+            * (1.0 - 0.60 * j / self.pitch_ratio).clamp(0.0, 1.28);
+        let thrust = p.rps.signum() * rho * n.powi(2) * p.diameter.powi(4) * k * wet;
+        let u = advance_ms.max(0.0);
+        let jet_delta = if thrust > 0.0 {
+            ((u*u+2.0*thrust/(rho*PI*radius*radius)).sqrt()-u).max(0.0)
+        } else { 0.0 };
+        PropellerSample { thrust, jet_delta, wet }
+    }
+}

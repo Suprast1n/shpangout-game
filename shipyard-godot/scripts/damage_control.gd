@@ -366,6 +366,8 @@ func _process(delta: float) -> void:
 	if passing.menu.visible:
 		passing.update()
 	_sync_prop_foam()
+	if ship.can_process() and not blocks.drives.is_empty():
+		blocks.spin_drives(ship.installed_drive_report(),delta)
 	if river_camera and river_camera.current:
 		_aim_river_camera()
 	if slipway and slipway.phase!=Slipway.Phase.AFLOAT:
@@ -817,6 +819,13 @@ func _update_hud() -> void:
 	var added: PackedFloat64Array=ship.added_inertia_report()
 	if added.size()==6:
 		txt += "Добавочная инерция вбок: %.1f т\n" % (added[0]*0.001)
+	if not blocks.drives.is_empty():
+		var shafts: PackedFloat64Array=ship.installed_drive_report()
+		var connected:=0
+		for i in range(0,shafts.size(),5):
+			connected+=1 if shafts[i+1]>=0 else 0
+		if not shafts.is_empty():
+			txt += "Винты на валах: %d из %d\n" % [connected,shafts.size()/5]
 	for w in h.get("warnings", []):
 		txt += "[color=%s]• %s[/color]\n" % [_level_color(w.get("level", "info")), w.get("message", "")]
 	report.text = txt.strip_edges()

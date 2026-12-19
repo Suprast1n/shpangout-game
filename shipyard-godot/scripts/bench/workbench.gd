@@ -3,8 +3,9 @@ extends VBoxContainer
 signal edit_requested(edit: Dictionary)
 signal notice(text: String)
 const Grid := preload("res://scripts/bench/chunks.gd")
+const DriveMesh := preload("res://scripts/bench/propulsion_mesh.gd")
 const Select := preload("res://scripts/bench/selection.gd")
-const TYPES := {"block":"Блок", "decor":"Декор", "door":"Дверь","window":"Окно","hatch":"Люк","stairs":"Лестница","pump":"Насос","battery":"Батарея","switch":"Кнопка","light":"Свет","valve":"Клапан","motor":"Мотор","shaft":"Вал","sensor":"Датчик","display":"Дисплей",
+const TYPES := {"block":"Блок", "decor":"Декор", "door":"Дверь","window":"Окно","hatch":"Люк","stairs":"Лестница","pump":"Насос","battery":"Батарея","switch":"Кнопка","light":"Свет","valve":"Клапан","motor":"Мотор","shaft":"Вал","propeller":"Гребной винт","sensor":"Датчик","display":"Дисплей",
 	"keel":"Киль","girder":"Балка · X","beam":"Бимс · Y","webframe":"Шпангоут · Z","pillar":"Пиллерс","solid":"Массив"}
 const PROFILES := {
 	"keel":[[1,2,3],[1200,20,30]],
@@ -13,6 +14,18 @@ const PROFILES := {
 	"webframe":[[3,1,2],[20,30,270]],
 	"pillar":[[3,2,-1],[10,10,270]]
 }
+var drive_fields:=VBoxContainer.new()
+var drive_diameter:=SpinBox.new()
+var drive_pitch:=SpinBox.new()
+var drive_length:=SpinBox.new()
+var drive_length_row:=HBoxContainer.new()
+var drive_blades:=SpinBox.new()
+var drive_hand:=CheckBox.new()
+var drive_yaw:=SpinBox.new()
+var drive_tilt:=SpinBox.new()
+var drive_feedback:=Label.new()
+var drive_blades_row:=HBoxContainer.new()
+var drive_pitch_row:=HBoxContainer.new()
 var gauge := SpinBox.new()
 var door_gap := SpinBox.new()
 var door_gap_row: HBoxContainer
@@ -230,6 +243,30 @@ func _ready() -> void:
 	gap_label.tooltip_text = "Зазор под водонепроницаемой дверью при закрытии. Деревянная дверь имеет свои щели."
 	_spin(door_gap_row,door_gap,0,200,0).step = 1
 	door_gap_row.hide()
+	sidebar.add_child(drive_fields)
+	drive_fields.hide()
+	var dr:=HBoxContainer.new()
+	drive_fields.add_child(dr)
+	_label(dr,"Диаметр, см")
+	_spin(dr,drive_diameter,4,1500,100).value_changed.connect(func(_v):_brush())
+	drive_fields.add_child(drive_length_row)
+	_label(drive_length_row,"Длина, см")
+	_spin(drive_length_row,drive_length,4,100000,140).value_changed.connect(func(_v):_brush())
+	drive_fields.add_child(drive_pitch_row)
+	_label(drive_pitch_row,"Шаг, см")
+	_spin(drive_pitch_row,drive_pitch,4,2000,85).value_changed.connect(func(_v):_brush())
+	drive_fields.add_child(drive_blades_row)
+	_label(drive_blades_row,"Лопасти")
+	_spin(drive_blades_row,drive_blades,2,8,4)
+	drive_hand.text="Левое вращение"
+	drive_fields.add_child(drive_hand)
+	var heading_row:=HBoxContainer.new()
+	drive_fields.add_child(heading_row)
+	_label(heading_row,"Поворот / наклон, °")
+	_spin(heading_row,drive_yaw,-80,80,0).value_changed.connect(func(_v):_brush())
+	_spin(heading_row,drive_tilt,-80,80,0).value_changed.connect(func(_v):_brush())
+	drive_feedback.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	drive_fields.add_child(drive_feedback)
 	_label(sidebar,"Размер по X, Y, Z  ·  см")
 	row = _row()
 	for i in 3:
@@ -310,7 +347,7 @@ func _ready() -> void:
 	position_button.tooltip_text = "Координаты нижнего угла с минимальными X и Y. В выборе меняются также размеры одной детали."
 	row = _row()
 	for k in 3:
-		origin.append(_spin(row,SpinBox.new(),0 if k==2 else -150000,300000,0))
+		origin.append(_spin(row,SpinBox.new(),-150000,300000,0))
 	_section("Свойства и связи")
 	title.placeholder_text = "Имя детали"
 	sidebar.add_child(title)
@@ -362,7 +399,7 @@ func _toggle_frames() -> void:
 
 func _select_type(i: int) -> void:
 	var kind: String = TYPES.keys()[i]
-	var reset := previous_kind in PROFILES
+	var reset := previous_kind in PROFILES or previous_kind in ["shaft","propeller"]
 	previous_kind = kind
 	type.select(i)
 	ids.clear()
@@ -373,6 +410,18 @@ func _select_type(i: int) -> void:
 		brush_axes = preset[0].duplicate()
 		for k in 3:
 			dimensions[k].value = preset[1][k]
+	if kind in ["propeller","shaft"]:
+		brush_axes=[1,2,3]
+		drive_diameter.set_value_no_signal(100 if kind=="propeller" else 24)
+		drive_length.set_value_no_signal(140)
+		drive_pitch.set_value_no_signal(85)
+		drive_blades.set_value_no_signal(4)
+		drive_hand.set_pressed_no_signal(false)
+		drive_yaw.set_value_no_signal(0)
+		drive_tilt.set_value_no_signal(0)
+		dimensions[0].set_value_no_signal(140)
+		enabled.set_pressed_no_signal(true)
+		palette.color=Color("#b79958") if kind=="propeller" else Color("#7d8992")
 	choose(0)
 
 func _position() -> void:
@@ -387,6 +436,8 @@ func _position() -> void:
 			b.at = Grid.array(Grid.xyz(b.at)+offset)
 			if group.size()==1:
 				b.size = Grid.array(stage.brush)
+				if b.kind in ["shaft","propeller"]:
+					_set_drive(b)
 		_commit(d)
 
 func _set_gauge() -> void:
@@ -400,6 +451,21 @@ func _set_gauge() -> void:
 		_commit(d)
 
 func _member_display() -> void:
+	var kind: String=TYPES.keys()[type.selected]
+	drive_fields.visible=kind in ["shaft","propeller"]
+	for field in dimensions:
+		field.editable=not drive_fields.visible
+	drive_length_row.visible=kind=="shaft"
+	drive_pitch_row.visible=kind=="propeller"
+	drive_blades_row.visible=kind=="propeller"
+	drive_hand.visible=kind=="propeller"
+	if drive_fields.visible:
+		drive_feedback.text="Вал передаёт тягу, если его конец соосен ступице."
+		if kind=="propeller":
+			drive_feedback.text="Совмести ступицу и конец вала. Настройки: «Применить»."
+			if ids.size()==1 and _find(ids[0]).get("kind","")=="propeller":
+				var connected: int=ship.design_shaft(blueprint,ids[0])
+				drive_feedback.text="Соединён с валом №%d." % connected if connected>=0 else "Нет соосного активного вала."
 	door_gap_row.visible = TYPES.keys()[type.selected]=="door" and stock_menu.selected!=1
 	gauge_row.visible = TYPES.keys()[type.selected] in PROFILES and stock_menu.selected!=1
 	gauge_button.disabled = ids.is_empty()
@@ -476,6 +542,15 @@ func _brush() -> void:
 			stage.stretch_axis = absi(brush_axes[0])-1
 		elif kind in ["solid","block","decor"]:
 			stage.stretch_axis = -1
+	if kind in ["shaft","propeller"]:
+		var axial:=absi(int(brush_axes[0]))-1
+		if mode==0 and kind=="shaft" and is_zero_approx(drive_yaw.value) and is_zero_approx(drive_tilt.value):
+			stage.stretch_axis=axial
+		var length:=drive_length.value if kind=="shaft" else ceilf(0.5*drive_diameter.value+
+			0.4*maxf(0.0,drive_pitch.value-1.6*drive_diameter.value))
+		var envelope:=DriveMesh.footprint(brush_axes,drive_yaw.value,drive_tilt.value,length,drive_diameter.value)
+		for i in 3:
+			dimensions[i].set_value_no_signal(envelope[i])
 	stage.brush = Vector3i(dimensions[0].value,dimensions[1].value,dimensions[2].value)
 	if mode==7 and clipboard.has("blocks"):
 		stage.brush = Vector3i(Select.bounds(clipboard.blocks).size)
@@ -487,6 +562,10 @@ func _ints(raw: Dictionary) -> Dictionary:
 	d.bounds = Grid.array(Grid.xyz(d.bounds))
 	for b in d.blocks:
 		b.id = int(b.id)
+		if b.has("drive"):
+			for key in ["diameter_cm","pitch_cm","blades","yaw_deg","tilt_deg","length_cm"]:
+				if b.drive.has(key):
+					b.drive[key]=int(b.drive[key])
 		if b.has("tip"):
 			b.tip=[int(b.tip[0]),int(b.tip[1])]
 		if b.has("gauge_mm"):
@@ -719,9 +798,20 @@ func turn(axis: int, flip: bool) -> void:
 		var brush := _new_block(Vector3i.ZERO)
 		Select.transform([brush],axis,flip)
 		brush_axes = brush.axes
+		if brush.kind=="propeller":
+			drive_hand.set_pressed_no_signal(brush.drive.left_hand)
 		for i in 3:
 			dimensions[i].value = brush.size[i]
 	_brush()
+
+func _set_drive(b: Dictionary) -> void:
+	b.drive={"diameter_cm":int(drive_diameter.value),"yaw_deg":int(drive_yaw.value),
+		"tilt_deg":int(drive_tilt.value)}
+	if b.kind=="shaft":
+		b.drive.length_cm=int(drive_length.value)
+	if b.kind=="propeller":
+		b.drive.merge({"pitch_cm":int(drive_pitch.value),"blades":int(drive_blades.value),
+			"left_hand":drive_hand.button_pressed})
 
 func _new_block(at: Vector3i) -> Dictionary:
 	var colors := []
@@ -732,6 +822,8 @@ func _new_block(at: Vector3i) -> Dictionary:
 	var b := {"at":Grid.array(at),"size":Grid.array(stage.brush),"id":1,"kind":TYPES.keys()[type.selected],
 		"axes":brush_axes.duplicate(),"colors":colors,"glow":lit,"material":STOCK[stock_menu.selected],
 		"active":enabled.button_pressed,"name":title.text if title.text!="" else type.text,"limit":angle.value}
+	if b.kind in ["shaft","propeller"]:
+		_set_drive(b)
 	if b.kind in PROFILES:
 		b.gauge_mm = int(gauge.value)
 	if b.kind=="door" and b.material!="wood" and door_gap.value>0:
@@ -743,6 +835,12 @@ func _place(at: Vector3i, dims := Vector3i.ZERO) -> void:
 	var fragment: Dictionary = clipboard if mode==7 else {"blocks":[_new_block(at)],"links":[]}
 	if mode==0 and dims!=Vector3i.ZERO:
 		fragment.blocks[0].size = Grid.array(dims)
+		if fragment.blocks[0].kind=="shaft":
+			var axis:=absi(int(brush_axes[0]))-1
+			fragment.blocks[0].drive.length_cm=dims[axis]
+			for i in 3:
+				if i!=axis:
+					fragment.blocks[0].size[i]=int(drive_diameter.value)
 	if fragment.is_empty() or fragment.blocks.is_empty():
 		notice.emit("Сначала скопируйте или импортируйте сборку")
 		return
@@ -770,14 +868,26 @@ func _pick_properties(b: Dictionary) -> void:
 	gauge.value = b.get("gauge_mm",6)
 	stock_menu.select(STOCK.find(b.material))
 	brush_axes = b.axes.duplicate()
+	if b.kind in ["shaft","propeller"]:
+		groups["Деталь и материал"].folded=false
+		var d: Dictionary=b.get("drive",{})
+		var side: int=(absi(int(brush_axes[0]))%3)
+		drive_length.set_value_no_signal(d.get("length_cm",b.size[absi(int(brush_axes[0]))-1]))
+		drive_yaw.set_value_no_signal(d.get("yaw_deg",0))
+		drive_tilt.set_value_no_signal(d.get("tilt_deg",0))
+		drive_diameter.set_value_no_signal(d.get("diameter_cm",b.size[side]))
+		drive_pitch.set_value_no_signal(d.get("pitch_cm",85))
+		drive_blades.set_value_no_signal(d.get("blades",4))
+		drive_hand.set_pressed_no_signal(d.get("left_hand",false))
 	for i in 3:
-		dimensions[i].value = b.size[i]
+		dimensions[i].set_value_no_signal(b.size[i])
 		origin[i].value = b.at[i]
 	title.text = b.name
 	angle.value = b.limit
 	enabled.button_pressed = b.active
 	palette.color = Color(b.colors[0])
 	glow.button_pressed = b.glow[0]
+	_brush()
 
 func _action(_button_index: int, hit: Dictionary, shift: bool) -> void:
 	if mode in [0,7]:
@@ -845,6 +955,9 @@ func apply_properties() -> void:
 			b.limit=angle.value
 			b.active=enabled.button_pressed
 			b.material=STOCK[stock_menu.selected]
+			if ids.size()==1 and b.kind in ["shaft","propeller"]:
+				b.size=Grid.array(stage.brush)
+				_set_drive(b)
 			if b.kind=="door" and b.material!="wood" and door_gap.value>0:
 				b.door_gap_mm=int(door_gap.value)
 			else:

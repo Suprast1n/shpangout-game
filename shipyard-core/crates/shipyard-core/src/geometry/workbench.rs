@@ -41,8 +41,26 @@ pub enum Component {
     Valve,
     Motor,
     Shaft,
+    Propeller,
     Sensor,
     Display,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DriveSettings {
+    pub diameter_cm: u16,
+    #[serde(default)]
+    pub pitch_cm: u16,
+    #[serde(default)]
+    pub blades: u8,
+    #[serde(default)]
+    pub yaw_deg: i16,
+    #[serde(default)]
+    pub tilt_deg: i16,
+    #[serde(default)]
+    pub length_cm: u32,
+    #[serde(default)]
+    pub left_hand: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50,6 +68,8 @@ pub struct Block {
     #[serde(default, skip_serializing_if = "upright")]
     pub tip: [i32; 2],
     pub id: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive: Option<DriveSettings>,
     pub kind: Component,
     #[serde(default = "default_gauge", skip_serializing_if = "is_default_gauge")]
     pub gauge_mm: u16,
@@ -123,7 +143,50 @@ impl Block {
     }
     /// Масса условной панели на каждый шаг толщины блока. Единая
     /// плотность для разбиения одного блока на произвольное число частей.
+    pub fn drive_axis(&self) -> [f64; 3] {
+        let d = self.drive;
+        let (sy, cy) = f64::from(d.map_or(0, |p| p.yaw_deg)).to_radians().sin_cos();
+        let (st, ct) = f64::from(d.map_or(0, |p| p.tilt_deg)).to_radians().sin_cos();
+        let mut axis = [0.0; 3];
+        for (code, weight) in self.axes.into_iter().zip([ct*cy, ct*sy, st]) {
+            if (1..=3).contains(&code.unsigned_abs()) {
+                axis[code.unsigned_abs() as usize - 1] = f64::from(code.signum()) * weight;
+            }
+        }
+        axis
+    }
+
+    pub fn drive_length(&self) -> f64 {
+        if let Some(d) = self.drive {
+            if self.kind == Component::Propeller {
+                let dia=f64::from(d.diameter_cm);
+                return (0.50*dia+0.40*(f64::from(d.pitch_cm)-1.6*dia).max(0.0)).ceil()*GRID;
+            }
+            if d.length_cm > 0 {
+                return f64::from(d.length_cm)*GRID;
+            }
+        }
+        let code = self.axes[0].unsigned_abs();
+        if (1..=3).contains(&code) { self.dimensions()[usize::from(code)-1] } else { 0.0 }
+    }
+
+    fn drive_footprint(&self, diameter_cm: u16) -> [i32; 3] {
+        let length = self.drive_length() / GRID;
+        let axis = self.drive_axis();
+        axis.map(|v| ((length*v.abs() + f64::from(diameter_cm)*(1.-v*v).max(0.).sqrt() - 1e-8).ceil() as i32).max(1))
+    }
+
     pub fn mass(&self) -> f64 {
+        if let Some(d) = self.drive {
+            let diameter = f64::from(d.diameter_cm)*GRID;
+            let density = self.material.properties().density;
+            if self.kind == Component::Shaft {
+                return std::f64::consts::PI * (diameter * 0.5).powi(2) * self.drive_length() * density;
+            }
+            if self.kind == Component::Propeller {
+                return 0.025 * diameter.powi(3) * density * (f64::from(d.blades) / 4.0);
+            }
+        }
         if self.kind == Component::Solid {
             return self.dimensions().iter().product::<f64>() * self.material.properties().density;
         }
@@ -150,7 +213,7 @@ impl Block {
             ),
             Channel::Fluid | Channel::Steam => matches!(self.kind, Pump | Valve | Motor),
             Channel::Air => matches!(self.kind, Valve | Pump),
-            Channel::Torque => matches!(self.kind, Shaft | Motor | Pump),
+            Channel::Torque => matches!(self.kind, Shaft | Propeller | Motor | Pump),
         }
     }
 }
@@ -183,20 +246,39 @@ impl Workbench {
             {
                 return Err(CoreError::Invalid("проверьте оси, цвета и угол детали"));
             }
+            if b.kind == Component::Propeller && b.drive.is_none() {
+                return Err(CoreError::Invalid("у винта нет параметров"));
+            }
+            if let Some(d) = b.drive {
+                if !matches!(b.kind, Component::Shaft | Component::Propeller)
+                    || !(4..=1500).contains(&d.diameter_cm)
+                    || (b.kind == Component::Propeller
+                        && (!(4..=2000).contains(&d.pitch_cm) || !(2..=8).contains(&d.blades)))
+                    || d.yaw_deg.unsigned_abs() > 80 || d.tilt_deg.unsigned_abs() > 80
+                    || (b.kind == Component::Shaft && !(4..=100_000).contains(&d.length_cm))
+                    || (0..3).any(|i| (i64::from(b.size[i]) - i64::from(b.drive_footprint(d.diameter_cm)[i])).abs() > 1)
+                {
+                    return Err(CoreError::Invalid("проверьте диаметр, шаг, лопасти и габарит движителя"));
+                }
+            }
             for i in 0..3 {
-                let min = if i == 2 { 0 } else { -self.bounds[i] / 2 };
+                let min = if i == 2 && b.drive.is_none() { 0 } else { -self.bounds[i] / 2 };
+                let max = if i == 2 { self.bounds[i] } else { min + self.bounds[i] };
                 let tip = i64::from(b.at[i]) + i64::from(b.tip.get(i).copied().unwrap_or_default());
                 if tip < i64::from(min)
-                    || tip + i64::from(b.size[i]) > i64::from(min + self.bounds[i])
+                    || tip + i64::from(b.size[i]) > i64::from(max)
                     || b.size[i] <= 0
                     || b.at[i] < min
                     || b.at[i]
                         .checked_add(b.size[i])
-                        .map_or(true, |v| v > min + self.bounds[i])
+                        .map_or(true, |v| v > max)
                 {
                     return Err(CoreError::Invalid("деталь выходит за границы верфи"));
                 }
             }
+        }
+        if self.blocks.iter().filter(|b| b.kind == Component::Propeller).count() > 32 {
+            return Err(CoreError::Invalid("не более 32 гребных винтов на проект"));
         }
         for post in self.blocks.iter().filter(|p| !upright(&p.tip)) {
             for other in &self.blocks {
@@ -230,6 +312,47 @@ impl Workbench {
             }
         }
         Ok(())
+    }
+
+    /// Связь соосного активного вала с винтом по месту установки. При
+    /// равных зазорах выбор по ID, независимо от порядка блоков.
+    pub fn shaft_for(&self, prop: &Block) -> Option<&Block> {
+        use crate::hydrostatics::Vec3;
+        let settings = prop.drive?;
+        if prop.kind != Component::Propeller || !prop.active {
+            return None;
+        }
+        let axis = Vec3::from(prop.drive_axis());
+        let center = Vec3::from(prop.center());
+        let mut best: Option<(f64, &Block)> = None;
+        for shaft in self.blocks.iter().filter(|b| b.kind == Component::Shaft && b.active && b.drive.is_some()) {
+            let Some(d) = shaft.drive else { continue; };
+            let line = Vec3::from(shaft.drive_axis());
+            if line.dot(&axis).abs() < 0.999 {
+                continue;
+            }
+            let half = 0.5 * shaft.drive_length();
+            let origin = Vec3::from(shaft.center());
+            let dia = f64::from(d.diameter_cm) * GRID;
+            if dia > f64::from(settings.diameter_cm) * GRID * 0.85 {
+                continue;
+            }
+            for end in [origin - line * half, origin + line * half] {
+                let delta = end - center;
+                let axial = delta.dot(&axis);
+                let lateral = (delta - axis * axial).norm();
+                if axial.abs() > 0.5 * prop.drive_length() + (0.32 * dia).max(0.06)
+                    || lateral > (0.60 * dia).clamp(0.035, 0.18)
+                {
+                    continue;
+                }
+                let gap = delta.norm_squared();
+                if best.is_none_or(|(g, b)| gap < g || (gap == g && shaft.id < b.id)) {
+                    best = Some((gap, shaft));
+                }
+            }
+        }
+        best.map(|(_, b)| b)
     }
 
     pub fn connected(&self, id: u32, channel: Channel, source: Component) -> bool {
@@ -360,6 +483,7 @@ mod tests {
             bounds: [4000, 1000, 1000],
             step_cm: 25,
             blocks: vec![Block {
+                drive: None,
                 id: 1,
                 kind: Component::Block,
                 gauge_mm: 6,
@@ -408,6 +532,7 @@ mod tests {
         let mut w = sample();
         w.blocks[0].kind = Component::Door;
         w.blocks.push(Block {
+            drive: None,
             id: 2,
             kind: Component::Decor,
             size: [5, 5, 5],
@@ -451,6 +576,7 @@ mod tests {
         });
         assert!(w.validate().is_err());
         w.blocks.push(Block {
+            drive: None,
             id: 2,
             kind: Component::Battery,
             active: true,

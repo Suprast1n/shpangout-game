@@ -12,7 +12,7 @@ pub use member::Profile;
 mod span;
 pub use span::{Finish, Span, SpanBox};
 mod workbench;
-pub use workbench::{Block, Channel, Component, Link, Workbench, GRID};
+pub use workbench::{Block, Channel, Component, DriveSettings, Link, Workbench, GRID};
 mod loft;
 mod outline;
 mod plating;

@@ -227,6 +227,7 @@ impl ShipSim {
             maneuvering: hull_resistance,
             propeller: hull_resistance,
             added_inertia: hull_resistance,
+            editable_drives: hull_resistance,
         };
         match Self::build_world(&recipe) {
             Ok(world) => {
@@ -493,6 +494,25 @@ impl ShipSim {
         let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else {
             return PackedFloat64Array::new();
         };
+        if let Some(drives) = &w.installed_drives {
+            let mut selected = None;
+            let mut thrust = 0.0;
+            let mut strongest = -1.0;
+            for drive in drives.iter().filter(|d| d.shaft_id.is_some()) {
+                let load = w.drive_sample(drive,w.last_hydro.volume);
+                thrust += load.thrust;
+                if load.thrust.abs() > strongest {
+                    strongest = load.thrust.abs();
+                    selected = Some((drive, load));
+                }
+            }
+            let Some((drive, load)) = selected else { return PackedFloat64Array::new(); };
+            let p = drive.propeller;
+            let origin = w.origin_world() + w.body.orientation.transform_vector(&p.center);
+            let heading = w.body.orientation.transform_vector(&drive.axis);
+            return PackedFloat64Array::from(&[60.0*p.rps, thrust, load.jet_delta, load.wet, p.diameter,
+                (strongest/p.max_thrust).clamp(0.0,1.0), origin.x, -origin.y, heading.x, -heading.y][..]);
+        }
         let Some(p) = w.propeller else { return PackedFloat64Array::new(); };
         let load = w.propeller_sample(w.last_hydro.volume);
         let origin = w.origin_world() + w.body.orientation.transform_vector(&p.center);
@@ -513,6 +533,33 @@ impl ShipSim {
         let comparison = a.compare(&w.body, w.mass.cg().x);
         PackedFloat64Array::from(&[a.sway_kg, a.yaw_center_kg_m2,
             comparison[0], comparison[1], comparison[2], comparison[3]][..])
+    }
+
+    /// По одному ряду на винт: ID, ID вала (−1 если нет), обороты для
+    /// изображения (с учётом руки винта), тяга и доля диска под водой.
+    #[func]
+    fn installed_drive_report(&self) -> PackedFloat64Array {
+        let mut result = PackedFloat64Array::new();
+        let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else { return result; };
+        let Some(drives) = &w.installed_drives else { return result; };
+        for d in drives {
+            let sample = w.drive_sample(d,w.last_hydro.volume);
+            for v in [f64::from(d.id),d.shaft_id.map_or(-1.,f64::from),
+                d.propeller.rps*60.0*if d.left_hand {-1.0} else {1.0},
+                sample.thrust,sample.wet] {
+                result.push(v);
+            }
+        }
+        result
+    }
+
+    #[func]
+    fn design_shaft(&self, json: GString, prop_id: i64) -> i64 {
+        Self::parse_hull(&json.to_string()).ok().and_then(|h| {
+            let bench = h.workbench?;
+            let prop = bench.blocks.iter().find(|b| i64::from(b.id) == prop_id)?;
+            bench.shaft_for(prop).map(|s| i64::from(s.id))
+        }).unwrap_or(-1)
     }
 
     #[func]
@@ -1868,6 +1915,9 @@ impl ShipSim {
         }
         if r.added_inertia {
             world.enable_added_inertia();
+        }
+        if r.editable_drives && r.propeller {
+            world.enable_installed_drives();
         }
         if let Some(fj) = &r.flooding_json {
             let net: FloodingNetwork =

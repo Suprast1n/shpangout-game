@@ -175,6 +175,7 @@ mod tests {
         hull.workbench = Some(Workbench {
             spans: vec![], bounds: [2500, 1000, 1000], step_cm: 25, links: vec![],
             blocks: vec![Block {
+                drive: None,
                 id: 1, kind: Component::Block, gauge_mm: 6, door_gap_mm: 0,
                 at: [-500, -150, 300], size: [1000, 300, 200], tip: [0; 2],
                 axes: [1, 2, 3], material: Stock::Wood,

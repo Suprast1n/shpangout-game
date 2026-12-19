@@ -7,7 +7,7 @@
 use super::debris::DebrisField;
 use super::orders::{Order, OrderRecord, ScheduledOrder};
 use super::{
-    box_inertia, AddedInertia, FixedClock, HullResistance, PassingLoad, PassingMode, PassingTarget, PassingVessel,
+    box_inertia, AddedInertia, FixedClock, HullResistance, InstalledDrive, PassingLoad, PassingMode, PassingTarget, PassingVessel,
     Propeller, PropellerSample, RigidBody6, Rudder, WaveDrag, Windage,
 };
 use crate::error::{CoreError, Result};
@@ -138,6 +138,7 @@ pub struct ShipWorld {
     pub wave_drag: Option<WaveDrag>,
     pub rudder: Option<Rudder>,
     pub propeller: Option<Propeller>,
+    pub installed_drives: Option<Vec<InstalledDrive>>,
     pub added_inertia: Option<AddedInertia>,
     pub wind_world: Vec3,
     pub windage: Option<Windage>,
@@ -252,6 +253,7 @@ impl ShipWorld {
             wave_drag: None,
             rudder: None,
             propeller: None,
+            installed_drives: None,
             added_inertia: None,
             wind_world: Vec3::zeros(),
             windage: None,
@@ -341,6 +343,7 @@ impl ShipWorld {
             wave_drag: None,
             rudder: None,
             propeller: None,
+            installed_drives: None,
             added_inertia: None,
             wind_world: Vec3::zeros(),
             windage: None,
@@ -1010,6 +1013,23 @@ impl ShipWorld {
         ));
     }
 
+    pub fn enable_installed_drives(&mut self) {
+        self.installed_drives = InstalledDrive::from_hull(&self.hull, self.rho, self.nominal_trial_thrust());
+        if self.installed_drives.is_some() {
+            self.propeller = None;
+        }
+    }
+
+    pub fn drive_sample(&self, drive: &InstalledDrive, volume: f64) -> PropellerSample {
+        if volume <= 1e-8 || self.debris.is_some() {
+            return PropellerSample::default();
+        }
+        let arm = self.body.orientation.transform_vector(&(drive.propeller.center - self.mass.cg()));
+        let velocity = self.body.velocity + self.body.angular_velocity.cross(&arm);
+        let advance = self.body.orientation.inverse_transform_vector(&velocity).dot(&drive.axis);
+        drive.sample(advance, self.rho, &self.plane_now())
+    }
+
     pub fn propeller_sample(&self, volume: f64) -> PropellerSample {
         let Some(p) = self.propeller.filter(|_| volume > 1e-8 && self.debris.is_none()) else {
             return PropellerSample::default();
@@ -1030,6 +1050,18 @@ impl ShipWorld {
         if let Some(propeller) = &self.propeller {
             let jet = self.propeller_sample(volume).jet_delta;
             local.x = propeller.rudder_inflow(local.x, rudder.span, jet);
+        }
+        if let Some(drives) = &self.installed_drives {
+            let base = local.x;
+            for d in drives.iter().filter(|d| d.axis.x > 0.85) {
+                let separation = d.propeller.center - rudder.center;
+                let down = separation.dot(&d.axis);
+                let lateral = (separation - d.axis * down).norm();
+                if down > 0.0 && lateral < 0.60 * d.propeller.diameter + 0.10 * down {
+                    let jet = self.drive_sample(d,volume).jet_delta;
+                    local.x = local.x.max(d.propeller.rudder_inflow(base,rudder.span,jet));
+                }
+            }
         }
         let force = self.body.orientation.transform_vector(&rudder.force(local, self.rho, &self.plane_now()));
         (force, arm.cross(&force))
@@ -1239,7 +1271,22 @@ impl ShipWorld {
         torque += self.body.orientation.transform_vector(&damp_body);
 
         // Новая тяга приложена в валу. Старый рецепт сохранён побитово.
-        if let Some(propeller) = self.propeller.as_mut() {
+        if let Some(drives) = self.installed_drives.as_mut() {
+            let nominal = (0.03 * self.mass.mass).clamp(750.0, 1_800_000.0);
+            let order = (self.controls.thrust_n / nominal).clamp(-0.5, 1.0);
+            for drive in drives.iter_mut().filter(|d| d.shaft_id.is_some()) {
+                drive.propeller.advance(order * drive.propeller.max_thrust, dt);
+            }
+            if let Some(drives) = &self.installed_drives {
+                for drive in drives.iter().filter(|d| d.shaft_id.is_some()) {
+                    let load = self.drive_sample(drive, h.volume);
+                    let f = self.body.orientation.transform_vector(&(drive.axis * load.thrust));
+                    let arm = self.body.orientation.transform_vector(&(drive.propeller.center - self.mass.cg()));
+                    force += f;
+                    torque += arm.cross(&f);
+                }
+            }
+        } else if let Some(propeller) = self.propeller.as_mut() {
             propeller.advance(self.controls.thrust_n, dt);
             let center = propeller.center;
             let load = self.propeller_sample(h.volume);
@@ -1346,6 +1393,16 @@ impl ShipWorld {
             for v in [a.sway_kg, a.center_x, a.yaw_center_kg_m2] {
                 h ^= v.to_bits();
                 h = h.wrapping_mul(0x100000001b3);
+            }
+        }
+        if let Some(drives) = &self.installed_drives {
+            h ^= drives.len() as u64;
+            h = h.wrapping_mul(0x100000001b3);
+            for d in drives {
+                for v in [u64::from(d.id), d.shaft_id.map_or(0,u64::from), d.propeller.rps.to_bits()] {
+                    h ^= v;
+                    h = h.wrapping_mul(0x100000001b3);
+                }
             }
         }
         if let Some(p) = self.propeller {

@@ -52,6 +52,8 @@ static func transform(blocks: Array, axis: int, flip: bool) -> void:
 	var axis_a := axis if flip else (axis+1)%3
 	var axis_b := axis if flip else (axis+2)%3
 	for b in blocks:
+		if flip and b.kind=="propeller" and b.has("drive"):
+			b.drive.left_hand=not b.drive.get("left_hand",false)
 		var lo := Grid.xyz(b.at)
 		if b.has("tip"):
 			if flip:

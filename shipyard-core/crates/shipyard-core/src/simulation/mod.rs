@@ -25,7 +25,7 @@ pub use clock::FixedClock;
 pub use debris::DebrisField;
 pub use orders::{Order, OrderRecord, ScheduledOrder};
 pub use passing::{PassingLoad, PassingMode, PassingTarget, PassingVessel};
-pub use propeller::{Propeller, PropellerSample};
+pub use propeller::{InstalledDrive, Propeller, PropellerSample};
 pub use wave_drag::WaveDrag;
 pub use replay::{record, replay, ReplayInput, ReplayLog, ReplayVerification, ScheduledInput};
 pub use resistance::HullResistance;
