@@ -297,61 +297,107 @@ func _exit_tree() -> void:
 	if active:
 		Input.mouse_mode = previous_mouse
 
+const SPAWN_POINTS := [Vector2(0.5,0.5),Vector2(0.25,0.5),Vector2(0.75,0.5),
+	Vector2(0.5,0.25),Vector2(0.5,0.75),Vector2(0.25,0.25),Vector2(0.75,0.75),
+	Vector2(0.1,0.5),Vector2(0.9,0.5),Vector2(0.25,0.75),Vector2(0.75,0.25)]
+
+
+func _board_top() -> float:
+	var top := _skin.get_aabb().end.y if _skin else 0.0
+	for mesh: Mesh in profiled_meshes:
+		if mesh:
+			top=maxf(top,mesh.get_aabb().end.y)
+	for p in _parts:
+		var low: Vector3i=Grid.xyz(p.at)
+		var high: Vector3i=low+Grid.xyz(p.size)
+		top=maxf(top,Grid.pos(Vector3(high)).y)
+	if span_model:
+		for contact in span_model.contacts:
+			for point: Vector3 in contact.points:
+				top=maxf(top,point.y)
+	if deck_model:
+		for point: Vector3 in deck_model.rail_faces:
+			top=maxf(top,point.y)
+	return top+HEIGHT+1.0
+
+
 func _spawn() -> bool:
 	var space := get_world_3d().direct_space_state
 	var query := PhysicsShapeQueryParameters3D.new()
 	query.collision_mask = WALK_LAYER
 	query.shape = capsule
-	var uv_points := [Vector2(0.5,0.5),Vector2(0.25,0.5),Vector2(0.75,0.5),
-		Vector2(0.5,0.25),Vector2(0.5,0.75),Vector2(0.25,0.25),Vector2(0.75,0.75)]
-	var decks: Array = profiled_decks.duplicate()
-	if preferred_deck>=0 and preferred_deck<decks.size():
-		decks=[decks[preferred_deck]]
-	else:
-		decks.sort_custom(func(a: Dictionary,b: Dictionary):return a.edge_z[1]>b.edge_z[1])
-	for d in decks:
-		for uv in uv_points:
-			var x := lerpf(d.x[0]+RADIUS+0.03,d.x[1]-RADIUS-0.03,uv.x)
-			var d_idx := profiled_decks.find(d)
-			var span := Vector2(-0.5*d.width,0.5*d.width)
-			if deck_model:
-				span=deck_model.span_at(d_idx,x,d.width)
-			var free_width := span.y-span.x-2.0*(RADIUS+0.03)
-			if free_width <= 0.0:
+	var ray := PhysicsRayQueryParameters3D.new()
+	ray.collision_mask=WALK_LAYER
+	var selected := preferred_deck>=0 and preferred_deck<profiled_decks.size()
+	# Верхние площадки верстака и профилированные палубы участвуют в одном
+	# поиске. Явно выбранная в редакторе палуба остаётся отдельной командой.
+	var surfaces: Array[Dictionary]=[]
+	for i in profiled_decks.size():
+		if (selected and i!=preferred_deck) or profiled_meshes[i]==null:
+			continue
+		surfaces.append({"deck":i,"height":profiled_meshes[i].get_aabb().end.y})
+	if not selected:
+		for i in mini(128,deck_candidates.size()):
+			surfaces.append({"box":deck_candidates[i],"height":deck_candidates[i].end.y})
+		surfaces.sort_custom(func(a: Dictionary,b: Dictionary):return a.height>b.height)
+	var overhead := _board_top() if not selected else 0.0
+	for surface in surfaces:
+		for uv: Vector2 in SPAWN_POINTS:
+			var foot: Vector3
+			if surface.has("deck"):
+				foot=_profile_foot(surface.deck,uv)
+			else:
+				var box: AABB=surface.box
+				var inset:=RADIUS+0.03
+				foot=Vector3(lerpf(box.position.x+inset,box.end.x-inset,uv.x),box.end.y,
+					lerpf(box.position.z+inset,box.end.z-inset,uv.y))
+			if not foot.is_finite():
 				continue
-			var z: float = -(0.5*(span.x+span.y)+free_width*(0.5-float(uv.y)))
-			var key:=DeckSurface.hatch_id(d_idx)
-			if deck_model and deck_model.hatches.has(key) and deck_model.hatches[key].open:
-				var h: Dictionary=d.hatch
-				if x>h.x[0]-RADIUS and x<h.x[1]+RADIUS and -z>h.y[0]-RADIUS and -z<h.y[1]+RADIUS:
-					continue
-			var height_at_foot := DeckSurface.height(d,x,-z)
-			if d.get("follow_hull",false):
-				var t := clampf(2.0*(-z-span.x)/(span.y-span.x)-1.0,-1.0,1.0)
-				height_at_foot=DeckSurface.edge_height(d,x)+d.camber*(1.0-t*t)
-			var foot := Vector3(x,height_at_foot+0.04,z)
-			if _try_foot(space,query,foot):
-				return true
-	# При явно выбранной палубе не высаживаем на другую незаметно.
-	if preferred_deck>=0 and preferred_deck<profiled_decks.size():
-		return false
-	# Точки берём из реальных верхних граней. Не телепортируем в другой корпус
-	# или в координату по умолчанию, если палубу некуда поставить.
-	for i in mini(128,deck_candidates.size()):
-		var deck := deck_candidates[i]
-		var inset := Vector3(RADIUS+0.025,0.,RADIUS+0.025)
-		for uv in uv_points:
-			var foot := Vector3(
-				lerpf(deck.position.x+inset.x,deck.end.x-inset.x,uv.x), deck.end.y+0.025,
-				lerpf(deck.position.z+inset.z,deck.end.z-inset.z,uv.y))
-			if _try_foot(space,query,foot):
+			# Ищем реальную поверхность. Открытый люк, ступень или декор
+			# над палубой не должны отправить игрока внутрь обшивки.
+			# Для выбранной нижней палубы зондируем только её уровень.
+			ray.from=to_global(Vector3(foot.x,foot.y+0.24 if selected else overhead,foot.z))
+			ray.to=to_global(foot-Vector3.UP*0.24)
+			var hit:=space.intersect_ray(ray)
+			if hit.is_empty():
+				continue
+			var surface_point:=to_local(hit.position)
+			var up:=global_basis.orthonormalized().y
+			if absf(surface_point.y-foot.y)>0.20 or hit.normal.dot(up)<0.55:
+				continue
+			if _try_foot(space,query,surface_point+Vector3.UP*0.055):
 				return true
 	return false
 
+
+func _profile_foot(index: int, uv: Vector2) -> Vector3:
+	var d: Dictionary=profiled_decks[index]
+	var x:=lerpf(d.x[0]+RADIUS+0.03,d.x[1]-RADIUS-0.03,uv.x)
+	var span:=Vector2(-0.5*d.width,0.5*d.width)
+	if deck_model:
+		span=deck_model.span_at(index,x,d.width)
+	var free_width:=span.y-span.x-2.0*(RADIUS+0.03)
+	if free_width<=0.0:
+		return Vector3(INF,INF,INF)
+	var z: float=-(0.5*(span.x+span.y)+free_width*(0.5-uv.y))
+	var key:=DeckSurface.hatch_id(index)
+	if deck_model and deck_model.hatches.has(key) and deck_model.hatches[key].open:
+		var h: Dictionary=d.hatch
+		if x>h.x[0]-RADIUS and x<h.x[1]+RADIUS and -z>h.y[0]-RADIUS and -z<h.y[1]+RADIUS:
+			return Vector3(INF,INF,INF)
+	var height_at_foot:=DeckSurface.height(d,x,-z)
+	if d.get("follow_hull",false):
+		var t:=clampf(2.0*(-z-span.x)/(span.y-span.x)-1.0,-1.0,1.0)
+		height_at_foot=DeckSurface.edge_height(d,x)+d.camber*(1.0-t*t)
+	return Vector3(x,height_at_foot,z)
+
+
 func _try_foot(space: PhysicsDirectSpaceState3D, query: PhysicsShapeQueryParameters3D, foot: Vector3) -> bool:
-	query.transform = Transform3D(global_basis.orthonormalized(),to_global(foot + Vector3.UP*HEIGHT/2.))
+	var basis := global_basis.orthonormalized()
+	query.transform=Transform3D(basis,to_global(foot+Vector3.UP*HEIGHT/2.0))
 	if not space.intersect_shape(query,1).is_empty():
 		return false
+	actor.up_direction=basis.y
 	actor.position = foot
 	actor.rotation.y = -PI/2.
 	actor.velocity = Vector3.ZERO
