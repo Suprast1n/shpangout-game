@@ -61,11 +61,12 @@ func _process(_delta: float) -> void:
 	if inspector and target:
 		center = target.to_global(inspect_bounds.get_center())
 		var screen := get_viewport().get_visible_rect().size
-		var sidebar := minf(inspector.size.x+16,screen.x*0.6) if inspector.visible else 0.0
+		var sidebar := minf(inspector.size.x+16,screen.x*0.6) if inspector.is_visible_in_tree() else 0.0
+		var avoid_right := inspector.get_global_rect().get_center().x>=screen.x*0.5
 		var span := maxf(1.0,inspect_bounds.size.length())
 		radius = span*1.5
 		size = span*inspect_zoom*maxf(0.65,1.12*screen.y/maxf(1,screen.x-sidebar))
-		h_offset = size*sidebar*0.5/maxf(1,screen.y)
+		h_offset = size*sidebar*0.5/maxf(1,screen.y)*(1.0 if avoid_right else -1.0)
 		v_offset = size*0.035
 	var cp := cos(pitch)
 	var offset := Vector3(cp * cos(yaw), sin(pitch), cp * sin(yaw)) * radius

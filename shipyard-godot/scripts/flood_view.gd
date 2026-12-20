@@ -114,13 +114,16 @@ func _toggle(on: bool) -> void:
 	balance.hide()
 	trial.hull.material_override=shell_material if on else original
 	trial.blocks.inspect_shell(painted if on else null)
-	trial.ocean.mesh.material.set_shader_parameter("inspecting",on)
+	trial.sea_material.set_shader_parameter("inspecting",on)
 	trial.get_node("Camera").inspect(bounds,trial.dcc if on else null)
 	if on:
 		strength_visible=trial.strength_panel.visible
 	trial.strength_panel.visible=false if on else strength_visible
-	trial.get_node("HUD/Panel").visible=not on
-	panel.position.x=16 if on else 394
+	trial.overview_panel.visible=not on
+	if trial.voyage_panels:
+		trial.voyage_panels.queue_layout()
+	else:
+		panel.position.x=16 if on else 394
 	_sync_mode()
 	if on:
 		trial._update_hud()

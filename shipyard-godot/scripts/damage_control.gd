@@ -9,6 +9,8 @@ extends Node3D
 
 @onready var ship: Node3D = $Ship
 @onready var hull: MeshInstance3D = $Ship/Hull
+@onready var overview_panel: PanelContainer = $HUD/Panel
+@onready var help_label: Label = $HUD/Panel/VBox/Help
 @onready var report: RichTextLabel = $HUD/Panel/VBox/Report
 @onready var state_label: Label = $HUD/Panel/VBox/State
 @onready var ocean: MeshInstance3D = $Ocean
@@ -39,6 +41,9 @@ var harbor: Node3D
 var bar_trial: Node3D
 var _storm_bar := false
 var _trial_column: VBoxContainer
+var _voyage_controls: PanelContainer
+const VoyagePanels := preload("res://scripts/voyage_panels.gd")
+var voyage_panels: VoyagePanels
 var river_camera: Camera3D
 var river_trial_view := CheckButton.new()
 var yard_trial_walk := Button.new()
@@ -298,7 +303,7 @@ func _setup_slipway(design: Dictionary, resuming := false) -> void:
 			inertia_button.hide()
 		_free_sail_instruments(false)
 		free_sail.details.toggled.connect(_free_sail_instruments)
-		$HUD/Panel/VBox/Help.text="↑/↓ — держать тягу · ←/→ — руль · End — стоп
+		help_label.text="↑/↓ — держать тягу · ←/→ — руль · End — стоп
 WASD — ручное управление · F — на борт · N — вечер
 G — прогулка по верфи · P — пауза · F11 — в редактор"
 	slipway.back_requested.connect(_back_from_slipway)
@@ -405,6 +410,15 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 		chart_button.pressed.connect(_toggle_chart.bind(true))
 		_trial_column.add_child(chart_button)
 		slipway.status.text+=" · M — карта"
+		voyage_panels=VoyagePanels.new()
+		add_child(voyage_panels)
+		voyage_panels.setup()
+		voyage_panels.register("overview","Сводка",overview_panel,374.0)
+		voyage_panels.register("voyage","Рейс",_voyage_controls,360.0,0.0,0.72)
+		voyage_panels.register("helm","Управление",helm_station.panel,306.0)
+		voyage_panels.register("strength","Приборы",strength_panel,364.0,0.43)
+		voyage_panels.register("damage","Живучесть",dcc,584.0,0.71)
+		help_label.text+="\nH — скрыть или вернуть панели"
 	add_child(river_camera)
 	var length := maxf(box.size.x,4.0)
 	var base := slipway.rest_world.origin
@@ -482,7 +496,9 @@ func _free_sail_instruments(detailed: bool) -> void:
 	report.custom_minimum_size.y=184.0 if detailed else 0.0
 	report.fit_content=not detailed
 	report.scroll_active=detailed
-	$HUD/Panel.offset_bottom=380.0 if detailed else 16.0
+	overview_panel.reset_size()
+	if voyage_panels:
+		voyage_panels.queue_layout()
 	_update_hud()
 
 
@@ -790,6 +806,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			_back_from_slipway()
 		return
 	if free_sail and event is InputEventKey and event.pressed and not event.echo and not event.ctrl_pressed:
+		if voyage_panels and (event.physical_keycode==KEY_H or event.keycode==KEY_H):
+			voyage_panels.toggle_clean()
+			get_viewport().set_input_as_handled()
+			return
 		if event.physical_keycode==KEY_N or event.keycode==KEY_N:
 			_set_dusk(not trial_lighting.dusk)
 			get_viewport().set_input_as_handled()
@@ -912,12 +932,13 @@ func _style_panel(panel: PanelContainer) -> void:
 
 func _build_trial_controls() -> void:
 	var panel := PanelContainer.new()
-	_style_panel($HUD/Panel)
+	_style_panel(overview_panel)
 	_style_panel(dcc)
 	_style_panel(panel)
 	panel.position = Vector2(394, 16)
 	panel.custom_minimum_size.x = 270
 	$HUD.add_child(panel)
+	_voyage_controls=panel
 	var column := VBoxContainer.new()
 	panel.add_child(column)
 	_trial_column=column
@@ -985,7 +1006,7 @@ func _build_trial_controls() -> void:
 	weather_dialog.weather_selected.connect(_set_weather)
 	if TrialSession.mode == "comparison":
 		row.hide()
-		$HUD/Panel/VBox/Help.text = "P — время · F — на борт · V — вода внутри\nEsc — меню · мышь — орбита и масштаб"
+		help_label.text = "P — время · F — на борт · V — вода внутри\nEsc — меню · мышь — орбита и масштаб"
 		comparison = preload("res://scripts/door_comparison.gd").new()
 		column.add_child(comparison)
 		comparison.mount(self)
@@ -1194,6 +1215,9 @@ func _sync_helm_station() -> void:
 	helm_station.sync(slipway.phase==Slipway.Phase.AFLOAT and not slipway.walk.active and not ship.is_broken(),
 		onboard.active,nautical_chart!=null and nautical_chart.visible,ship.forward_water_speed(),
 		ship.rudder_report(),ship.can_process(),_manual_helm_order)
+	if voyage_panels:
+		voyage_panels.sync(slipway.phase==Slipway.Phase.AFLOAT and not slipway.walk.active
+			and (nautical_chart==null or not nautical_chart.visible),onboard.active)
 
 
 func _update_hud() -> void:

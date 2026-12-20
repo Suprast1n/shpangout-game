@@ -154,7 +154,7 @@ func _order(index: int) -> void:
 
 
 func mouse_rudder() -> float:
-	if not visible or _deck:
+	if not visible or _deck or not panel.is_visible_in_tree():
 		return 0.0
 	return WHEEL_LIMIT*(float(starboard.button_pressed)-float(port.button_pressed))
 
@@ -162,6 +162,7 @@ func mouse_rudder() -> float:
 func sync(afloat: bool, on_deck: bool, chart: bool, own_speed: float, actual: PackedFloat64Array, running: bool,
 	manual_order: int) -> void:
 	visible=afloat and not chart
+	panel.visible=visible
 	if not visible:
 		return
 	var independent: bool=_telegraph!=null and _telegraph.active
@@ -185,4 +186,5 @@ func sync(afloat: bool, on_deck: bool, chart: bool, own_speed: float, actual: Pa
 	var degrees:=roundi(absf(dial.angle))
 	rudder_readout.text="Нет руля" if not dial.available else ("Прямо" if degrees==0 else "%s %d°" % [
 		"Лево" if dial.angle<0.0 else "Право",degrees])
-	panel.reset_size()
+	if not panel.get_parent() is Container:
+		panel.reset_size()

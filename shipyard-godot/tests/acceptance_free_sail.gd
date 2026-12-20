@@ -99,12 +99,79 @@ func run() -> void:
 	slip._process(slip.duration)
 	check(trial.ship.can_process() and slip.phase==2,"ordinary stern-first launch hands the hull to ShipSim")
 	var helm=trial.helm_station
+	var layout=trial.voyage_panels
+	layout.settings_path="user://acceptance_voyage_panels.cfg"
+	DirAccess.remove_absolute(layout.settings_path)
+	layout.load_settings()
+	await tree.process_frame
+	await tree.process_frame
+	# У headless окно обычно 64×64; проверяем раскладку в игровом масштабе.
+	tree.root.content_scale_size=Vector2i(1280,720)
+	tree.root.content_scale_mode=Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
+	await tree.process_frame
 	await tree.process_frame
 	var viewport:=tree.root.get_visible_rect().size
-	var helm_box: Rect2=helm.panel.get_global_rect()
+	var wheel_frame: Control=layout.entries.helm.frame
+	var helm_box: Rect2=wheel_frame.get_global_rect()
 	check(helm.visible and trial.telegraph.get_parent()==helm.split_mount
-		and absf(helm_box.end.x-viewport.x+16.0)<1.5 and absf(helm_box.end.y-viewport.y+16.0)<1.5,
+		and absf(helm_box.end.x-viewport.x+layout.EDGE)<1.5 and absf(helm_box.end.y-viewport.y+layout.EDGE)<1.5,
 		"helm, telegraph and speed are anchored together at bottom right")
+	trial.ship.process_mode=Node.PROCESS_MODE_DISABLED
+	var snapshot: String=trial.ship.trial_save()
+	var voyage_frame: Control=layout.entries.voyage.frame
+	var start_panel:=voyage_frame.position
+	layout.toggle_fold("voyage")
+	check(voyage_frame.visible and not layout.entries.voyage.body.visible,
+		"a panel folds without hiding its drag handle")
+	layout.toggle_fold("voyage")
+	var drag:=InputEventMouseButton.new()
+	drag.button_index=MOUSE_BUTTON_LEFT
+	drag.pressed=true
+	drag.global_position=start_panel+Vector2(45.0,12.0)
+	layout._title_input(drag,"voyage")
+	var motion:=InputEventMouseMotion.new()
+	# Справа от исходного места может не быть пространства в небольшом окне.
+	motion.position=drag.global_position+Vector2(-74.0,44.0)
+	layout._input(motion)
+	drag.pressed=false
+	layout._input(drag)
+	await tree.process_frame
+	var user_position:=voyage_frame.position
+	check(user_position.distance_to(start_panel)>20.0,"dragging the title moves the whole panel")
+	layout.toggle_fold("voyage")
+	layout.toggle_hidden("overview")
+	layout.entries.voyage.placed=false
+	layout.entries.voyage.folded=false
+	layout.entries.overview.hidden=false
+	layout.load_settings()
+	await tree.process_frame
+	await tree.process_frame
+	check(layout.entries.voyage.placed and layout.entries.voyage.folded and not layout.entries.overview.frame.visible,
+		"position, folded and hidden states are loaded from settings")
+	layout.toggle_fold("voyage")
+	await tree.process_frame
+	check(voyage_frame.position.distance_to(user_position)<1.5,"the saved position restores when the panel reopens")
+	key(trial,KEY_H)
+	check(layout.clean and not wheel_frame.visible and not voyage_frame.visible and not layout.toolbar.visible,
+		"H removes every panel from the view")
+	key(trial,KEY_H)
+	check(not layout.clean and wheel_frame.visible and voyage_frame.visible and not layout.entries.overview.frame.visible,
+		"H restores context without unhiding a panel the player hid")
+	layout.restore_all()
+	await tree.process_frame
+	check(layout.entries.overview.frame.visible and not layout.entries.voyage.placed
+		and voyage_frame.position.distance_to(start_panel)<1.5,"reset restores the original layout")
+	check(snapshot==trial.ship.trial_save(),"HUD changes do not modify physics or replay inputs")
+	DirAccess.remove_absolute(layout.settings_path)
+	trial.ship.process_mode=Node.PROCESS_MODE_INHERIT
+	if trial.ship.has_flooding():
+		trial.inside.button.button_pressed=true
+		await tree.process_frame
+		check(not layout.entries.overview.frame.visible and voyage_frame.position.distance_to(start_panel)<1.5,
+			"flood inspection respects the arrangement instead of moving a panel")
+		trial.inside.button.button_pressed=false
+		await tree.process_frame
+		check(layout.entries.overview.frame.visible,"returning from inspection restores the panel")
 	helm.lever.select(0)
 	helm.lever.item_selected.emit(0)
 	check(trial.free_sail.selected==0 and helm.order_status.text.contains("назад"),"mouse telegraph sends astern order")
