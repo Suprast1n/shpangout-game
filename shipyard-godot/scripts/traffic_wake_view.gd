@@ -3,6 +3,7 @@ extends Node3D
 var _ship: Node
 var _water: ShaderMaterial
 var _boat := Node3D.new()
+var navigation := preload("res://scripts/navigation_lights.gd").new()
 var readout := Label.new()
 var marker: Variant = null
 var heading := Vector2.LEFT
@@ -32,6 +33,8 @@ func setup(source: Node, water: ShaderMaterial, column: Control) -> void:
 	_cylinder(Vector3(-19,31.7,0),1.2,2.42,Color("#2b3338"))
 	for x: float in [-70.0,63.0]:
 		_cylinder(Vector3(x,24.0,0),16.0,0.42,Color("#b28c65"))
+	_boat.add_child(navigation)
+	navigation.build_for_packet()
 	readout.name="TrafficWakeReadout"
 	readout.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	readout.hide()
@@ -55,6 +58,8 @@ func sync(active: bool, viewer: Vector3) -> void:
 	_boat.rotation.y=atan2(-heading.y,heading.x)
 	_boat.position=Vector3(p[7],p[16]-2.9,p[8])
 	_boat.visible=p[9]>0.0
+	if _boat.visible:
+		navigation.sync(get_viewport().get_camera_3d())
 	marker=Vector2(p[7],p[8]) if _boat.visible else null
 	var near:=Vector2(viewer.x,viewer.z).distance_to(Vector2(p[7],p[8]))<245.0
 	readout.visible=absf(p[15])>0.025 or (_boat.visible and near)

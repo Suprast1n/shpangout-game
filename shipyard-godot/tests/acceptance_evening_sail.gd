@@ -1,6 +1,7 @@
 extends Node
 ## Свой корабль после спуска: N с палубы, погода независимо, день без следов.
 var ok:=true
+const Lights := preload("res://scripts/navigation_lights.gd")
 
 func _ready() -> void:
 	exercise.call_deferred()
@@ -15,6 +16,17 @@ func press_n(trial: Node) -> void:
 	event.physical_keycode=KEY_N
 	event.pressed=true
 	trial._unhandled_input(event)
+
+
+func from_bearing(lights: Lights,camera: Camera3D,bearing: float,distance := 200.0) -> Array:
+	var a:=deg_to_rad(bearing)
+	camera.global_position=lights.to_global(lights._bearing_origin+Vector3(cos(a)*distance,6.,sin(a)*distance))
+	lights.sync(camera)
+	var seen: Array=[]
+	for kind in lights.lamps:
+		if lights.lamps[kind].visible:
+			seen.append(kind)
+	return seen
 
 
 func exercise() -> void:
@@ -77,5 +89,32 @@ func exercise() -> void:
 		"кнопка возвращает текущий штормовой день и гасит фонари")
 	press_n(trial)
 	check(lamps.visible and lamps.get_child_count()==lamp_count,"повторное включение не дублирует свет")
+	var camera:=Camera3D.new()
+	add_child(camera)
+	var lights: Lights=trial.vessel_lights
+	check(lights.lamps.size()==5 and lights.lamps[Lights.STARBOARD].position.z<0.
+		and lights.lamps[Lights.PORT].position.z>0., "на крупном судне четыре типа огней, цвета на своих бортах")
+	check(from_bearing(lights,camera,0.)==[Lights.PORT,Lights.STARBOARD,Lights.FORE,Lights.AFT]
+		and from_bearing(lights,camera,90.)==[Lights.PORT,Lights.FORE,Lights.AFT]
+		and from_bearing(lights,camera,-90.)==[Lights.STARBOARD,Lights.FORE,Lights.AFT]
+		and from_bearing(lights,camera,180.)==[Lights.STERN],
+		"с носа обе стороны, сбоку только свой цвет, с кормы только белый")
+	check(from_bearing(lights,camera,111.)==[Lights.PORT,Lights.FORE,Lights.AFT]
+		and from_bearing(lights,camera,114.)==[Lights.STERN]
+		and from_bearing(lights,camera,-111.)==[Lights.STARBOARD,Lights.FORE,Lights.AFT]
+		and from_bearing(lights,camera,-114.)==[Lights.STERN],
+		"границы секторов соблюдаются по обоим бортам")
+	check(from_bearing(lights,camera,90.,1000.).is_empty(),"визуальная дальность ограничена")
+	var packet: Lights=trial.traffic_wake.navigation
+	check(packet.is_inside_tree() and packet.enabled and packet.lamps.size()==4
+		and from_bearing(packet,camera,90.)==[Lights.PORT,Lights.FORE],
+		"в сумерках ходовые огни есть и на проходящем портовом пароходе")
+	var small:=Lights.new()
+	add_child(small)
+	small.build_for_hull({},AABB(Vector3(-5.,0.,-1.),Vector3(10.,1.3,2.0)))
+	check(small.lamps.size()==4 and not small.lamps.has(Lights.AFT),"у малого судна один топовый огонь")
+	press_n(trial)
+	check(not lights.enabled and from_bearing(lights,camera,90.).is_empty()
+		and not packet.enabled and from_bearing(packet,camera,90.).is_empty(),"день выключает ходовые огни на обоих судах")
 	print("ACCEPTANCE EVENING SAIL: ","PASS" if ok else "FAIL")
 	tree.quit(0 if ok else 1)

@@ -314,6 +314,10 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 	river_camera.name="RiverCamera"
 	river_camera.far=camera.far
 	if free_sail:
+		vessel_lights=NavigationLights.new()
+		vessel_lights.name="NavigationLights"
+		hull.add_child(vessel_lights)
+		vessel_lights.build_for_hull(design,box)
 		coastal_region=preload("res://scripts/coastal_region.gd").new()
 		coastal_region.name="CoastalRegion"
 		add_child(coastal_region)
@@ -608,6 +612,8 @@ func _process(delta: float) -> void:
 		blocks.spin_drives(ship.installed_drive_report(),delta)
 	if river_camera and river_camera.current:
 		_aim_river_camera()
+	if vessel_lights:
+		vessel_lights.sync(get_viewport().get_camera_3d())
 	if traffic_wake:
 		traffic_wake.sync(slipway.phase==Slipway.Phase.AFLOAT,hull.global_position)
 		if nautical_chart:
@@ -828,6 +834,8 @@ var weather_label := Label.new()
 var save_button := Button.new()
 var weather_button := Button.new()
 var dusk_button := CheckButton.new()
+const NavigationLights := preload("res://scripts/navigation_lights.gd")
+var vessel_lights: NavigationLights
 var _spectral := false
 var trial_notice := Label.new()
 
@@ -971,6 +979,12 @@ func _set_dusk(on: bool) -> void:
 	dusk_button.set_pressed_no_signal(on)
 	sea_material.set_shader_parameter("evening_grade",1.0 if on else 0.0)
 	onboard.deck_model.set_dusk(on)
+	vessel_lights.set_active(on)
+	var viewer:=get_viewport().get_camera_3d()
+	vessel_lights.sync(viewer)
+	if traffic_wake:
+		traffic_wake.navigation.set_active(on)
+		traffic_wake.navigation.sync(viewer)
 
 
 func _uniforms(values: PackedFloat32Array) -> PackedVector4Array:
