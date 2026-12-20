@@ -139,7 +139,7 @@ func _gui_input(event: InputEvent) -> void:
 							marker_name=port.name+" · "+port.description
 							break
 					if not world_view and region.strait_enabled:
-						for port in region.strait_ports:
+						for port in region.strait_ports.slice(1):
 							if project(port.point).distance_to(event.position)<13.0:
 								marker=port.approach
 								marker_name=port.name

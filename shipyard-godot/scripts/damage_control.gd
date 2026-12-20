@@ -347,6 +347,7 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 			working_hold=preload("res://scripts/working_hold.gd").new()
 			working_hold.name="WorkingHold"
 			hull.add_child(working_hold)
+			working_hold.cargo_crane=coastal_region.coal_crane
 			working_hold.setup(ship,onboard,_trial_column,free_sail.fender_edge,coastal_region.landmarks[2].point)
 		if not ship.has_coastal_land() and not ship.set_coastal_land(coastal_region.physics_json()):
 			push_warning("Берег района не подключён к модели контакта.")

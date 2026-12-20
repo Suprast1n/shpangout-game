@@ -21,6 +21,7 @@ var strait_lines: Array[Dictionary] = []
 var strait_shores: Array[PackedVector2Array] = []
 var strait_marks: Array[Vector2] = []
 var strait_enabled := false
+var coal_crane: Node3D
 var current_patch: Dictionary = {}
 var channel_marks: Array[Vector2] = []
 var _materials: Dictionary = {}
@@ -122,6 +123,10 @@ func enable_strait() -> void:
 	strait_enabled=true
 	chart_land.append_array(strait_shores)
 	_add_depth_buoys(strait_bank,strait_marks)
+	coal_crane=preload("res://scripts/coal_crane.gd").new()
+	coal_crane.name="CoalHarbourCrane"
+	add_child(coal_crane)
+	coal_crane.build(strait_ports[1].point)
 
 
 
@@ -277,11 +282,6 @@ func _make_port(ring: PackedVector2Array,h: float,coal := false) -> void:
 			_box(_point(pad,h+0.24),Vector3(54.,0.48,29.),"#787367")
 			for j in 3:
 				_box(_point(pad+Vector2((j-1)*15.,0.),h+2.6),Vector3(13.,5.2,19.),"#302a27")
-		for x in [-98.,96.]:
-			var p:=m+Vector2(x,10.)
-			_box(_point(p,h+8.8),Vector3(2.6,17.6,2.6),"#393739")
-			_box(_point(p+Vector2(0.,-5.),h+17.4),Vector3(2.1,1.6,16.),"#554740")
-			_box(_point(p+Vector2(0.,-12.),h+12.9),Vector3(0.13,8.,0.13),"#363432")
 
 
 func ocean_mesh(window: Vector2) -> ArrayMesh:

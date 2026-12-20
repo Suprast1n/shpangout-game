@@ -28,7 +28,7 @@ func exercise() -> void:
 		return
 	var region=trial.coastal_region
 	var ship=trial.ship
-	check(ship.has_strait() and region.strait_enabled and region.strait_shores.size()==2,
+	check(ship.has_strait() and region.strait_enabled and region.strait_shores.size()==2 and region.coal_crane!=null,
 		"гавань и остров имеют отображение и береговой контакт")
 	var routes: Array=region.strait_lines
 	check(routes.size()==2 and routes[0].length<routes[1].length

@@ -10,7 +10,8 @@ const KIND_NAMES := ["Сталь","Уголь"]
 
 var ship: Node
 var onboard: Node
-var deck_model: Node
+var deck_model: Node3D
+var cargo_crane: Node3D
 var _panel := VBoxContainer.new()
 var _hint := Label.new()
 var _kind := OptionButton.new()
@@ -22,6 +23,9 @@ var _strait_hint := Label.new()
 var _strait_action := Button.new()
 var _strait_cancel := Button.new()
 var _strait_receipt := ""
+var _lift_local := Vector3.ZERO
+var _lift_size := Vector2.ZERO
+var _lift_deck := Vector3.ZERO
 var _boxes := StaticBody3D.new()
 var _origin := {}
 var _destination := {}
@@ -81,6 +85,8 @@ func setup(vessel: Node, walker: Node, column: VBoxContainer, edge: PackedVector
 	_strait_action.pressed.connect(_order_strait.bind(false))
 	_strait_cancel.pressed.connect(_order_strait.bind(true))
 	_strait_cancel.text="Вернуть груз отправителю"
+	if cargo_crane:
+		cargo_crane.finished.connect(_crane_finished)
 	_panel.hide()
 
 
@@ -147,7 +153,7 @@ func refresh(afloat: bool) -> void:
 		next="Груз можно сдать."
 	if strait_cargo:
 		next="Заказ пролива: груз принимают только у указанного причала."
-	_refresh_strait(route,m,paused or flooded)
+	_refresh_strait(route,m,paused or flooded,status.zones)
 
 	if not _receipt.is_empty():
 		next=_receipt+"\n"+next
@@ -158,7 +164,7 @@ func refresh(afloat: bool) -> void:
 	_sync_boxes(m,status.zones)
 
 
-func _refresh_strait(route: PackedInt32Array, manifest: Variant, blocked: bool) -> void:
+func _refresh_strait(route: PackedInt32Array, manifest: Variant, blocked: bool, zones: Dictionary) -> void:
 	var enabled:=route.size()==4
 	_strait_hint.visible=enabled
 	_strait_action.hide()
@@ -184,6 +190,14 @@ F — на палубу, E — открыть грузовой люк."
 	if not _strait_receipt.is_empty():
 		label+="
 "+_strait_receipt
+	var local_crane:=at==1 and stop_at==1 and cargo_crane!=null
+	if cargo_crane and cargo_crane.busy():
+		label+="
+"+cargo_crane.status()
+	if local_crane and hatch and not blocked and cargo_crane.ready_for_job():
+		if not _set_lift(zones):
+			label+="
+Подведите грузовой люк под стрелу крана."
 	if label!=_strait_hint.text:
 		_strait_hint.text=label
 	_strait_action.visible=at==stop_at
@@ -191,22 +205,87 @@ F — на палубу, E — открыть грузовой люк."
 	_strait_action.text=["Принять сталь","Сдать сталь","Принять уголь","Сдать уголь"][stage]
 	_strait_cancel.visible=stage%2==1 and at==1-stop_at
 	_strait_cancel.disabled=blocked or not hatch
+	_strait_cancel.text="Вернуть груз отправителю"
+	if local_crane:
+		_strait_action.text=["","Выгрузить сталь краном","Погрузить уголь краном",""][stage]
+		_strait_action.disabled=_strait_action.disabled or not cargo_crane.ready_for_job() or not _set_lift(zones)
+	if cargo_crane and cargo_crane.busy():
+		_strait_action.hide()
+		_strait_cancel.show()
+		_strait_cancel.disabled=not ship.can_process()
+		_strait_cancel.text="Отменить подъём"
+
+
+func _set_lift(zones: Dictionary) -> bool:
+	_lift_size=Vector2.ZERO
+	if not deck_model:
+		return false
+	var id:=DeckSurface.hatch_id(int(zones.get("hatch_index",-1)))
+	if not deck_model.hatches.has(id):
+		return false
+	var leaf: Dictionary=deck_model.hatches[id]
+	var mesh: MeshInstance3D=leaf.mesh
+	# AABB крышки в корабельской СК: поворот створки не сдвигает сам проём.
+	var box:=mesh.mesh.get_aabb()
+	_lift_size=Vector2(box.size.x,box.size.z)
+	_lift_deck=box.get_center()
+	_lift_local=_lift_deck
+	_lift_local.y=minf(_lift_deck.y-0.8,float(zones.floor_z)+0.70)
+	return minf(_lift_size.x/2.7,_lift_size.y/1.82)>=0.35 and cargo_crane.can_reach(deck_model.to_global(_lift_deck))
+
+
+func _target_cargo() -> Vector3:
+	return deck_model.to_global(_lift_local)
+
+
+func _permit_lift(stage: int) -> bool:
+	if not _enabled or not is_instance_valid(deck_model):
+		return false
+	var route: PackedInt32Array=ship.strait_berth_report()
+	return route.size()==4 and route[0]==stage and route[1]==1 and route[3]!=0 and cargo_crane.can_reach(deck_model.to_global(_lift_deck))
+
+
+func _crane_finished(ok: bool, message: String) -> void:
+	if not ok:
+		_strait_receipt=message
+	refresh(_enabled)
 
 
 func _order_strait(cancel: bool) -> void:
 	if not _enabled or not ship.can_process():
 		return
+	if cargo_crane and cargo_crane.busy():
+		if cancel:
+			cargo_crane.cancel()
+		return
 	var route: PackedInt32Array=ship.strait_berth_report()
 	if route.size()!=4:
 		return
-	var before: Dictionary=JSON.parse_string(ship.working_hold_report())
 	var action:=2 if cancel else route[0]%2
-	if ship.order_strait(action,_stow.selected):
-		var after: Dictionary=JSON.parse_string(ship.working_hold_report())
-		_strait_receipt=""
-		if action==1:
-			_strait_receipt="Груз принят · +%d"%(int(after.earnings)-int(before.earnings))
-		refresh(_enabled)
+	if not cancel and route[1]==1 and route[0] in [1,2] and cargo_crane:
+		var state: Dictionary=JSON.parse_string(ship.working_hold_report())
+		if state.is_empty() or state.flooded or not _set_lift(state.zones):
+			return
+		var stage: int=route[0]
+		var layout:=_stow.selected
+		if cargo_crane.start(ship,_target_cargo,_permit_lift.bind(stage),
+				_commit_strait.bind(action,layout),stage==2,_lift_size):
+			_strait_receipt=""
+			refresh(_enabled)
+		return
+	_commit_strait(action,_stow.selected)
+
+
+func _commit_strait(action: int,layout: int) -> bool:
+	var before: Dictionary=JSON.parse_string(ship.working_hold_report())
+	if not ship.order_strait(action,layout):
+		return false
+	var after: Dictionary=JSON.parse_string(ship.working_hold_report())
+	_strait_receipt=""
+	if action==1:
+		_strait_receipt="Груз принят · +%d"%(int(after.earnings)-int(before.earnings))
+	refresh(_enabled)
+	return true
 
 
 func _order(action: int) -> void:
