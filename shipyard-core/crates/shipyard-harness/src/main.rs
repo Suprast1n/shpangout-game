@@ -73,6 +73,32 @@ fn main() {
     };
 
     {
+        use shipyard_core::hydrostatics::Vec3;
+        let mut w = ShipWorld::at_equilibrium(
+            barge(), MassProperties::new(mass(), KG), RHO_SEAWATER, 1. / 120., RULE,
+        ).expect("равновесие баржи");
+        assert!(w.set_free_quay(&[[100.,-10.],[100.,10.]]));
+        assert!(w.set_cape_berth([0.,-4.]));
+        assert!(w.set_cape_mooring(1,true));
+        let dock = w.cape_moorings.as_ref().expect("мысовой причал");
+        let o = w.origin_world();
+        add("Мысовые швартовы", "Свободный трос после подачи", "Н",
+            dock.load(&w.body,o).0.norm(),0.,1e-12);
+        // Кормовой кнехт x=-13 1/3; клюз симметричной баржи x=-8.
+        // У исходного корпуса клюз над ватерлинией на 2 м.
+        let dx = 40./3. - 8.;
+        let dy = 4. + 1.8 - 3.;
+        let dz = 4.36 - 2.;
+        let length = |x: f64| (x*x+dy*dy+dz*dz).sqrt();
+        let displacement = 0.28;
+        w.body.position += Vec3::x()*displacement;
+        let pull = 1.8*mass()*(length(dx+displacement)-length(dx)-0.13);
+        add("Мысовые швартовы", "Реакция кормового троса при сдвиге", "Н",
+            -dock.load(&w.body,w.origin_world()).0.x,
+            pull*(dx+displacement)/length(dx+displacement),1e-7);
+    }
+
+    {
         use shipyard_core::simulation::TrafficWake;
         let route = TrafficWake { start: [88.,62.], direction: [-1.,0.], length: 610., speed: 5.8 };
         let arrive = 88. / 5.8 + 62. / 3.;

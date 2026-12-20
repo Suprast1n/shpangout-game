@@ -1090,6 +1090,43 @@ impl ShipSim {
     }
 
     #[func]
+    fn has_cape_berth(&self) -> bool {
+        self.world.as_ref().is_some_and(|w| w.cape_moorings.is_some())
+    }
+
+    #[func]
+    fn set_cape_berth(&mut self, point: Vector2) -> bool {
+        let Some(w) = self.world.as_mut() else { return false; };
+        let center = [f64::from(point.x), -f64::from(point.y)];
+        if !w.set_cape_berth(center) { return false; }
+        self.record_input(ReplayInput::CapeBerth(center));
+        true
+    }
+
+    #[func]
+    fn set_cape_mooring(&mut self, end: i64, secure: bool) -> bool {
+        let Ok(end) = usize::try_from(end) else { return false; };
+        let Some(w) = self.world.as_mut() else { return false; };
+        if !w.set_cape_mooring(end, secure) { return false; }
+        self.record_input(ReplayInput::CapeMooring { end, secure });
+        true
+    }
+
+    #[func]
+    fn cape_mooring_report(&self) -> GString {
+        let Some(w) = self.world.as_ref() else { return "{}".into(); };
+        let Some(dock) = w.cape_moorings.as_ref() else { return "{}".into(); };
+        let origin = w.origin_world();
+        if w.debris.is_some() || (!dock.attached() && !dock.nearby(origin)) { return "{}".into(); }
+        let godot = |v: shipyard_core::hydrostatics::Vec3| [v.x,v.z,-v.y];
+        let lines = dock.samples(&w.body,origin).map(|s| serde_json::json!({
+            "from":godot(s.fairlead),"to":godot(s.bollard),
+            "rest":s.rest_length,"tension":s.tension,"available":s.available,
+        }));
+        serde_json::json!({"lines":lines,"length":w.hull.length()}).to_string().as_str().into()
+    }
+
+    #[func]
     fn set_port_mooring(&mut self, end: i64, secure: bool) -> bool {
         let Ok(end) = usize::try_from(end) else { return false; };
         let Some(w) = self.world.as_mut() else { return false; };

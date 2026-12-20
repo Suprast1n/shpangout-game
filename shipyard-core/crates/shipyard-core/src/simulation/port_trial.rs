@@ -93,20 +93,7 @@ impl PortTrial {
         let edge = outline.iter().fold(origin.y, |a, p| a.max((origin + body.orientation.transform_vector(p)).y));
         let dock_gap = (0.012 * length).clamp(0.75, 4.0);
         let quay_y = edge + 0.78*dock_gap;
-        let mut fairleads = [[Vec3::zeros(); 2]; 2];
-        for (end, sign) in [1.0, -1.0].into_iter().enumerate() {
-            let at = center_x + sign * hull.length() * 0.35;
-            if let Some(frame) = hull.frames.iter().filter(|f| !f.section.is_empty())
-                .min_by(|a, b| (a.station-at).abs().total_cmp(&(b.station-at).abs()))
-            {
-                let top = frame.section.iter().map(|p| p.y).fold(0.0, f64::max);
-                for (side, outward) in [1., -1.].into_iter().enumerate() {
-                    let y = frame.section.iter().filter(|p| p.y >= top - 0.15)
-                        .map(|p| outward * p.x).fold(0.0, f64::max);
-                    fairleads[end][side] = Vec3::new(frame.station, outward * y, top);
-                }
-            }
-        }
+        let fairleads = deck_fairleads(hull, center_x);
         Self {
             berth_x,
             x_min: berth_x - (1.45*length+10.),
@@ -139,13 +126,7 @@ impl PortTrial {
             let distance = direction.norm();
             let rest_length = line.map(|l| l.rest_length);
             let tension = rest_length.map_or(0.0, |rest| {
-                let extension = distance - rest;
-                if extension <= 0.0 { return 0.; }
-                let arm = fairlead - body.position;
-                let rate = -(body.velocity + body.angular_velocity.cross(&arm)).dot(&(direction / distance));
-                // Трос не толкает; демпфер плавно включается после выбора слабины.
-                let ramp = (extension / 0.03).min(1.0);
-                body.mass * (1.80 * extension + 1.65 * ramp * rate).clamp(0.0, 0.45)
+                line_tension(body, fairlead, direction, distance, rest)
             });
             let available = line.is_some() || (port_sample.speed <= DOCK_SPEED
                 && port_sample.yaw_speed <= 0.025 && port_sample.heading_cos.abs() >= DOCK_COS
@@ -319,6 +300,35 @@ impl PortTrial {
             stage => stage,
         };
     }
+}
+
+/// Общие точки крепления двух тросов: [нос, корма][правый, левый борт].
+pub(crate) fn deck_fairleads(hull: &Hull, center_x: f64) -> [[Vec3; 2]; 2] {
+    let mut fairleads = [[Vec3::zeros(); 2]; 2];
+    for (end, sign) in [1.0, -1.0].into_iter().enumerate() {
+        let at = center_x + sign * hull.length() * 0.35;
+        if let Some(frame) = hull.frames.iter().filter(|f| !f.section.is_empty())
+            .min_by(|a, b| (a.station-at).abs().total_cmp(&(b.station-at).abs()))
+        {
+            let top = frame.section.iter().map(|p| p.y).fold(0.0, f64::max);
+            for (side, outward) in [1., -1.].into_iter().enumerate() {
+                let y = frame.section.iter().filter(|p| p.y >= top - 0.15)
+                    .map(|p| outward * p.x).fold(0.0, f64::max);
+                fairleads[end][side] = Vec3::new(frame.station, outward * y, top);
+            }
+        }
+    }
+    fairleads
+}
+
+pub(crate) fn line_tension(body: &RigidBody6, fairlead: Vec3, direction: Vec3, distance: f64, rest: f64) -> f64 {
+    let extension = distance - rest;
+    if extension <= 0.0 { return 0.; }
+    let arm = fairlead - body.position;
+    let rate = -(body.velocity + body.angular_velocity.cross(&arm)).dot(&(direction / distance));
+    // Трос не толкает; демпфер плавно включается после выбора слабины.
+    let ramp = (extension / 0.03).min(1.0);
+    body.mass * (1.80 * extension + 1.65 * ramp * rate).clamp(0.0, 0.45)
 }
 
 #[cfg(test)]

@@ -26,6 +26,7 @@ const Slipway := preload("res://scripts/slipway.gd")
 const WorkbenchStage := preload("res://scripts/bench/stage.gd")
 var slipway: Slipway
 var free_sail: Node3D
+var cape_moorings: Node3D
 var working_hold: Node3D
 var traffic_wake: Node3D
 var sea_material: ShaderMaterial
@@ -331,6 +332,11 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 			coastal_region.add_depth_buoys()
 		else:
 			push_warning("Профиль глубин не подключён к модели района.")
+		if ship.has_cape_berth() or ship.set_cape_berth(coastal_region.landmarks[2].point):
+			cape_moorings=preload("res://scripts/cape_moorings.gd").new()
+			cape_moorings.name="CapeMoorings"
+			add_child(cape_moorings)
+			cape_moorings.setup(ship,_trial_column)
 		if ship.working_hold_report()!="{}":
 			working_hold=preload("res://scripts/working_hold.gd").new()
 			working_hold.name="WorkingHold"
@@ -1076,6 +1082,8 @@ func _update_hud() -> void:
 	var gm: float = h.get("gm_fluid_m", 0.0)
 	var txt := "[color=#95D8ED][b]ИСПЫТАНИЕ СУДНА[/b][/color]\n"
 	if free_sail:
+		if cape_moorings:
+			cape_moorings.refresh(slipway.phase==Slipway.Phase.AFLOAT)
 		if working_hold:
 			working_hold.refresh(slipway.phase==Slipway.Phase.AFLOAT)
 		var p := hull.global_position

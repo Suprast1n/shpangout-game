@@ -142,6 +142,7 @@ pub struct ShipWorld {
     pub installed_drives: Option<Vec<InstalledDrive>>,
     pub telegraph: Option<[f64; 3]>,
     pub port_trial: Option<PortTrial>,
+    pub cape_moorings: Option<super::CapeMoorings>,
     pub free_quay: Option<super::FreeQuay>,
     pub working_hold: super::WorkingHold,
     pub coastal_land: Option<super::CoastalLand>,
@@ -271,6 +272,7 @@ impl ShipWorld {
             installed_drives: None,
             telegraph: None,
             port_trial: None,
+            cape_moorings: None,
             free_quay: None,
             working_hold: super::WorkingHold::default(),
             coastal_land: None,
@@ -378,6 +380,7 @@ impl ShipWorld {
             installed_drives: None,
             telegraph: None,
             port_trial: None,
+            cape_moorings: None,
             free_quay: None,
             working_hold: super::WorkingHold::default(),
             coastal_land: None,
@@ -1335,6 +1338,20 @@ impl ShipWorld {
         self.coastal_land.is_some()
     }
 
+    pub fn set_cape_berth(&mut self, center: [f64; 2]) -> bool {
+        if self.cape_moorings.is_some() || self.port_trial.is_some() || self.free_quay.is_none() {
+            return false;
+        }
+        self.cape_moorings = super::CapeMoorings::new(&self.hull, center);
+        self.cape_moorings.is_some()
+    }
+
+    pub fn set_cape_mooring(&mut self, end: usize, secure: bool) -> bool {
+        if self.debris.is_some() { return false; }
+        let origin = self.origin_world();
+        self.cape_moorings.as_mut().is_some_and(|dock| dock.set_line(end, secure, &self.body, origin))
+    }
+
     pub fn set_free_quay(&mut self, edge: &[[f64; 2]]) -> bool {
         if self.free_quay.is_some() || self.port_trial.is_some() {
             return false;
@@ -1590,6 +1607,11 @@ impl ShipWorld {
                 torque += m;
             }
         }
+        if let Some(dock) = &self.cape_moorings {
+            let (f, m) = dock.load(&self.body, self.origin_world());
+            force += f;
+            torque += m;
+        }
         if let Some(quay) = &self.free_quay {
             let c = quay.contact(&self.body, self.origin_world());
             force += c.force;
@@ -1789,6 +1811,12 @@ impl ShipWorld {
             h ^= v;
             h = h.wrapping_mul(0x100000001b3);
         });
+        if let Some(dock) = &self.cape_moorings {
+            dock.hash_into(|v| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            });
+        }
         if let Some(quay) = &self.free_quay {
             quay.hash_into(|v| {
                 h ^= v;

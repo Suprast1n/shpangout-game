@@ -7,6 +7,8 @@ mod bar_trial;
 mod blackbox;
 mod body;
 mod clock;
+mod cape_moorings;
+pub use cape_moorings::CapeMoorings;
 mod coastal_current;
 mod coastal_depth;
 mod coastal_land;
