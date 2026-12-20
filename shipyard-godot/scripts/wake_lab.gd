@@ -172,10 +172,10 @@ func sync_view(dt: float) -> void:
 	mat.set_shader_parameter("depth_lines",lines.button_pressed)
 	mat.set_shader_parameter("ship_world_to_local",ship.global_transform.affine_inverse())
 	mat.set_shader_parameter("sim_time",time)
-	wake.follow(ship.global_transform,dt,true,1e6)
 	if ship.coupled_water():
 		patch.publish(ship,mat)
 	else:
+		wake.follow(ship.global_transform,dt,true,1e6)
 		bow.sync(ship.global_transform,v[5],time,true,1e6)
 		old.follow(ship.global_transform,dt,true,1e6,Vector2.ZERO)
 	spray.sync(ship.slam_visual_events(),time,not foam.button_pressed)

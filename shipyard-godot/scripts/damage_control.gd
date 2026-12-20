@@ -445,6 +445,7 @@ func _change_water(index: int) -> void:
 	ship.set_coupled_water(enabled)
 	shared_water.clear(sea_material)
 	reactive_water.clear()
+	wake.follow(hull.global_transform,0.0,false)
 	if enabled:
 		shared_water.publish(ship,sea_material)
 	else:
@@ -642,9 +643,9 @@ func _sync_prop_foam() -> void:
 func _process(delta: float) -> void:
 	var sliding := slipway != null and slipway.phase==Slipway.Phase.SLIDING
 	var flow: Vector2 = ship.water_current_at(hull.global_position.x,hull.global_position.z) if harbor or free_sail else Vector2.ZERO
-	wake.follow(hull.global_transform,delta,not ship.is_broken() and (ship.can_process() or sliding),
-		slipway.coast_x if slipway else INF,flow)
 	if not ship.coupled_water():
+		wake.follow(hull.global_transform,delta,not ship.is_broken() and (ship.can_process() or sliding),
+			slipway.coast_x if slipway else INF,flow)
 		reactive_water.follow(hull.global_transform,delta,not ship.is_broken() and (ship.can_process() or sliding),
 			slipway.coast_x if slipway else INF,flow)
 	if passing.menu.visible:

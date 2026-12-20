@@ -127,6 +127,9 @@ func run() -> void:
 	trial.onboard.stop()
 	key(trial,KEY_P)
 	check(not trial.ship.coupled_water(),"legacy default")
+	# Старый декоративный след мог оставаться от хода перед переключением.
+	trial.wake.strength=0.65
+	trial.sea_material.set_shader_parameter("wake_strength",0.65)
 	trial.water_choice.select(1)
 	trial.water_choice.item_selected.emit(1)
 	trial.ship.advance_ticks(311)
@@ -136,6 +139,8 @@ func run() -> void:
 	check(trial.ship.traffic_water_pose()!=Transform3D.IDENTITY
 		and trial.sea_material.get_shader_parameter("traffic_clock")==Vector4.ZERO,
 		"active port ship shares the surface instead of adding a second wave")
+	check(is_zero_approx(trial.wake.strength) and is_zero_approx(float(trial.sea_material.get_shader_parameter("wake_strength"))),
+		"new water does not draw the old V-shaped hull foam")
 	var levels: PackedFloat32Array=trial.ship.local_heights()
 	trial.water_foam.button_pressed=false
 	check(not trial.sea_material.get_shader_parameter("show_foam"),"foam off independently")

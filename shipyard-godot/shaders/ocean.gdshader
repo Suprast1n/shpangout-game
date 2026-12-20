@@ -243,14 +243,20 @@ void fragment() {
 	float gust = smoothstep(0.29,0.70,sea_patches.x);
 	vec2 ripples = surface_chop(flow,t,pixel_m,gust);
 	if (coupled_water) {
-		// Вдали сохраняем продолговатые блики волн, чей шаг крупнее пикселя.
-		vec2 windlets = chop_gradient((flow-vec2(0.65*t,0.0))*vec2(0.72,0.27));
-		ripples += windlets*(1.0-smoothstep(0.4,1.9,pixel_m))*(0.38+gust*0.52);
+		// Рябь встречается под разными углами и затихает пятнами.
+		float extent = 1.0-smoothstep(0.45,2.1,pixel_m);
+		vec2 windlets = chop_gradient((flow-vec2(0.49*t,0.12*t))*vec2(0.83,0.44));
+		vec2 cross = vec2(0.8*flow.x+0.6*flow.y,0.8*flow.y-0.6*flow.x);
+		vec2 crossing = chop_gradient((cross+vec2(0.14*t,0.32*t))*vec2(1.37,0.75));
+		vec2 cross_slope = vec2(0.8*crossing.x-0.6*crossing.y,0.6*crossing.x+0.8*crossing.y);
+		float texture_patch = smoothstep(0.22,0.76,sea_patches.y);
+		ripples += (windlets+cross_slope*0.52)*extent*(0.28+gust*0.32+0.24*texture_patch);
 	}
 	vec2 slope = wind_axis*ripples.x + across*ripples.y;
 	float choppy = yard_ripple ? 0.060 : mix(0.046,0.092,wind_chop);
 	vec3 world_normal_delta = vec3(slope.x,0.0,slope.y)*choppy;
 	NORMAL = normalize(NORMAL + (VIEW_MATRIX * vec4(world_normal_delta, 0.0)).xyz);
+	float reactive_froth = 0.0;
 	// Тот же профиль высот даёт уклон даже между крупными вершинами моря.
 	if (reactive_cell > 0.0 && (coupled_water || (!inspecting && world_point.x < wake_coast))) {
 		vec2 uv = reactive_uv(world_point.xz);
@@ -260,9 +266,15 @@ void fragment() {
 				reactive_sample(uv + vec2(d,0)) - reactive_sample(uv - vec2(d,0)),
 				reactive_sample(uv + vec2(0,d)) - reactive_sample(uv - vec2(0,d))
 			) / reactive_cell;
-			if (coupled_water && show_foam) {
-				float breaking = smoothstep(0.10,0.22,length(ds)) * smoothstep(0.48,0.78,crest);
-				ALBEDO = mix(ALBEDO, vec3(0.83,0.94,0.97), breaking*gust);
+			if (coupled_water && show_foam && !inspecting) {
+				// Пена следует за крутым положительным гребнем общего поля,
+				// а не за положением корпуса или порывами ветра.
+				float elevation = reactive_sample(uv);
+				float steepness = smoothstep(0.13,0.30,length(ds));
+				float resolved = 1.0-smoothstep(0.8,3.0,pixel_m/reactive_cell);
+				float breakup = smoothstep(0.38,0.77,wake_noise(world_point.xz*1.1));
+				float breaking = smoothstep(0.035,0.14,elevation)*steepness*resolved;
+				reactive_froth = breaking*mix(0.27,0.72,breakup);
 			}
 			ds *= (coupled_water ? 1.0 : 1.0-smoothstep(wake_coast-1.6,wake_coast,world_point.x))
 				*(1.0-smoothstep(0.8,3.0,pixel_m/reactive_cell));
@@ -283,15 +295,14 @@ void fragment() {
 	ROUGHNESS = (yard_ripple ? 0.29 : 0.22) + gust*0.15;
 	SPECULAR = yard_ripple ? 0.31 : mix(0.50,0.34,gust);
 	if (coupled_water) {
-		// Широкое отражение неба усиливается у скользящих лучей.
-		vec3 reflected = (INV_VIEW_MATRIX * vec4(reflect(-VIEW,NORMAL),0.0)).xyz;
-		float horizon = 1.0-smoothstep(0.0,0.64,reflected.y);
-		float facing = clamp(dot(NORMAL,VIEW),0.0,1.0);
-		float fresnel = 0.0204 + 0.9796*pow(1.0-facing,5.0);
-		vec3 sky = mix(vec3(0.13,0.27,0.40),vec3(0.51,0.68,0.76),horizon);
-		ALBEDO = mix(ALBEDO,sky,fresnel*0.56);
-		ROUGHNESS = 0.14 + gust*0.11 + 0.06*wind_chop;
-		SPECULAR = 0.36;
+		// Цвет неба берём из окружения Godot, не подкрашиваем воду
+		// фиксированным голубым поверх закатного света.
+		float broken_glint = clamp(gust*0.60+sea_patches.y*0.40,0.0,1.0);
+		float folded = min(1.0,length(ripples));
+		ROUGHNESS = 0.21 + 0.13*broken_glint + 0.045*folded + 0.05*wind_chop;
+		SPECULAR = mix(0.30,0.20,broken_glint);
+		// На расстоянии мелкие волны уже не разрешаются сеткой/пикселем.
+		ROUGHNESS = max(ROUGHNESS,0.29*smoothstep(0.35,2.0,pixel_m));
 	}
 	if (show_foam && !inspecting && wave_count > 0 && wind_chop > 0.1) {
 		float white = rough_crest_foam(flow,crest,sea_patches.z,gust,pixel_m);
@@ -323,7 +334,8 @@ void fragment() {
 			SPECULAR *= 1.0-0.58*churn;
 		}
 	}
-	if (show_foam && !inspecting && wake_strength > 0.001 && world_point.x < wake_coast) {
+	// Старое нарисованное V не должно поворачиваться вместе с общим полем.
+	if (!coupled_water && show_foam && !inspecting && wake_strength > 0.001 && world_point.x < wake_coast) {
 		vec2 trail = hull_wake(world_point.xz);
 		trail *= 1.0-smoothstep(wake_coast-1.6,wake_coast,world_point.x);
 		ALBEDO = mix(ALBEDO, vec3(0.52,0.73,0.74), clamp(trail.x+trail.y*0.28,0.0,0.8));
@@ -340,6 +352,9 @@ void fragment() {
 		ALBEDO = mix(ALBEDO, vec3(0.69, 0.77, 0.76), churn);
 		ROUGHNESS = mix(ROUGHNESS, 0.68, churn);
 	}
+	ALBEDO = mix(ALBEDO,vec3(0.78,0.88,0.88),reactive_froth);
+	ROUGHNESS = mix(ROUGHNESS,0.62,reactive_froth);
+	SPECULAR *= 1.0-0.60*reactive_froth;
 	ALBEDO *= mix(vec3(1.0), vec3(0.67, 0.84, 1.0), evening_grade);
 	METALLIC = 0.0;
 }
