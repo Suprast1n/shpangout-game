@@ -2,6 +2,8 @@ extends Control
 ## План района из тех же метров X/Z, что и у 3D-берега.
 var region: Node
 var atlas: Node
+var depth_ship: Node
+var cursor_point: Variant = null
 var world_view := false
 var local_center := Vector2.ZERO
 var local_zoom := 0.30
@@ -121,14 +123,16 @@ func _gui_input(event: InputEvent) -> void:
 					center+=cursor-unproject(event.position)
 		queue_redraw()
 		accept_event()
-	elif event is InputEventMouseMotion and drag:
-		center-=event.relative/zoom
+	elif event is InputEventMouseMotion:
+		if drag:
+			center-=event.relative/zoom
+		cursor_point=unproject(event.position)
 		queue_redraw()
 		accept_event()
 
 
 func _draw() -> void:
-	if not region:
+	if not region or size.x<60.0 or size.y<145.0:
 		return
 	var font := ThemeDB.fallback_font
 	var ink := Color("#d7e4dc")
@@ -169,6 +173,8 @@ func _draw() -> void:
 			var at := project(m.point)
 			var w := font.get_string_size(m.label,HORIZONTAL_ALIGNMENT_LEFT,-1,16).x
 			draw_string(font,at-Vector2(w*0.5,0),m.label,HORIZONTAL_ALIGNMENT_LEFT,-1,16,Color("#2b4543"))
+	if not world_view and depth_ship:
+		_draw_depth(font)
 	for shape in region.chart_land if not world_view else []:
 		var points := PackedVector2Array()
 		for p in shape:
@@ -199,7 +205,7 @@ func _draw() -> void:
 	draw_colored_polygon(PackedVector2Array([boat+heading*13.,boat-heading*9.+side*7.,boat-heading*5.,boat-heading*9.-side*7.]),Color("#67e0f0"))
 	draw_rect(Rect2(Vector2.ZERO,Vector2(size.x,84.)),Color("#0d242e"))
 	draw_string(font,Vector2(27,39),"СЕВЕРНЫЙ ОКЕАН" if world_view else "ПРИБРЕЖНЫЙ РАЙОН",HORIZONTAL_ALIGNMENT_LEFT,-1,24,gold)
-	draw_string(font,Vector2(28,66),"Вестмарк  /  Остэрн   ·   ○ пассажирские порты   □ грузовые порты" if world_view else "Верфь  /  Седой мыс  /  Мысовой причал",HORIZONTAL_ALIGNMENT_LEFT,-1,14,ink)
+	draw_string(font,Vector2(28,66),"Вестмарк  /  Остэрн   ·   ○ пассажирские порты   □ грузовые порты" if world_view else "Верфь  /  Седой мыс  /  Мысовой причал  ·  охра — банка, голубой — фарватер",HORIZONTAL_ALIGNMENT_LEFT,-1,14,ink)
 	var rose := Vector2(size.x-54.,116.)
 	draw_string(font,rose+Vector2(-5.,8.),"С",HORIZONTAL_ALIGNMENT_LEFT,-1,15,ink)
 	draw_colored_polygon(PackedVector2Array([rose-Vector2(0,24),rose+Vector2(5,-3),rose+Vector2(-5,-3)]),gold)
@@ -213,7 +219,39 @@ func _draw() -> void:
 	var status := "Колесо — масштаб · СКМ — сдвиг · ЛКМ — метка · ПКМ — убрать метку"
 	if marker!=null:
 		status="%s · %.2f мор. мили по прямой" % [marker_name if not marker_name.is_empty() else "Метка",point.distance_to(marker)/1852.]
+	if not world_view and depth_ship:
+		var at: Variant=marker if marker!=null else cursor_point
+		if at is Vector2:
+			var sounding: float=depth_ship.coastal_sounding(at.x,at.y)
+			if sounding>0.0:
+				status="Глубина %s: %.2f м  ·  %s" % ["у метки" if marker!=null else "под курсором",sounding,status]
 	draw_string(font,Vector2(350.,size.y-21.),status,HORIZONTAL_ALIGNMENT_LEFT,-1,14,ink)
+
+func _draw_depth(font: Font) -> void:
+	var d: Dictionary=region.depth_patch
+	var c:=Vector2(d.center[0],d.center[1])
+	var half:=Vector2(d.half[0],d.half[1])
+	var apron:=Vector2(d.apron[0],d.apron[1])
+	var zone:=Rect2(project(c-half-apron),(half+apron)*2.0*zoom)
+	if not zone.intersects(Rect2(Vector2.ZERO,size)):
+		return
+	draw_rect(zone,Color("#6c754d"),false,1.0)
+	var zy: float=c.y+d.channel[0]
+	var width: float=d.channel[1]
+	var channel:=Rect2(project(Vector2(c.x-half.x-apron.x,zy-width)),
+		Vector2((half.x+apron.x)*2.0,width*2.0)*zoom)
+	draw_rect(Rect2(project(c-half),half*2.0*zoom),Color("#76673e"))
+	draw_rect(channel,Color("#28788e"))
+	draw_line(Vector2(channel.position.x,channel.get_center().y),
+		Vector2(channel.end.x,channel.get_center().y),Color("#8fd1de"),1.0,true)
+	for i in region.channel_marks.size():
+		var marker_pos:=project(region.channel_marks[i])
+		draw_circle(marker_pos,3.8,Color("#ed6659") if i%2==0 else Color("#5ce5a0"),true,-1.0,true)
+	draw_string(font,project(c+Vector2(-56.,39.)),"Банка %.2f м" % d.depths[1],
+		HORIZONTAL_ALIGNMENT_LEFT,-1,14,Color("#f7d893"))
+	draw_string(font,project(Vector2(c.x-88.,zy))+Vector2(-1.,-9.),"Фарватер %.1f м" % d.depths[2],
+		HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("#bdeef4"))
+
 
 func _draw_shore(shape: PackedVector2Array,fill: Color) -> void:
 	var pts := PackedVector2Array()

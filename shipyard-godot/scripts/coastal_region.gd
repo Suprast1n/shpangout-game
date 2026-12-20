@@ -10,6 +10,8 @@ var polygons: Array[PackedVector2Array] = []
 var chart_land: Array[PackedVector2Array] = []
 var landmarks: Array[Dictionary] = []
 var near_window := Vector2(512.,512.)
+var depth_patch: Dictionary = {}
+var channel_marks: Array[Vector2] = []
 var _materials: Dictionary = {}
 
 
@@ -42,6 +44,30 @@ func build(coast: float, yard_edges: Array[Dictionary], yard_quay: Vector3) -> v
 	_make_land(polygons[1],3.7,0.0)
 	_lighthouse(landmarks[1].point,24.0)
 	_make_port(polygons[1],3.7)
+	# Фиксированные отметки района одинаковы для порожнего и гружёного судна.
+	depth_patch={
+		"center":[coast-2040.,40.],
+		"half":[95.,146.],
+		"apron":[65.,55.],
+		"channel":[-54.,29.,22.],
+		"depths":[38.,4.91,9.0],
+	}
+
+
+
+func add_depth_buoys() -> void:
+	var center := Vector2(depth_patch.center[0],depth_patch.center[1])
+	var zy: float=center.y+depth_patch.channel[0]
+	var width: float=depth_patch.channel[1]
+	for t: float in [-1.4,0.0,1.4]:
+		for side: int in [-1,1]:
+			var p := Vector2(center.x+t*depth_patch.half[0],zy+side*width)
+			channel_marks.append(p)
+			var color := "#e85148" if side<0 else "#35c486"
+			_tower(p,-0.18,1.12,1.65,1.72,color)
+			_tower(p,0.94,1.46,0.42,0.79,color)
+			_tower(p,2.4,0.42,0.45,0.45,"#ddd9c3")
+			_tower(p,2.82,0.27,0.31,0.32,color,true)
 
 
 func physics_json() -> String:

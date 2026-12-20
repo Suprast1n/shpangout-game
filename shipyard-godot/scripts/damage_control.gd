@@ -315,6 +315,10 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 		coastal_region.name="CoastalRegion"
 		add_child(coastal_region)
 		coastal_region.build(slipway.coast_x,slipway.riverbank.walk_shore,free_sail.quay)
+		if ship.has_coastal_depth() or ship.set_coastal_depth(JSON.stringify(coastal_region.depth_patch)):
+			coastal_region.add_depth_buoys()
+		else:
+			push_warning("Профиль глубин не подключён к модели района.")
 		if ship.working_hold_report()!="{}":
 			working_hold=preload("res://scripts/working_hold.gd").new()
 			working_hold.name="WorkingHold"
@@ -344,6 +348,8 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 		nautical_chart.name="NauticalChart"
 		layer.add_child(nautical_chart)
 		nautical_chart.setup(coastal_region,ocean_atlas)
+		if ship.has_coastal_depth():
+			nautical_chart.depth_ship=ship
 		nautical_chart.close_requested.connect(_toggle_chart.bind(false))
 		var chart_button := Button.new()
 		chart_button.text="Морская карта · M"
@@ -1057,7 +1063,7 @@ func _update_hud() -> void:
 		var r: PackedFloat64Array=ship.resistance_report()
 		var knots := r[0]*1.943844 if r.size()==3 else 0.0
 		free_sail.update_area(p,slipway.bounds.size.x,slipway.coast_x)
-		txt=free_sail.summary(knots,p,telegraph!=null and telegraph.active,ship.free_quay_report())+"\n\n"
+		txt=free_sail.summary(knots,p,telegraph!=null and telegraph.active,ship.free_quay_report(),ship.coastal_depth_report())+"\n\n"
 		state_label.visible=free_sail.details.button_pressed
 		if not free_sail.details.button_pressed:
 			if ship.is_broken():

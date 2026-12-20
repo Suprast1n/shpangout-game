@@ -815,6 +815,60 @@ impl ShipSim {
         self.world.as_ref().is_some_and(|w| w.coastal_land.is_some())
     }
 
+    #[func]
+    fn set_coastal_depth(&mut self, json: GString) -> bool {
+        if json.len() > 4096 {
+            return false;
+        }
+        let Ok(mut chart) = serde_json::from_str::<shipyard_core::simulation::DepthChart>(
+            &json.to_string(),
+        ) else {
+            return false;
+        };
+        // Координаты карты Godot X/Z. В ядре поперечная ось направлена обратно.
+        chart.center[1] = -chart.center[1];
+        chart.channel[0] = -chart.channel[0];
+        let Some(w) = self.world.as_mut() else { return false };
+        if !w.set_coastal_depth(chart) {
+            return false;
+        }
+        self.record_input(ReplayInput::CoastalDepth(chart));
+        true
+    }
+
+    #[func]
+    fn has_coastal_depth(&self) -> bool {
+        self.world.as_ref().is_some_and(|w| w.coastal_depth.is_some())
+    }
+
+    /// Глубина от спокойной воды. Вне картированного подхода отметок нет.
+    #[func]
+    fn coastal_sounding(&self, x: f64, z: f64) -> f64 {
+        use shipyard_core::hydrostatics::Vec3;
+        let Some(depth) = self.world.as_ref().and_then(|w| w.coastal_depth.as_ref()) else {
+            return -1.;
+        };
+        if x.is_finite() && z.is_finite() && depth.chart.nearby(Vec3::new(x, -z, 0.), 90.) {
+            depth.chart.depth(x, -z)
+        } else {
+            -1.
+        }
+    }
+
+    /// Глубина, зазор под самой низкой пробой, N касаний и текущее касание.
+    #[func]
+    fn coastal_depth_report(&self) -> PackedFloat64Array {
+        let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else {
+            return PackedFloat64Array::new();
+        };
+        let Some(depth) = &w.coastal_depth else { return PackedFloat64Array::new() };
+        let Some(sample) = depth.measure(&w.body, w.origin_world(), w.water_level) else {
+            return PackedFloat64Array::new();
+        };
+        PackedFloat64Array::from(&[sample.depth, sample.clearance, f64::from(depth.contacts),
+            if sample.touching { 1. } else { 0. }][..])
+    }
+
     /// Контуры X/Z переданы исходной геометрией океанского мира, не слоем карты.
     #[func]
     fn set_coastal_atlas(&mut self, polygons: GString) -> bool {

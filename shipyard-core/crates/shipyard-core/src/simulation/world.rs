@@ -146,6 +146,7 @@ pub struct ShipWorld {
     pub working_hold: super::WorkingHold,
     pub coastal_land: Option<super::CoastalLand>,
     pub coastal_atlas: Option<super::CoastalLand>,
+    pub coastal_depth: Option<super::CoastalDepth>,
     pub bar_trial: Option<super::BarTrial>,
     pub slam_monitor: Option<super::SlamMonitor>,
     pub slam_loads: Option<super::SlamLoads>,
@@ -271,6 +272,7 @@ impl ShipWorld {
             working_hold: super::WorkingHold::default(),
             coastal_land: None,
             coastal_atlas: None,
+            coastal_depth: None,
             bar_trial: None,
             slam_monitor: None,
             slam_loads: None,
@@ -374,6 +376,7 @@ impl ShipWorld {
             working_hold: super::WorkingHold::default(),
             coastal_land: None,
             coastal_atlas: None,
+            coastal_depth: None,
             bar_trial: None,
             slam_monitor: None,
             slam_loads: None,
@@ -1249,6 +1252,14 @@ impl ShipWorld {
         })
     }
 
+    pub fn set_coastal_depth(&mut self, chart: super::DepthChart) -> bool {
+        if self.coastal_depth.is_some() || self.bar_trial.is_some() || self.port_trial.is_some() {
+            return false;
+        }
+        self.coastal_depth = super::CoastalDepth::new(chart, &self.hull);
+        self.coastal_depth.is_some()
+    }
+
     pub fn set_coastal_atlas(&mut self, shores: &[Vec<[f64; 2]>]) -> bool {
         if self.coastal_atlas.is_some() || self.port_trial.is_some() {
             return false;
@@ -1509,6 +1520,14 @@ impl ShipWorld {
             force += c.force;
             torque.z += c.yaw;
         }
+        if self.coastal_depth.is_some() {
+            let origin = self.origin_world();
+            if let Some(depth) = self.coastal_depth.as_mut() {
+                let (f, m) = depth.step(&self.body, origin, self.water_level);
+                force += f;
+                torque += m;
+            }
+        }
         if let Some(quay) = &self.free_quay {
             let c = quay.contact(&self.body, self.origin_world());
             force += c.force;
@@ -1682,6 +1701,12 @@ impl ShipWorld {
         }
         if let Some(land) = &self.coastal_land {
             land.hash_into(|v| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            });
+        }
+        if let Some(depth) = &self.coastal_depth {
+            depth.hash_into(|v| {
                 h ^= v;
                 h = h.wrapping_mul(0x100000001b3);
             });

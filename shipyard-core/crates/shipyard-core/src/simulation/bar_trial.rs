@@ -42,7 +42,7 @@ fn ease(t: f64) -> f64 {
 }
 
 /// Sample the lower hull at the center and on each side so heel counts.
-fn bottom(frame: &Frame, side: f64) -> [f64; 2] {
+pub(super) fn bottom(frame: &Frame, side: f64) -> [f64; 2] {
     let (lo, hi) = frame
         .section
         .iter()
