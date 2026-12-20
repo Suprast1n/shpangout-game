@@ -9,6 +9,7 @@ use Component::*;
 
 fn part(id: u32, kind: Component, at: [i32; 3], size: [i32; 3]) -> crate::geometry::Block {
     crate::geometry::Block {
+        decor_profile: None,
         drive: None,
         id,
         kind,

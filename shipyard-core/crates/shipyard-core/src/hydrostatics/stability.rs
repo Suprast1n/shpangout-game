@@ -168,10 +168,16 @@ pub fn solve_sinkage(
         }
         d = next;
     }
-    Err(CoreError::NotConverged {
-        what: "осадка",
-        iterations: 100,
-    })
+    // На сильно наклонённой плоскости приближённая площадь ватерлинии
+    // может давать слишком маленькие шаги. Скобка всё ещё содержит
+    // решение: сохраняем старый быстрый путь и доводим только этот случай.
+    bisect(
+        |d| Ok(super::volume_at(hull, d, heel, trim, rule)?.volume - target),
+        lo,
+        hi,
+        5e-13,
+        "осадка",
+    )
 }
 
 /// Плечо остойчивости GZ(φ) при постоянном водоизмещении, м.
@@ -692,6 +698,17 @@ mod tests {
 
     /// Эталон: баржа 20×6×3 — проектная осадка 0.35·D = 1.05 м (трапеции точны
     /// на прямоугольнике), GM = KB + BM − KG = 0.525 + 360/126 − 1.5.
+    #[test]
+    fn cargo_steamer_floats_at_design_load() {
+        let hull=Hull::from_json(include_str!(
+            "../../../../../shipyard-godot/blueprints/cargo_steamer.json"
+        )).unwrap();
+        let (state,mass)=design_float(&hull).unwrap();
+        assert!((3.0..8.5).contains(&state.draft_midship()));
+        assert!(state.gm>0.25);
+        assert!((state.hydro.volume*crate::RHO_SEAWATER-mass.mass).abs()<0.01);
+    }
+
     #[test]
     fn design_float_barge_matches_analytics() {
         let h = Hull::barge("Баржа", 20.0, 6.0, 3.0, 11);

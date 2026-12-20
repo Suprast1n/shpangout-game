@@ -11,6 +11,7 @@ var material := ShaderMaterial.new()
 var rebuilt := 0
 var glass := ShaderMaterial.new()
 var translucent := ShaderMaterial.new()
+var rounded := preload("res://scripts/bench/steamer_fittings.gd").new()
 
 static func xyz(v: Array) -> Vector3i:
 	return Vector3i(int(v[0]), int(v[1]), int(v[2]))
@@ -67,6 +68,8 @@ void fragment() {
 	var pane := Shader.new()
 	pane.code = shader.code.replace("ROUGHNESS = 0.63;", "ROUGHNESS = 0.15; ALPHA = 0.28;")
 	glass.shader = pane
+	rounded.name="RoundedDeckFittings"
+	add_child(rounded)
 
 func xray(on: bool) -> void:
 	for key in meshes:
@@ -84,10 +87,14 @@ func sync(blocks: Array, cut: Vector3i, shell_ids := {}) -> void:
 	var shear := {}
 	var moving := {}
 	var machinery := {}
+	var styled: Array = []
 	for b in blocks:
 		var low := xyz(b.at)
 		var high := (low + xyz(b.size)).min(cut)
 		if low.x >= high.x or low.y >= high.y or low.z >= high.z:
+			continue
+		if b.kind=="decor" and b.has("decor_profile") and high==low+xyz(b.size):
+			styled.append(b)
 			continue
 		if b.has("drive") and b.kind in ["propeller","shaft"]:
 			machinery[int(b.id)]=b
@@ -138,6 +145,7 @@ func sync(blocks: Array, cut: Vector3i, shell_ids := {}) -> void:
 					var a := low.max(key*CHUNK)
 					var end := high.min((key+Vector3i.ONE)*CHUNK)
 					buckets[key].append([a,end,b.colors,b.glow,low,high])
+	rounded.rebuild(styled)
 	rebuilt = 0
 	for key in cache:
 		if not buckets.has(key):

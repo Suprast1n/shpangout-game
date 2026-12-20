@@ -664,6 +664,7 @@ fn main() {
     {
         use shipyard_core::geometry::{Block, Component, Stock, Workbench};
         let b = Block {
+            decor_profile: None,
             drive: None,
             id: 1,
             kind: Component::Block,
@@ -682,6 +683,7 @@ fn main() {
         };
         add("верфь", "лист стали 4 мм, 1 м²", "кг", b.mass(), 31.4, 1e-9);
         let beam = Block {
+            decor_profile: None,
             kind: Component::Beam,
             at: [-10, -300, 270],
             size: [20, 600, 30],
@@ -690,6 +692,7 @@ fn main() {
             ..b.clone()
         };
         let column = Block {
+            decor_profile: None,
             drive: None,
             id: 2,
             kind: Component::Pillar,

@@ -49,7 +49,7 @@ const LINER_LESSON := "Учебный лайнер с чертежом"
 const LEGACY_LINER_LESSON := "Лайнер · по чертежу"
 const LINER_SECTION := 48
 var liner_guide := preload("res://scripts/liner_lesson.gd").new()
-const BUILDS := {"Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Палубы · проба":"deck_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors", LINER_LESSON:"liner_lesson"}
+const BUILDS := {"Грузовой пароход · 136 м":"cargo_steamer","Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Палубы · проба":"deck_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors", LINER_LESSON:"liner_lesson"}
 var plan := preload("res://scripts/interior_plan.gd").new()
 var hull_controls: Array[Control] = []
 const UNDO_CAP := 100
@@ -692,6 +692,9 @@ func load_preset(name: String) -> bool:
 		set_snap(INCH_STEPS[0] if Units.imperial else SNAP_STEPS[0])
 		liner_guide.start()
 		_status.text="Учебный лайнер · сечение и подложка готовы."
+	if name=="Грузовой пароход · 136 м":
+		_set_mode(4)
+		_status.text="Грузовой пароход: корпус и палубные детали можно править."
 	if name=="Пустой стапель":
 		bench._select_type(0)
 		bench.brush_axes=[1,2,3]

@@ -90,6 +90,18 @@ pub struct DriveSettings {
     pub channel: DriveChannel,
 }
 
+/// Округлые силуэты палубного декора; размеры блока остаются редактируемыми.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecorProfile {
+    Mast,
+    Funnel,
+    FunnelTop,
+    Vent,
+    Winch,
+    Boat,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Block {
     #[serde(default, skip_serializing_if = "upright")]
@@ -98,6 +110,8 @@ pub struct Block {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drive: Option<DriveSettings>,
     pub kind: Component,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decor_profile: Option<DecorProfile>,
     #[serde(default = "default_gauge", skip_serializing_if = "is_default_gauge")]
     pub gauge_mm: u16,
     /// Искусственное препятствие при закрытии водонепроницаемой двери.
@@ -253,6 +267,9 @@ impl Workbench {
         let mut ids = BTreeMap::new();
         for b in &self.blocks {
             b.profile()?;
+            if b.decor_profile.is_some() && b.kind != Component::Decor {
+                return Err(CoreError::Invalid("округлый профиль доступен только декору"));
+            }
             if !upright(&b.tip) && (b.kind != Component::Pillar || b.axes[0].unsigned_abs() != 3) {
                 return Err(CoreError::Invalid("наклон доступен только для стоек"));
             }
@@ -512,6 +529,7 @@ mod tests {
             blocks: vec![Block {
                 drive: None,
                 id: 1,
+                decor_profile: None,
                 kind: Component::Block,
                 gauge_mm: 6,
                 tip: [0; 2],
@@ -561,6 +579,7 @@ mod tests {
         w.blocks.push(Block {
             drive: None,
             id: 2,
+            decor_profile: None,
             kind: Component::Decor,
             size: [5, 5, 5],
             at: [50, 0, 50],
@@ -605,6 +624,7 @@ mod tests {
         w.blocks.push(Block {
             drive: None,
             id: 2,
+            decor_profile: None,
             kind: Component::Battery,
             active: true,
             ..w.blocks[0].clone()
