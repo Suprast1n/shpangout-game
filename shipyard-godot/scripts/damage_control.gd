@@ -173,7 +173,7 @@ func _ready() -> void:
 	onboard.deck_model=decks
 	ship.add_child(onboard)
 	onboard.setup(ship,$Camera,blocks,design.get("workbench",{}).get("blocks",[]),hull.mesh,
-		design.get("decks",[]),decks.meshes,TrialSession.start_deck)
+		design.get("decks",[]),decks.meshes,TrialSession.start_deck if TrialSession.start_onboard else -1)
 	onboard.active_changed.connect(_walk_visibility)
 	onboard.notice.connect(func(message): trial_notice.text = message; trial_notice.show())
 	summary.get_parent().add_child(flood_plan)
@@ -229,7 +229,7 @@ func _ready() -> void:
 	elif TrialSession.mode == "demo":
 		_load_weak_demo()
 	elif TrialSession.start_onboard:
-		onboard.request_start()
+		onboard.request_start(true)
 	TrialSession.start_slipway = false
 	TrialSession.start_port = false
 	TrialSession.start_storm = false

@@ -31,6 +31,7 @@ var deck_candidates: Array[AABB] = []
 var profiled_decks: Array = []
 var profiled_meshes: Array = []
 var preferred_deck := -1
+var _choose_deck_for_entry := false
 const DeckSurface := preload("res://scripts/deck_surface.gd")
 var deck_low := 0.0
 var door_state := {}
@@ -267,7 +268,7 @@ func set_openings(openings: Array) -> void:
 		if o.get("component_id") != null and o.kind in ["door","hatch"]:
 			door_state[int(o.component_id)] = {"open": o.open, "index": int(o.index), "name": o.name}
 
-func request_start() -> void:
+func request_start(chosen_deck := false) -> void:
 	if active or start_ticks > 0:
 		return
 	if not available:
@@ -280,6 +281,7 @@ func request_start() -> void:
 	view.position.y=EYE
 	crouching=false
 	jump_pending=false
+	_choose_deck_for_entry=chosen_deck
 	start_ticks = 2
 
 func stop() -> void:
@@ -300,6 +302,15 @@ func _exit_tree() -> void:
 const SPAWN_POINTS := [Vector2(0.5,0.5),Vector2(0.25,0.5),Vector2(0.75,0.5),
 	Vector2(0.5,0.25),Vector2(0.5,0.75),Vector2(0.25,0.25),Vector2(0.75,0.75),
 	Vector2(0.1,0.5),Vector2(0.9,0.5),Vector2(0.25,0.75),Vector2(0.75,0.25)]
+
+
+# Не начинаем посадку в районе рубки: на том же уровне прежде
+# проверяем открытую оконечность. Для выбранной палубы приоритет не меняем.
+const OPEN_BOARD_POINTS := [Vector2(0.86,0.5),Vector2(0.14,0.5),Vector2(0.75,0.5),
+	Vector2(0.25,0.5),Vector2(0.86,0.34),Vector2(0.86,0.66),Vector2(0.14,0.34),
+	Vector2(0.14,0.66),Vector2(0.5,0.5),Vector2(0.5,0.25),Vector2(0.5,0.75),
+	Vector2(0.25,0.25),Vector2(0.25,0.75),Vector2(0.75,0.25),Vector2(0.75,0.75)]
+const BOARD_ROUTE := 1.25
 
 
 func _board_top() -> float:
@@ -328,7 +339,7 @@ func _spawn() -> bool:
 	query.shape = capsule
 	var ray := PhysicsRayQueryParameters3D.new()
 	ray.collision_mask=WALK_LAYER
-	var selected := preferred_deck>=0 and preferred_deck<profiled_decks.size()
+	var selected := _choose_deck_for_entry and preferred_deck>=0 and preferred_deck<profiled_decks.size()
 	# Верхние площадки верстака и профилированные палубы участвуют в одном
 	# поиске. Явно выбранная в редакторе палуба остаётся отдельной командой.
 	var surfaces: Array[Dictionary]=[]
@@ -341,8 +352,9 @@ func _spawn() -> bool:
 			surfaces.append({"box":deck_candidates[i],"height":deck_candidates[i].end.y})
 		surfaces.sort_custom(func(a: Dictionary,b: Dictionary):return a.height>b.height)
 	var overhead := _board_top() if not selected else 0.0
+	var sight := _boarding_sight_range() if not selected else 0.0
 	for surface in surfaces:
-		for uv: Vector2 in SPAWN_POINTS:
+		for uv: Vector2 in (SPAWN_POINTS if selected else OPEN_BOARD_POINTS):
 			var foot: Vector3
 			if surface.has("deck"):
 				foot=_profile_foot(surface.deck,uv)
@@ -365,7 +377,7 @@ func _spawn() -> bool:
 			var up:=global_basis.orthonormalized().y
 			if absf(surface_point.y-foot.y)>0.20 or hit.normal.dot(up)<0.55:
 				continue
-			if _try_foot(space,query,surface_point+Vector3.UP*0.055):
+			if _try_foot(space,query,surface_point+Vector3.UP*0.055,not selected,overhead,sight):
 				return true
 	return false
 
@@ -392,14 +404,80 @@ func _profile_foot(index: int, uv: Vector2) -> Vector3:
 	return Vector3(x,height_at_foot,z)
 
 
-func _try_foot(space: PhysicsDirectSpaceState3D, query: PhysicsShapeQueryParameters3D, foot: Vector3) -> bool:
+# Пройти первые шаги важнее, чем только поместить капсулу в одну точку:
+# тесный карман между стенками/оборудованием может иметь свободный потолок.
+func _boarding_heading(space: PhysicsDirectSpaceState3D, query: PhysicsShapeQueryParameters3D,
+		foot: Vector3, basis: Basis, overhead: float) -> Vector3:
+	var probe := PhysicsRayQueryParameters3D.new()
+	probe.collision_mask=WALK_LAYER
+	for direction: Vector3 in [Vector3.RIGHT,Vector3.LEFT,Vector3.FORWARD,Vector3.BACK]:
+		var supported := true
+		for alpha: float in [0.42,0.82,1.0]:
+			var sample:=foot+direction*(BOARD_ROUTE*alpha)
+			probe.from=to_global(Vector3(sample.x,overhead,sample.z))
+			probe.to=to_global(sample-Vector3.UP*0.30)
+			var ground:=space.intersect_ray(probe)
+			if ground.is_empty() or ground.normal.dot(basis.y)<0.55:
+				supported=false
+				break
+			var local_ground:=to_local(ground.position)
+			if absf(local_ground.y-foot.y)>0.26:
+				supported=false
+				break
+		if not supported:
+			continue
+		# Небольшой запас над настилом для выпуклой палубы: проверяем
+		# не только центр прохода, но всю стоящую капсулу игрока.
+		query.transform=Transform3D(basis,to_global(foot+Vector3.UP*(HEIGHT/2.0+0.12)))
+		if not space.intersect_shape(query,1).is_empty():
+			continue
+		query.motion=basis*direction*BOARD_ROUTE
+		var sweep:=space.cast_motion(query)
+		query.motion=Vector3.ZERO
+		if not sweep.is_empty() and sweep[0]>=0.99:
+			return direction
+	return Vector3.ZERO
+
+
+func _boarding_sight_range() -> float:
+	var extent:=_skin.get_aabb().size.length() if _skin else 0.0
+	for mesh: Mesh in profiled_meshes:
+		if mesh:
+			extent=maxf(extent,mesh.get_aabb().size.length())
+	for deck: AABB in deck_candidates:
+		extent=maxf(extent,deck.size.length())
+	return maxf(32.0,extent+2.0)
+
+
+func _is_outside(space: PhysicsDirectSpaceState3D, foot: Vector3, sight: float) -> bool:
+	# Высокие стенки замкнутой рубки должны отсечь даже достаточно
+	# просторный карман без крыши. Низкие леера не перекрывают вид.
+	var ray:=PhysicsRayQueryParameters3D.new()
+	ray.collision_mask=WALK_LAYER
+	var head:=foot+Vector3.UP*(EYE-0.05)
+	ray.from=to_global(head)
+	for i in 8:
+		var azimuth:=float(i)*TAU/8.0
+		ray.to=to_global(head+Vector3(cos(azimuth),0.0,sin(azimuth))*sight)
+		if space.intersect_ray(ray).is_empty():
+			return true
+	return false
+
+
+func _try_foot(space: PhysicsDirectSpaceState3D, query: PhysicsShapeQueryParameters3D,
+		foot: Vector3, exposed: bool, overhead: float, sight: float) -> bool:
 	var basis := global_basis.orthonormalized()
 	query.transform=Transform3D(basis,to_global(foot+Vector3.UP*HEIGHT/2.0))
 	if not space.intersect_shape(query,1).is_empty():
 		return false
+	var heading:=Vector3.RIGHT
+	if exposed:
+		heading=_boarding_heading(space,query,foot,basis,overhead)
+		if heading.is_zero_approx() or not _is_outside(space,foot,sight):
+			return false
 	actor.up_direction=basis.y
 	actor.position = foot
-	actor.rotation.y = -PI/2.
+	actor.rotation.y = atan2(-heading.x,-heading.z)
 	actor.velocity = Vector3.ZERO
 	view.rotation.x = 0.0
 	fall_speed = 0.0
@@ -442,7 +520,7 @@ func _physics_process(delta: float) -> void:
 	if start_ticks > 0:
 		start_ticks -= 1
 		if start_ticks == 0 and not _spawn():
-			notice.emit("Не нашлось места для выхода на палубу: нужно свободное место над настилом.")
+			notice.emit("Не нашлось безопасного выхода на палубу: нужен свободный настил и проход.")
 		return
 	if not active:
 		return
