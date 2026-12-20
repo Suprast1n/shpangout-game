@@ -264,6 +264,9 @@ func _setup_slipway(design: Dictionary, resuming := false) -> void:
 		free_sail.name="FreeSail"
 		add_child(free_sail)
 		free_sail.build(slipway.riverbank.walk_shore[1].edges,_trial_column)
+		# Старый рейс без кранцев получает запись при продолжении.
+		if ship.free_quay_report().is_empty() and not ship.set_free_quay(free_sail.fender_edge):
+			push_warning("Не удалось подключить кранцы причала")
 		free_sail.mount_hint(onboard.overlay)
 		strength_panel.hide()
 		pause_button.reparent(_trial_column)
@@ -974,7 +977,7 @@ func _update_hud() -> void:
 		var r: PackedFloat64Array=ship.resistance_report()
 		var knots := r[0]*1.943844 if r.size()==3 else 0.0
 		free_sail.update_area(p,slipway.bounds.size.x,slipway.coast_x)
-		txt=free_sail.summary(knots,p,telegraph!=null and telegraph.active)+"\n\n"
+		txt=free_sail.summary(knots,p,telegraph!=null and telegraph.active,ship.free_quay_report())+"\n\n"
 		state_label.visible=free_sail.details.button_pressed
 		if not free_sail.details.button_pressed:
 			if ship.is_broken():

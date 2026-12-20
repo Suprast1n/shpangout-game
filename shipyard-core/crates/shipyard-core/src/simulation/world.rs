@@ -142,6 +142,7 @@ pub struct ShipWorld {
     pub installed_drives: Option<Vec<InstalledDrive>>,
     pub telegraph: Option<[f64; 3]>,
     pub port_trial: Option<PortTrial>,
+    pub free_quay: Option<super::FreeQuay>,
     pub bar_trial: Option<super::BarTrial>,
     pub slam_monitor: Option<super::SlamMonitor>,
     pub slam_loads: Option<super::SlamLoads>,
@@ -263,6 +264,7 @@ impl ShipWorld {
             installed_drives: None,
             telegraph: None,
             port_trial: None,
+            free_quay: None,
             bar_trial: None,
             slam_monitor: None,
             slam_loads: None,
@@ -359,6 +361,7 @@ impl ShipWorld {
             installed_drives: None,
             telegraph: None,
             port_trial: None,
+            free_quay: None,
             bar_trial: None,
             slam_monitor: None,
             slam_loads: None,
@@ -1215,6 +1218,14 @@ impl ShipWorld {
         })
     }
 
+    pub fn set_free_quay(&mut self, edge: &[[f64; 2]]) -> bool {
+        if self.free_quay.is_some() || self.port_trial.is_some() {
+            return false;
+        }
+        self.free_quay = super::FreeQuay::new(&self.hull, edge);
+        self.free_quay.is_some()
+    }
+
     pub fn enable_port_trial(&mut self) {
         self.port_trial = Some(PortTrial::new(&self.hull, &self.body, self.origin_world()));
     }
@@ -1441,6 +1452,11 @@ impl ShipWorld {
             force += f;
             torque += m;
         }
+        if let Some(quay) = &self.free_quay {
+            let c = quay.contact(&self.body, self.origin_world());
+            force += c.force;
+            torque.z += c.yaw;
+        }
         if let Some(bar) = &self.bar_trial {
             let (f, m) = bar.contact(&self.body, self.origin_world());
             force += f;
@@ -1595,6 +1611,12 @@ impl ShipWorld {
         }
         if let Some(loads) = &self.slam_loads {
             loads.hash_into(|v| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            });
+        }
+        if let Some(quay) = &self.free_quay {
+            quay.hash_into(|v| {
                 h ^= v;
                 h = h.wrapping_mul(0x100000001b3);
             });

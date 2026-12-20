@@ -49,6 +49,7 @@ pub enum ReplayInput {
     WindOnly { speed: f64, radians: f64 },
     PortCurrent { vx: f64, vy: f64 },
     PortMooring { end: usize, secure: bool },
+    FreeQuay(Vec<[f64; 2]>),
 }
 
 /// Вход, привязанный к тику (подаётся ДО шага с этим номером, 0-based).
@@ -116,6 +117,7 @@ impl ReplayInput {
             ReplayInput::WindOnly { speed, radians } => return world.set_wind_only(*speed, *radians),
             ReplayInput::PortCurrent { vx, vy } => return world.set_port_current(*vx, *vy),
             ReplayInput::PortMooring { end, secure } => return world.set_port_mooring(*end, *secure),
+            ReplayInput::FreeQuay(edge) => return world.set_free_quay(edge),
         }
         true
     }

@@ -7,6 +7,7 @@ const STOP := 2
 var selected := STOP
 var quay := Vector3.ZERO
 var shore_center := Vector2.ZERO
+var fender_edge := PackedVector2Array()
 var open_water := false
 var details := CheckButton.new()
 var onboard_hint := Label.new()
@@ -27,8 +28,18 @@ func build(edges: PackedVector3Array, column: VBoxContainer) -> void:
 	label.rotation_degrees.y=-90.0
 	label.position=quay+Vector3(-0.02,0.91,0)
 	add_child(label)
+	for j in range(i-4,i+5):
+		var edge := edges[j]
+		# Порог контакта 0,45 м в море от линии основания кранца.
+		fender_edge.append(Vector2(edge.x,edge.z))
+		if j<i+4:
+			var next := edges[j+1]
+			for f in [0.26,0.74]:
+				var at := edge.lerp(next,f)
+				_post(Vector3(at.x-0.18,-0.65,at.z),
+					Vector3(0.50,minf(at.y+0.58,2.4),0.38),Color("#25292b"),false)
 	for f in [-1,1]:
-		var p := edges[i+f*2]+Vector3(0.52,0,0)
+		var p := edges[i+f*4]+Vector3(0.52,0,0)
 		_post(p,Vector3(0.24,2.1,0.24),Color("#343e44"),false)
 		_post(p+Vector3.UP*2.08,Vector3(0.42,0.38,0.42),Color("#ffcf82"),true)
 	details.name="FreeSailDetails"
@@ -94,9 +105,15 @@ func follow_ocean(ocean: MeshInstance3D, focus: Vector3) -> void:
 	ocean.position=Vector3(next.x,ocean.position.y,next.y)
 
 
-func summary(knots: float, ship_position: Vector3, independent: bool) -> String:
+func summary(knots: float, ship_position: Vector3, independent: bool, fenders: PackedFloat64Array) -> String:
 	var near := "Открытая вода" if open_water else "Акватория верфи"
 	var gap := Vector2(ship_position.x,ship_position.z).distance_to(shore_center)
 	var command: String = "Раздельно по валам" if independent else TITLES[selected]
 	onboard_hint.text="%s   ·   %.1f уз   ·   %s\n↑/↓ — тяга · ←/→ — руль · End — стоп" % [near,knots,command] if not independent else "%s   ·   %.1f уз   ·   %s\n←/→ — руль · F — к телеграфу" % [near,knots,command]
-	return "[color=#95D8ED][b]СВОБОДНЫЙ ВЫХОД[/b][/color]\n%s · %.1f уз\nПриказ: %s\nДо ориентира «Причал верфи»: %.0f м" % [near,knots,command,gap]
+	var quay_hint := "До «Причала верфи»: %.0f м" % gap
+	if fenders.size()==2 and fenders[1]>0.0:
+		quay_hint="Борт касается кранцев"
+		onboard_hint.text+="  ·  Касание кранцев"
+	elif fenders.size()==2 and fenders[0]<8.0:
+		quay_hint="Зазор до причала: %.1f м" % fenders[0]
+	return "[color=#95D8ED][b]СВОБОДНЫЙ ВЫХОД[/b][/color]\n%s · %.1f уз\nПриказ: %s\n%s" % [near,knots,command,quay_hint]

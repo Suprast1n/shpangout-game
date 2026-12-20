@@ -771,6 +771,31 @@ impl ShipSim {
         }).unwrap_or(-1)
     }
 
+    /// Края кранцев в мировых осях Godot X/Z. В записи используются оси ядра X/Y.
+    #[func]
+    fn set_free_quay(&mut self, points: PackedVector2Array) -> bool {
+        if !(2..=25).contains(&points.len()) {
+            return false;
+        }
+        let edge: Vec<[f64; 2]> = points.as_slice().iter()
+            .map(|p| [f64::from(p.x), -f64::from(p.y)]).collect();
+        let Some(world) = self.world.as_mut() else { return false; };
+        if !world.set_free_quay(&edge) {
+            return false;
+        }
+        self.record_input(ReplayInput::FreeQuay(edge));
+        true
+    }
+
+    /// Зазор в метрах и сила в ньютонах (вне зоны зазор бесконечен).
+    #[func]
+    fn free_quay_report(&self) -> PackedFloat64Array {
+        let Some(w) = self.world.as_ref() else { return PackedFloat64Array::new(); };
+        let Some(quay) = &w.free_quay else { return PackedFloat64Array::new(); };
+        let c = quay.contact(&w.body, w.origin_world());
+        PackedFloat64Array::from(&[c.gap, c.force.norm()][..])
+    }
+
     #[func]
     fn set_port_current(&mut self, east: f64, godot_z: f64) -> bool {
         let Some(w) = self.world.as_mut() else { return false; };

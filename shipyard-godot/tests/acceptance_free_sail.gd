@@ -49,6 +49,8 @@ func run() -> void:
 	var berth: Vector3=trial.free_sail.quay
 	var coast: float=slip.coast_x
 	check(is_finite(slip.walk.ground(Vector2(berth.x+0.6,berth.z))),"quay is attached to the walkable shore")
+	check(trial.free_sail.fender_edge.size()==9 and trial.ship.free_quay_report().size()==2,
+		"the marked berth supplies the physical edge to the replayable simulation")
 	slip.start.pressed.emit()
 	slip._process(slip.duration)
 	check(trial.ship.can_process() and slip.phase==2,"ordinary stern-first launch hands the hull to ShipSim")
@@ -101,6 +103,36 @@ func run() -> void:
 	key(trial,KEY_F11)
 	await tree.scene_changed
 	check(tree.current_scene.scene_file_path==TrialSession.EDITOR,"F11 returns to the editor")
+	check_contact()
 	DirAccess.remove_absolute(SAVE)
 	print("ACCEPTANCE FREE SAIL: ","PASS" if ok else "FAIL")
 	tree.quit(0 if ok else 1)
+
+func check_contact() -> void:
+	# Та же связь X/Z с ядром, но причал прямо по курсу для короткого опыта.
+	var ship = ClassDB.instantiate("ShipSim")
+	add_child(ship)
+	ship.process_mode=Node.PROCESS_MODE_DISABLED
+	var design := FileAccess.get_file_as_string("res://blueprints/shaped_demo.json")
+	if not ship.load_trial_design(design) or not ship.attach_build():
+		check(false,"load the fender approach fixture")
+		ship.queue_free()
+		return
+	var bow: float=ship.build_mesh(24).get_aabb().end.x+ship.position.x
+	check(not ship.set_free_quay(PackedVector2Array([Vector2.ZERO,Vector2.ZERO])),
+		"reject invalid wall before recording")
+	check(ship.set_free_quay(PackedVector2Array([Vector2(bow+0.73,-10),Vector2(bow+0.73,10)])),
+		"set a finite wall ahead")
+	ship.set_controls(0.55*ship.trial_thrust_limit(),0.0)
+	var peak := 0.0
+	var minimum := INF
+	for i in 12:
+		ship.advance_ticks(120)
+		var f: PackedFloat64Array=ship.free_quay_report()
+		peak=maxf(peak,f[1])
+		minimum=minf(minimum,f[0])
+	print("FREE QUAY: peak ",peak," N; minimum wall clearance ",minimum," m")
+	check(peak>20.0 and minimum>0.0 and minimum<0.44,
+		"sailing into the fender compresses it but does not cross the masonry")
+	check(JSON.parse_string(ship.replay_verify()).ok,"fender contact replays to the same hashes")
+	ship.queue_free()

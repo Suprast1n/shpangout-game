@@ -77,6 +77,25 @@ fn main() {
         let mut w = ShipWorld::at_equilibrium(
             barge(), MassProperties::new(mass(), KG), RHO_SEAWATER, 1. / 120., RULE,
         ).expect("равновесие баржи");
+        // До стенки 25 см от носа: сжато 20 см; сближение 0,4 м/с.
+        assert!(w.set_free_quay(&[[10.25,-5.],[10.25,5.]]));
+        w.body.velocity.x = 0.4;
+        let q = w.free_quay.as_ref().expect("кранцы");
+        let o = w.origin_world();
+        add("Причал", "Упругость и демпфер при сближении", "Н",
+            -q.contact(&w.body,o).force.x, 371_460., 1e-6);
+        w.body.velocity.x = -0.4;
+        add("Причал", "Демпфер не тянет корпус за уходящим бортом", "Н",
+            -q.contact(&w.body,o).force.x, 184_500., 1e-6);
+        add("Причал", "За торцом нет невидимой стенки", "Н",
+            q.contact(&w.body,o+Vec3::y()*12.).force.norm(), 0., 1e-12);
+    }
+
+    {
+        use shipyard_core::hydrostatics::Vec3;
+        let mut w = ShipWorld::at_equilibrium(
+            barge(), MassProperties::new(mass(), KG), RHO_SEAWATER, 1. / 120., RULE,
+        ).expect("равновесие баржи");
         w.enable_hull_resistance().expect("сопротивление");
         w.enable_port_trial();
         let p = w.port_trial.as_ref().expect("порт");
