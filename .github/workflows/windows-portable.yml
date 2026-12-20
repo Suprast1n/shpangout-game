@@ -88,6 +88,7 @@ jobs:
             if (!(Test-Path "$out/$file")) { throw "Incomplete export: $file is missing" }
           }
           Copy-Item docs/windows-preview-readme.txt "$out/README.txt"
+          Copy-Item -LiteralPath LICENSE -Destination "$out/Shpangout-LICENSE.txt" -ErrorAction Stop
           "Сборка: $env:GITHUB_SHA" | Add-Content -Encoding utf8 "$out/README.txt"
           curl.exe -fL --retry 3 "https://raw.githubusercontent.com/godotengine/godot/$env:GODOT_VERSION/COPYRIGHT.txt" -o "$out/Godot-COPYRIGHT.txt"
           if ($LASTEXITCODE -ne 0) { throw "Godot notices download failed" }
