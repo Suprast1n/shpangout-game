@@ -1,0 +1,67 @@
+[gd_scene load_steps=8 format=3]
+
+[ext_resource type="Script" path="res://scripts/breach_lab.gd" id="1"]
+
+[ext_resource type="Shader" path="res://shaders/ocean.gdshader" id="3"]
+
+[sub_resource type="ProceduralSkyMaterial" id="sky_mat"]
+sky_top_color = Color(0.25, 0.45, 0.7, 1)
+sky_horizon_color = Color(0.65, 0.75, 0.85, 1)
+ground_bottom_color = Color(0.1, 0.15, 0.2, 1)
+ground_horizon_color = Color(0.65, 0.75, 0.85, 1)
+
+[sub_resource type="Sky" id="sky"]
+sky_material = SubResource("sky_mat")
+
+[sub_resource type="Environment" id="env"]
+background_mode = 2
+sky = SubResource("sky")
+ambient_light_source = 3
+ambient_light_color = Color(0.5, 0.55, 0.6, 1)
+ambient_light_energy = 0.5
+tonemap_mode = 2
+tonemap_exposure = 0.85
+fog_enabled = true
+fog_light_color = Color(0.6, 0.7, 0.8, 1)
+fog_mode = 1
+fog_depth_begin = 185.0
+fog_depth_end = 1450.0
+fog_density = 0.92
+
+[sub_resource type="ShaderMaterial" id="ocean_mat"]
+render_priority = 0
+shader = ExtResource("3")
+shader_parameter/amplitude = 0.0
+shader_parameter/wavelength = 40.0
+shader_parameter/phase = 0.0
+shader_parameter/deep_color = Color(0.02, 0.1, 0.18, 1)
+shader_parameter/shallow_color = Color(0.1, 0.3, 0.42, 1)
+
+[sub_resource type="PlaneMesh" id="ocean_mesh"]
+material = SubResource("ocean_mat")
+size = Vector2(512, 512)
+
+[node name="Main" type="Node3D"]
+script = ExtResource("1")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 20, 0)
+shadow_enabled = true
+light_energy = 0.73
+directional_shadow_max_distance = 340.0
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("env")
+
+[node name="Camera" type="Camera3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 30, 15, 30)
+current = true
+fov = 55.0
+near = 0.035
+
+
+[node name="Ocean" type="MeshInstance3D" parent="."]
+mesh = SubResource("ocean_mesh")
+extra_cull_margin = 8.0
+
+[node name="Ship" type="ShipSim" parent="."]

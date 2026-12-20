@@ -18,6 +18,8 @@ mod weather_deck;
 pub use doors::DoorSeal;
 mod hydraulics;
 mod impact;
+mod jet;
+pub use jet::WaterJet;
 mod layout;
 mod overflow;
 mod shallow;
@@ -314,6 +316,8 @@ pub struct Opening {
     #[serde(skip)]
     pub wave: f64,
     #[serde(skip)]
+    pub seal_moved: [f64; 4],
+    #[serde(skip)]
     pub moved: f64,
     #[serde(skip)]
     pub first_flow: bool,
@@ -354,6 +358,7 @@ impl Opening {
             shattered: false,
             component_id: None,
             wave: 0.,
+            seal_moved: [0.; 4],
             moved: 0.,
             first_flow: false,
         }
@@ -483,6 +488,8 @@ impl Pump {
 /// Граф затопления судна.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FloodingNetwork {
+    #[serde(skip)]
+    pub balance: VolumeBalance,
     pub compartments: Vec<Compartment>,
     /// Старые записи без геометрии проёмов воспроизводятся прежним решателем.
     #[serde(default)]
@@ -533,6 +540,22 @@ pub struct FloodingNetwork {
     /// Лента попаданий для HUD и «чёрного ящика» (ПАКЕТ 003).
     #[serde(default)]
     pub impact_log: Vec<ImpactRecord>,
+}
+
+/// Баланс за один шаг, м³. Перекачка между отсеками не меняет запас судна.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct VolumeBalance {
+    pub before: f64,
+    pub received: f64,
+    pub discharged: f64,
+    pub pumped: f64,
+    pub after: f64,
+}
+
+impl VolumeBalance {
+    pub fn residual(&self) -> f64 {
+        (self.after - self.before) - (self.received - self.discharged - self.pumped)
+    }
 }
 
 impl FloodingNetwork {
@@ -593,6 +616,7 @@ impl FloodingNetwork {
 
     pub fn new(sea_level: f64) -> Self {
         Self {
+            balance: VolumeBalance::default(),
             compartments: Vec::new(),
             spatial: false,
             inertial: false,
@@ -654,6 +678,21 @@ impl FloodingNetwork {
             )
             .with_cd(0.7),
         )
+    }
+
+    /// Пробоина в середине боковой грани ячейки. Отметка — центр, span — высота.
+    pub fn side_breach(&mut self, cell: usize, area: f64, z: f64, span: f64, port: bool) -> Option<usize> {
+        let c = self.compartments.get(cell)?;
+        if !self.spatial || !area.is_finite() || area <= 0. || !z.is_finite()
+            || !span.is_finite() || span < 0. || z - span * 0.5 < c.base_z - 1e-6
+            || z + span * 0.5 > c.base_z + c.height + 1e-6 {
+            return None;
+        }
+        let xy = [c.center().x, c.y_center + (if port { -0.5 } else { 0.5 }) * c.breadth];
+        let k = self.breach(cell, area, z);
+        self.openings[k].xy = Some(xy);
+        self.openings[k].span = span;
+        Some(k)
     }
 
     /// Приказ «закрыть дверь» (в геймплее приходит с задержкой ~5 с).

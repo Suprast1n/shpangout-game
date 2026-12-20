@@ -1,0 +1,359 @@
+//! Свободная часть струи. Расход читается уже после ограничений переноса.
+//! Не переносит массу повторно и не прикладывает к судну дополнительных сил.
+use super::{FloodingNetwork, Opening, OpeningKind, Port, Vec3, WaterVertex};
+use crate::GRAVITY;
+
+#[derive(Clone, Copy, Debug)]
+pub struct WaterJet {
+    pub lip: Vec3,
+    pub velocity: Vec3,
+    pub gravity: Vec3,
+    pub seconds: f64,
+    pub flow: f64,
+    impact_normal: Vec3,
+    pub outside: bool,
+}
+
+impl WaterJet {
+    pub fn point(&self, t: f64) -> Vec3 {
+        self.lip + (self.velocity + self.gravity * (0.5 * t)) * t
+    }
+
+    pub fn landing(&self) -> Vec3 {
+        self.point(self.seconds)
+    }
+
+    // На выходе уровень моря под местом падения может отличаться от уровня
+    // у борта. Меняется только длина видимого участка, уже измеренный Q сохраняется.
+    pub(super) fn meet_sea(&mut self, distance: &impl Fn(Vec3) -> f64) {
+        let (mut lo, mut hi) = (0., 4.);
+        for _ in 0..20 {
+            let mid = 0.5 * (lo + hi);
+            if distance(self.point(mid)) > 0. {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        self.seconds = lo;
+    }
+
+    pub(super) fn draw(&self, out: &mut Vec<WaterVertex>) {
+        // Сечение сужается при разгоне: A(s) |v(s)| = |Q|.
+        if self.seconds <= 1e-4 {
+            return;
+        }
+        const N: usize = 16;
+        let mut last = None;
+        let across = self
+            .velocity
+            .cross(&self.gravity)
+            .try_normalize(1e-8)
+            .unwrap_or_else(Vec3::x);
+        for k in 0..=12 {
+            let time = self.seconds * k as f64 / 12.;
+            let v = self.velocity + self.gravity * time;
+            let radius = (self.flow.abs() / (std::f64::consts::PI * v.norm().max(1e-4))).sqrt();
+            let cross = across.cross(&v).try_normalize(1e-8).unwrap_or_else(Vec3::y);
+            let ring: [_; N + 1] = std::array::from_fn(|i| {
+                let s = i as f64 / N as f64;
+                let (a, b) = (std::f64::consts::TAU * s).sin_cos();
+                let normal = a * across + b * cross;
+                WaterVertex {
+                    position: self.point(time) + normal * radius,
+                    normal,
+                    // UV.x в секундах даёт скорость движения бликов вдоль струи.
+                    uv: [
+                        time as f32,
+                        (if self.outside { 12. } else { 10. }) + s as f32,
+                    ],
+                }
+            });
+            if let Some(prev) = last {
+                let p: [WaterVertex; N + 1] = prev;
+                for i in 0..N {
+                    out.extend([p[i], ring[i], p[i + 1], p[i + 1], ring[i], ring[i + 1]]);
+                }
+            }
+            last = Some(ring);
+        }
+        // Тонкий слой разбегающейся воды у точки удара, включая сухой настил.
+        // Кромка слегка приподнята. Это оптическая деталь, без добавочного объёма.
+        let up = self.impact_normal;
+        let u = up
+            .cross(&across)
+            .try_normalize(1e-8)
+            .unwrap_or_else(Vec3::x);
+        let v = up.cross(&u);
+        let speed = (self.velocity + self.gravity * self.seconds)
+            .norm()
+            .max(0.01);
+        let r = (self.flow.abs() / (std::f64::consts::PI * speed)).sqrt();
+        let splash = |i: usize, k: usize| {
+            let s = i as f64 / N as f64;
+            let (a, b) = (std::f64::consts::TAU * s).sin_cos();
+            let d = u * a + v * b;
+            let f = [0., 0.33, 1.][k];
+            let h = [0.12, 0.65, 0.04][k];
+            WaterVertex {
+                position: self.landing() + r * (3.25 * d * f + up * h),
+                normal: (up + 0.4 * d).normalize(),
+                uv: [f as f32, (if self.outside { 16. } else { 14. }) + s as f32],
+            }
+        };
+        for i in 0..N {
+            let a = splash(i, 1);
+            let b = splash(i + 1, 1);
+            out.extend([
+                splash(i, 0),
+                b,
+                a,
+                a,
+                b,
+                splash(i, 2),
+                b,
+                splash(i + 1, 2),
+                splash(i, 2),
+            ]);
+        }
+    }
+}
+
+impl FloodingNetwork {
+    /// Расход a→b (м³/с), открытая площадь (м²), напоры a и b над порогом (м).
+    pub fn opening_sample(&self, k: usize) -> Option<[f64; 4]> {
+        let o = self.openings.get(k)?;
+        let p = self.opening_center(o);
+        let sill = self.sill(o);
+        let area = if o.open || o.cracked || o.has_door_seal() {
+            o.effective_area()
+        } else {
+            0.
+        };
+        let head = |side| {
+            let (d, a) = self.heads(side, sill, o.wave, p);
+            d + a
+        };
+        Some([o.moved, area, head(o.a), head(o.b)])
+    }
+
+    /// У щелей одной двери разные отметки. Не направляем суммарный дебит
+    /// через сухие косяки. Широкое сообщение уже отрисовано единым зеркалом.
+    pub fn visit_streams(&self, mut visit: impl FnMut(&Opening, Option<WaterJet>)) {
+        for o in &self.openings {
+            if o.has_door_seal() {
+                if o.seal_moved.iter().any(|q| q.abs() > 1e-8) {
+                    for (band, q) in o.door_leaks().into_iter().zip(o.seal_moved) {
+                        if let Some(mut slot) = band.filter(|_| q.abs() > 1e-8) {
+                            slot.moved = q;
+                            visit(&slot, self.jet(&slot));
+                        }
+                    }
+                }
+            } else if o.moved.abs() > 1e-8 && self.channel(o).is_none() {
+                visit(o, self.jet(o));
+            }
+        }
+    }
+
+    pub fn jet(&self, o: &Opening) -> Option<WaterJet> {
+        if o.xy.is_none()
+            || o.moved.abs() < 1e-8
+            || o.has_door_seal()
+            || !matches!(
+                o.kind,
+                OpeningKind::Breach | OpeningKind::Window | OpeningKind::Door | OpeningKind::Hatch
+            )
+        {
+            return None;
+        }
+        let (i, outside) = match (o.a, o.b) {
+            (Port::Sea, Port::Compartment(i)) => (i, o.moved < 0.),
+            (Port::Compartment(i), Port::Sea) => (i, o.moved > 0.),
+            (Port::Compartment(a), Port::Compartment(b)) => {
+                (if o.moved > 0. { b } else { a }, false)
+            }
+            _ => return None,
+        };
+        let c = &self.compartments[i];
+        let mut lip = self.opening_center(o);
+        let offset = lip - c.center();
+        // Нормаль к ближайшей боковой грани. Не рисуем боковую струю от днища.
+        let dx = 0.5 * c.length - offset.x.abs();
+        let dy = 0.5 * c.breadth - offset.y.abs();
+        let hatch = o.kind == OpeningKind::Hatch;
+        if (!hatch && dx.min(dy) > 0.15) || self.up.z < 0.1 {
+            return None;
+        }
+        let axis = if hatch { 2 } else { usize::from(dy < dx) };
+        let mut direction = Vec3::zeros();
+        direction[axis] = offset[axis].signum() * if outside { 1. } else { -1. };
+        let mut area = o.effective_area();
+        if !hatch && o.span > 1e-6 {
+            let donor = if o.moved > 0. { o.a } else { o.b };
+            let depth = self.heads(donor, self.sill(o), o.wave, lip).0;
+            let wet = (depth / self.up.z).min(o.span);
+            lip.z -= (o.span - wet) * 0.5;
+            area *= wet / o.span;
+        }
+        if area < 1e-8 {
+            return None;
+        }
+        let velocity = direction * (o.moved.abs() / area);
+        let gravity = -GRAVITY * self.up;
+        let mut jet = WaterJet {
+            lip,
+            velocity,
+            gravity,
+            seconds: 0.,
+            flow: o.moved,
+            impact_normal: self.up,
+            outside,
+        };
+        // До первого пересечения с водой, настилом или стенкой. Полёт в мире,
+        // без добавочной силы в направлении наклонённой палубы.
+        let (normal, level) = if outside {
+            (self.up, self.sea_level + o.wave)
+        } else {
+            (self.surface_normal(i), self.surface(i).elevation)
+        };
+        let flying = |t| {
+            let p = jet.point(t);
+            normal.dot(&p) > level
+                && (outside
+                    || (p.z > c.base_z
+                        && p.x >= c.x_start
+                        && p.x <= c.x_end()
+                        && (p.y - c.y_center).abs() <= c.breadth * 0.5 + 1e-7))
+        };
+        if !flying(0.) {
+            return None;
+        }
+        let (mut lo, mut hi) = (0., 4.);
+        for _ in 0..24 {
+            let mid = (lo + hi) * 0.5;
+            if flying(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        jet.seconds = lo;
+        let p = jet.landing();
+        jet.impact_normal = if !outside && (p.z - c.base_z).abs() < 1e-5 {
+            Vec3::z()
+        } else if !outside && (p.dot(&normal) - level).abs() > 1e-5 {
+            -direction
+        } else {
+            normal.normalize()
+        };
+        (lo > 1e-4).then_some(jet)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flooding::{Compartment, Pump};
+
+    fn room() -> FloodingNetwork {
+        let mut n = FloodingNetwork::new(1.0);
+        n.spatial = true;
+        n.add_compartment(Compartment::new("А", 4., 4., 0., 3.));
+        n.side_breach(0, 0.1, 1.2, 0.4, true).unwrap();
+        n
+    }
+
+    #[test]
+    fn wet_span_at_hull_then_patch_and_reverse() {
+        let mut n = room();
+        let dt = 1. / 120.;
+        n.sample_sea(Vec3::z(), |p| -0.1 * p.y);
+        n.step(dt);
+        let q = n.openings[0].moved;
+        // Средняя скорость на смоченной половине прямоугольника.
+        let expected = 0.7 * (2. / 3.) * (2. * GRAVITY * 0.2).sqrt();
+        assert!((q - expected * 0.05).abs() < 1e-10);
+        let jet = n.jet(&n.openings[0]).unwrap();
+        assert!((jet.velocity.y - expected).abs() < 1e-10);
+        assert!((jet.landing().z - n.total_water() / 16.).abs() < 1e-5);
+        n.openings[0].patch_factor = 0.25;
+        n.step(dt);
+        assert!((n.openings[0].moved - q / 4.).abs() < 1e-10);
+        let v = n.total_water();
+        n.openings[0].patch_factor = 0.;
+        n.step(dt);
+        assert_eq!(v, n.total_water());
+        assert!(n.jet(&n.openings[0]).is_none());
+        n.compartments[0].water = 32.;
+        n.openings[0].patch_factor = 1.;
+        n.sample_sea(Vec3::z(), |_| -0.2);
+        n.step(dt);
+        let jet = n.jet(&n.openings[0]).unwrap();
+        assert!(jet.velocity.y < 0. && jet.outside && jet.flow < 0.);
+        assert!((jet.landing().z - 0.8).abs() < 1e-5);
+        assert!((n.balance.discharged + dt * jet.flow).abs() < 1e-12);
+    }
+
+    #[test]
+    fn two_sea_ports_transfer_and_limited_pumps_balance() {
+        let mut n = room();
+        n.add_compartment(Compartment::new("Б", 4., 4., 0., 3.).at_x(4.));
+        n.compartments[1].water = 32.;
+        n.side_breach(1, 0.12, 1.3, 0., false).unwrap();
+        n.sample_sea(Vec3::z(), |p| -p.y * 0.2);
+        n.add_pump(Pump::new("За борт", 1, Port::Sea, 0.12, 2000.));
+        n.add_pump(Pump::new(
+            "В соседний",
+            1,
+            Port::Compartment(0),
+            0.08,
+            2000.,
+        ));
+        n.power_budget_w = 2000.;
+        for pump in &mut n.pumps {
+            pump.on = true;
+        }
+        for _ in 0..120 {
+            n.step(1. / 120.);
+            let b = n.balance;
+            assert!(b.received > 0. && b.discharged > 0.);
+            assert!((b.pumped * 120. - 0.06).abs() < 1e-12);
+            assert!(b.residual().abs() < 1e-11);
+        }
+    }
+
+    #[test]
+    fn overhead_hatch_falls_down_without_counting_a_sea_inlet() {
+        let mut n = room();
+        n.openings.clear();
+        n.add_compartment(Compartment::new("Верх", 4., 4., 3., 1.).with_water(2.));
+        let mut o = Opening::new(
+            "Люк",
+            Port::Compartment(0),
+            Port::Compartment(1),
+            0.16,
+            3.,
+            OpeningKind::Hatch,
+        );
+        o.xy = Some([2., 0.]);
+        n.add_opening(o);
+        n.step(1. / 120.);
+        let j = n.jet(&n.openings[0]).unwrap();
+        assert!(j.flow < 0. && j.velocity.z < 0. && !j.outside);
+        assert!(j.landing().z < 0.001);
+        assert!((n.compartments[0].water + j.flow / 120.).abs() < 1e-12);
+        assert_eq!(n.balance.received, 0.);
+        assert!(n.balance.residual().abs() < 1e-12);
+    }
+
+    #[test]
+    fn full_receiver_cannot_draw_a_jet() {
+        let mut n = room();
+        n.compartments[0].water = 48.;
+        n.sea_level = 4.;
+        n.step(1. / 120.);
+        assert_eq!(n.balance.received, 0.);
+        assert!(n.jet(&n.openings[0]).is_none());
+    }
+}

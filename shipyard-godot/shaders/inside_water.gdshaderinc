@@ -1,0 +1,158 @@
+#include "res://shaders/water_optics.gdshaderinc"
+#ifdef HOLD_REFRACTION
+uniform sampler2D hold_scene : hint_screen_texture, filter_linear, repeat_disable;
+uniform sampler2D hold_z : hint_depth_texture, filter_nearest, repeat_disable;
+#endif
+uniform vec4 impacts[8]; // xyz в корпусе, w в м³/с
+varying vec3 along_x;
+varying vec3 along_z;
+
+#include "res://shaders/loft_volume.gdshaderinc"
+
+uniform float sim_time = 0.0;
+uniform bool surface_only = true;
+varying vec3 local;
+varying float roof;
+
+void vertex() {
+	along_x = MODELVIEW_NORMAL_MATRIX[0];
+	along_z = MODELVIEW_NORMAL_MATRIX[2];
+	if (UV.y >= 9.5 && UV.y < 13.5) {
+		// Небольшие неровности едут с потоком. У горловины радиус задан сечением.
+		float wave = sin(31.41593*UV.y + 44.0*(UV.x-sim_time));
+		float edge = cos(50.26548*UV.y - 61.0*(UV.x-sim_time));
+		VERTEX += NORMAL*(wave+edge)*smoothstep(0.0,0.28,UV.x)*0.008;
+	}
+	local = VERTEX;
+	roof = step(0.999,NORMAL.y);
+}
+
+float hash2(vec2 point) {
+	vec3 p = fract(point.xyx * vec3(0.1031,0.1030,0.0973));
+	p += dot(p,p.yzx+33.33);
+	return fract((p.x+p.y)*p.z);
+}
+
+float noise2(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f*f*(3.0-2.0*f);
+	return mix(mix(hash2(i),hash2(i+vec2(1.0,0.0)),f.x),
+	           mix(hash2(i+vec2(0.0,1.0)),hash2(i+vec2(1.0)),f.x),f.y);
+}
+
+void fragment() {
+	bool jet = UV.y >= 9.5;
+	bool weather_deck = UV.y >= 4.0 && !jet;
+	float kind = UV.y - (weather_deck ? 4.0 : 0.0);
+	if (!weather_deck && (UV.y < 11.5 || (UV.y >= 13.5 && UV.y < 15.5)) && loft_frames > 0 && !loft_contains(local)) { discard; }
+	ROUGHNESS = 0.21;
+	SPECULAR = 0.357;
+	if (dot(NORMAL,VIEW)<0.0) { NORMAL = -NORMAL; }
+	if (UV.y >= 13.5) {
+		vec2 q = vec2(UV.y*42.0,UV.x*5.0-sim_time*9.0);
+		float edge = noise2(q)*0.6+noise2(q*2.9)*0.4;
+		if (UV.x>0.46+edge*0.57) { discard; }
+		float spray = smoothstep(0.18,0.72,edge+0.2-0.60*UV.x);
+		ALBEDO = mix(vec3(0.045,0.112,0.125),vec3(0.59,0.74,0.76),spray);
+		ROUGHNESS = 0.29;
+	} else if (jet) {
+		float s = UV.y - (UV.y >= 11.5 ? 12.0 : 10.0);
+		vec2 q = vec2(s*42.0,(UV.x-sim_time)*15.0);
+		float strands = noise2(q)*0.68 + noise2(q*vec2(2.4,3.8))*0.32;
+		float spray = smoothstep(0.28,0.89,strands+0.30*UV.x);
+		float edge = 1.0-abs(dot(NORMAL,VIEW));
+		NORMAL = normalize(NORMAL+(along_x*0.43+along_z*0.25)*(strands-0.5));
+		ALBEDO = mix(vec3(0.065,0.19,0.20),vec3(0.58,0.70,0.73),spray);
+#ifdef HOLD_REFRACTION
+		// В просветах струи видна стенка за ней. Небо в буфере без глубины отбрасываем.
+		vec2 uv = SCREEN_UV + NORMAL.xy*(0.007+strands*0.012);
+		float raw = textureLod(hold_z,uv,0.0).r;
+		float scatter = clamp(0.28 + 0.65*spray + 0.14*edge,0.0,1.0);
+		if (raw > 0.000001 && surface_only) {
+			vec3 hit = sea_view_position(uv,raw,INV_PROJECTION_MATRIX);
+			if (hit.z < VERTEX.z) {
+				EMISSION = textureLod(hold_scene,uv,0.0).rgb*(1.0-scatter)*exp(-WATER_SIGMA*0.3);
+				ALBEDO *= scatter;
+			}
+		}
+#endif
+		ROUGHNESS = 0.22+0.32*spray;
+	} else if (kind >= 1.5) {
+		// Вытянутые полосы пены бегут от кромки к приёмнику.
+		bool runoff = kind >= 4.0;
+		float s = kind - (runoff ? 4.0 : 2.0);
+		vec2 p = vec2(48.0*s, 4.0*UV.x - 6.0*sim_time);
+		float foam = noise2(p)*0.63 + 0.37*noise2(p*vec2(2.4,1.75));
+		float crest = 1.0-smoothstep(0.0,0.055,UV.x);
+		ALBEDO = mix(vec3(0.026,0.40,0.64),vec3(0.8,0.99,1.0),
+			clamp(0.68*crest+smoothstep(0.20,0.86,foam),0.0,1.0));
+		if (runoff) {
+			float side_fade = smoothstep(0.0,0.09,min(s,1.0-s));
+			float tail = 1.0-smoothstep(0.36,1.0,UV.x);
+			// Разбиваем слив на струйки, без полупрозрачной стенки между
+			// морем и мокрым настилом.
+			float coverage = side_fade*tail*mix(0.44,0.97,foam);
+			if (hash2(floor(FRAGCOORD.xy)) > coverage) { discard; }
+			ALBEDO = mix(vec3(0.079,0.27,0.32),vec3(0.67,0.83,0.85),
+				smoothstep(0.28,0.84,foam));
+		}
+	} else if (kind > 0.5) {
+		// Сухая часть сетки не должна перекрывать палубу.
+		if (UV.x < 0.00025) { discard; }
+		vec2 p = local.xz;
+		float t = sim_time*0.6;
+		float waves = 0.64*noise2(p*vec2(3.0,6.0)+vec2(t,-t))
+			+ 0.36*noise2(p*vec2(7.0,13.0)+vec2(-t,2.0*t));
+		// Нормали колец расходятся от точки пересечения струи с зеркалом.
+		vec2 tilt = vec2(waves-0.5,noise2(4.0*p+t)-0.5)*0.065;
+		float splash = 0.0;
+		for (int i=0; i<8; i++) {
+			vec4 hit = impacts[i];
+			if (hit.w <= 0.0) { break; }
+			vec2 d = p-hit.xz;
+			float r = length(d);
+			float w = min(1.0,sqrt(hit.w*4.0))*(1.0-smoothstep(0.06,0.27,abs(local.y-hit.y)));
+			float ring = sin(27.0*r-15.0*sim_time+waves*1.6);
+			tilt += d/max(0.04,r)*ring*0.43*w*exp(-1.5*r);
+			splash += w*(0.14*max(ring,0.0)*exp(-1.7*r)+0.75*(1.0-smoothstep(0.08,0.36,r))*waves);
+		}
+		NORMAL = normalize(NORMAL+tilt.x*along_x+tilt.y*along_z);
+		float mu = abs(dot(NORMAL,VIEW));
+		float path = UV.x/max(0.15,mu);
+		ALBEDO = mix(WATER_VOLUME,vec3(0.085,0.141,0.145),exp(-WATER_SIGMA*path));
+#ifdef HOLD_REFRACTION
+		// Подводная часть луча ограничена непрозрачным полом или набором.
+		// В осмотре сквозь борт цвет наружной сцены в трюм не подмешивается.
+		if (!weather_deck && surface_only && mu>0.04) {
+			vec2 uv = SCREEN_UV + tilt*min(0.055,path*0.22);
+			float raw = textureLod(hold_z,uv,0.0).r;
+			if (raw>0.000001 && all(greaterThan(uv,vec2(0.0))) && all(lessThan(uv,vec2(1.0)))) {
+				vec3 hit = sea_view_position(uv,raw,INV_PROJECTION_MATRIX);
+				if (hit.z<VERTEX.z && length(hit-VERTEX)<path+0.15) {
+					vec3 thru = exp(-WATER_SIGMA*length(hit-VERTEX))*(1.0-water_fresnel(mu));
+					EMISSION = textureLod(hold_scene,uv,0.0).rgb*thru*0.74;
+					ALBEDO = WATER_VOLUME*(1.0-thru)+vec3(0.003);
+				}
+			}
+		}
+#endif
+		ALBEDO += vec3(splash);
+		ROUGHNESS = 0.12 + 0.14*waves;
+		if (weather_deck) {
+			float threads = noise2(p*vec2(4.0,12.0)+vec2(-2.2*t,t));
+			float foam = smoothstep(0.57,0.83,0.60*threads+0.40*waves);
+			float edge = 1.0-smoothstep(0.008,0.09,UV.x);
+			vec3 sheet = mix(vec3(0.035,0.16,0.23),vec3(0.085,0.33,0.39),waves);
+			ALBEDO = mix(sheet,vec3(0.70,0.82,0.82),clamp(0.60*foam+0.20*edge,0.0,0.75));
+		}
+	} else {
+		// В осмотре нужны боковые грани объёма, в обычном виде и при прогулке это не поверхность воды.
+		if (surface_only) { discard; }
+		// У заполненной до потолка ячейки нет свободной кромки на потолке.
+		float depth = mix(max(0.0,UV.x),0.18,roof);
+		float rim = 1.0 - smoothstep(0.0,max(0.035,fwidth(depth)*1.5),depth);
+		vec3 body = mix(WATER_VOLUME,vec3(0.055,0.19,0.22),exp(-WATER_SIGMA*depth*3.0));
+		ALBEDO = mix(body,vec3(0.45,0.98,1.0),rim);
+	}
+}

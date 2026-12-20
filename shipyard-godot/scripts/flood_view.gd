@@ -10,6 +10,8 @@ var balance := preload("res://scripts/side_balance.gd").new()
 var section := preload("res://scripts/slosh_section.gd").new()
 var panel: PanelContainer
 var pause := Button.new()
+const INSPECT := preload("res://shaders/inside_water.gdshader")
+const SURFACE := preload("res://shaders/inside_surface.gdshader")
 var water := ShaderMaterial.new()
 var shell_material := ShaderMaterial.new()
 var painted := ShaderMaterial.new()
@@ -25,7 +27,7 @@ func setup(scene, panels: Array) -> void:
 	name="Вода"
 	hide()
 	cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	water.shader=preload("res://shaders/inside_water.gdshader")
+	water.shader=SURFACE
 	material_override=water
 	original=trial.hull.material_override
 	shell_material.shader=SHELL_SHADER
@@ -90,6 +92,15 @@ func _sync_mode() -> void:
 	# Этот режим оставляет только зеркало воды и струи, без стенок
 	# расчётных ячеек. Обычная непрозрачная обшивка скрывает их от камеры.
 	var inspect := button.button_pressed
+	var shader := INSPECT if inspect else SURFACE
+	if water.shader != shader:
+		# Маска должна оставаться и после переключения варианта материала.
+		var values := {}
+		for key in ["loft_sections","loft_frames","loft_points","loft_min","loft_max","impacts"]:
+			values[key] = water.get_shader_parameter(key)
+		water.shader = shader
+		for key in values:
+			water.set_shader_parameter(key,values[key])
 	water.set_shader_parameter("surface_only",not inspect)
 	visible=(_onboard or _outside_surface or inspect) and trial.ship.has_flooding() and not trial.ship.is_broken()
 	if not visible:
@@ -147,6 +158,7 @@ func refresh(force := false) -> void:
 		var volume: float = trial.ship.flood_volume_m3()
 		if tick!=last_tick:
 			mesh=trial.ship.flood_mesh() if volume>0.00000001 else null
+			water.set_shader_parameter("impacts",trial.ship.flood_impacts())
 			last_tick=tick
 		if button.button_pressed:
 			gauge.text="%02d:%04.1f    ·    %.3f м³" % [floori(seconds/60.0),fmod(seconds,60.0),volume]

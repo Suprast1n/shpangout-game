@@ -856,10 +856,10 @@ impl ShipWorld {
             if net.spatial {
                 net.sample_sea(self.body.up_in_body(), |p| {
                     let pos = origin + self.body.orientation.transform_vector(&p);
-                    let base = self.wave_field
-                        .as_ref()
-                        .map_or_else(|| self.sea.elevation(if self.local_water.is_some(){pos.x}else{p.x}), |f| f.elevation(pos.x, pos.y, t));
-                    let base = if let Some(g)=&self.local_water {base+g.sample(pos.x,pos.y)} else {base};
+                    // В старых повторах статический профиль задан в координатах корпуса.
+                    let x = if self.local_water.is_none() && self.wave_field.is_none() { p.x } else { pos.x };
+                    let base = super::water::surface(&self.sea, self.wave_field.as_ref(),
+                        self.local_water.as_ref(), x, pos.y, t);
                     if let Some(route) = traffic {
                         base + route.height(pos.x, pos.y, t)
                     } else {
@@ -1732,10 +1732,8 @@ impl ShipWorld {
             let time = self.clock.time() + dt;
             let orientation = self.body.orientation;
             let grid=&self.local_water;
-            let surface=|p:Vec3,t:f64|{
-                let base=self.wave_field.as_ref().map_or_else(||self.sea.elevation(p.x),|w|w.elevation(p.x,p.y,t));
-                if let Some(g)=grid {base+g.sample(p.x,p.y)}else{base}
-            };
+            let surface = |p: Vec3, t: f64| super::water::surface(
+                &self.sea, self.wave_field.as_ref(), grid.as_ref(), p.x, p.y, t);
             if let Some(monitor) = self.slam_monitor.as_mut().filter(|_| self.wave_field.is_some() || grid.is_some()) {
                 let groups = monitor.count;
                 let hit = monitor.sample(time, dt, self.rho, |p| {

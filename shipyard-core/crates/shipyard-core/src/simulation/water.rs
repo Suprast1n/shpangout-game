@@ -20,6 +20,15 @@ pub struct WakeRun {
     pub probe: [f64; 2],
 }
 
+/// Отметка в мировой точке. Одно поле для гидростатики, проёмов, слемминга и вида.
+pub(super) fn surface(
+    sea: &crate::hydrostatics::SeaSurface, waves: Option<&WaveField>,
+    grid: Option<&LocalWater>, x: f64, y: f64, t: f64,
+) -> f64 {
+    let base = waves.map_or_else(|| sea.elevation(x), |f| f.elevation(x, y, t));
+    base + grid.map_or(0., |g| g.sample(x, y))
+}
+
 pub(super) fn offshore(mut field: WaveField) -> WaveField {
     for c in &mut field.components {
         c.steepness = 0.;
@@ -141,11 +150,17 @@ impl ShipWorld {
     }
 
     pub fn surface_at(&self, x: f64, y: f64, t: f64) -> f64 {
-        let ocean = self
-            .wave_field
-            .as_ref()
-            .map_or_else(|| self.sea.elevation(x), |f| f.elevation(x, y, t));
-        ocean + self.local_height(x, y)
+        surface(&self.sea, self.wave_field.as_ref(), self.local_water.as_ref(), x, y, t)
+    }
+
+    /// Длина струи за бортом до встречи с видимой волной в момент отрисовки.
+    pub fn flood_mesh_vertices(&self) -> Option<Vec<crate::flooding::WaterVertex>> {
+        let net = self.flooding.as_ref()?;
+        let origin = self.origin_world();
+        Some(net.water_triangles_at(Some(|p: Vec3| {
+            let world = origin + self.body.orientation.transform_vector(&p);
+            world.z - self.water_level - self.surface_at(world.x, world.y, self.clock.time())
+        })))
     }
 
     pub fn local_height(&self, x: f64, y: f64) -> f64 {

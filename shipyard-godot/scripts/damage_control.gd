@@ -178,7 +178,7 @@ func _ready() -> void:
 	onboard.notice.connect(func(message): trial_notice.text = message; trial_notice.show())
 	summary.get_parent().add_child(flood_plan)
 	flood_plan.leak_requested.connect(func(index,area,z):
-		if ship.make_breach(index,area,z)<0:
+		if _flood_breach(index,area,z)<0:
 			flood_plan.label.text=ship.last_error()
 		else:
 			_update_hud())
@@ -445,6 +445,20 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 	if resuming:
 		_hand_off_slipway()
 		free_sail.follow_ocean(ocean,hull.global_position,coastal_region.near_window)
+
+
+# На плане пробоина попадает на ближайший к борту край расчётной ячейки.
+# В старых схемах без координат сохраняем прежний точечный ввод.
+func _flood_breach(cell: int, area: float, z: float) -> int:
+	var boxes: PackedVector3Array = ship.flood_render_boxes()
+	if cell >= 0 and 2*cell+1 < boxes.size() and ship.coupled_water():
+		var a := boxes[2*cell]
+		var b := boxes[2*cell+1]
+		var span := minf(sqrt(area),2.0*minf(z-a.y,b.y-z))
+		var k: int = ship.make_side_breach(cell,area,z,maxf(0.0,span),a.z+b.z>=0.)
+		if k >= 0:
+			return k
+	return ship.make_breach(cell,area,z)
 
 
 func _water_controls() -> void:
@@ -902,7 +916,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				if cell < 0:
 					cell = mini(1, ship.compartment_count() - 1)
 				var z: float = flood_plan.cells[cell].bounds_m[2]
-				var idx: int = ship.make_breach(cell, 0.06, z)
+				var idx: int = _flood_breach(cell, 0.06, z)
 				if idx < 0:
 					push_warning("Пробоина: " + ship.last_error())
 			KEY_F7:

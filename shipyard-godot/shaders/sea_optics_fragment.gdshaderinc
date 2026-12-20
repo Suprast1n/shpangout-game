@@ -6,7 +6,7 @@
 		float rough = ROUGHNESS;
 	// n=1.333: approximately 2% reflection head-on; Schlick interpolation at oblique angles.
 	float mu = clamp(dot(normal,view),0.0,1.0);
-	float fresnel = 0.0204 + 0.9796 * pow(1.0-mu,5.0);
+	float fresnel = water_fresnel(mu);
 	vec3 reflected = (INV_VIEW_MATRIX * vec4(reflect(-view,normal),0.0)).xyz;
 	float elevation = max(0.0,reflected.y);
 	float sky_mix = smoothstep(0.0,0.86,elevation);
@@ -14,8 +14,8 @@
 	// A rough facet averages sky radiance over more directions. Sun glare
 	// remains the light's microfacet term rather than another blue stripe.
 	sky = mix(sky, (sea_sky_top.rgb + sea_sky_horizon.rgb) * 0.5, 0.24 * rough);
-	vec3 volume = mix(vec3(0.009,0.029,0.040), vec3(0.024,0.052,0.042), water_turbidity);
-	vec3 sigma = mix(vec3(0.35,0.135,0.095),vec3(0.46,0.235,0.28),water_turbidity);
+	vec3 volume = mix(WATER_VOLUME, vec3(0.024,0.052,0.042), water_turbidity);
+	vec3 sigma = mix(WATER_SIGMA,vec3(0.46,0.235,0.28),water_turbidity);
 	vec3 through = sea_light_level * volume;
 	float raw = textureLod(sea_z,uv,0.0).r;
 	if (raw > 0.000001 && mu > 0.09) {

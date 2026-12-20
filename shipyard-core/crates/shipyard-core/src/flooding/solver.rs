@@ -275,6 +275,13 @@ impl FloodingNetwork {
     pub(super) fn record_flow(&mut self, k: usize, moved: f64, dt: f64) {
         self.openings[k].moved += moved / dt;
         let o = &self.openings[k];
+        let inward = match (o.a, o.b) {
+            (Port::Sea, Port::Compartment(_)) => moved,
+            (Port::Compartment(_), Port::Sea) => -moved,
+            _ => 0.,
+        };
+        self.balance.received += inward.max(0.);
+        self.balance.discharged += (-inward).max(0.);
         if self.spatial && !o.first_flow && moved.abs() > 1e-12 {
             let name = |port| match port {
                 Port::Sea => "Море",
@@ -293,6 +300,7 @@ impl FloodingNetwork {
     /// Возвращает события (срыв переборки, заполнение отсека) в порядке времени.
     pub fn step(&mut self, dt: f64) -> Vec<FloodEvent> {
         assert!(dt > 0.0, "шаг должен быть положительным");
+        self.balance = Default::default();
         self.current_load = Default::default();
         let mut events = Vec::new();
         if self.compartments.is_empty() {
@@ -303,6 +311,7 @@ impl FloodingNetwork {
         self.invalidate_surface_keys();
         self.advance_slosh(dt);
         for o in &mut self.openings {
+            o.seal_moved = [0.; 4];
             o.moved = 0.;
         }
         self.refresh_surfaces();
@@ -344,6 +353,7 @@ impl FloodingNetwork {
         let mut h = dt / n_sub as f64;
 
         let start_water: Vec<f64> = self.compartments.iter().map(|c| c.water).collect();
+        self.balance.before = start_water.iter().sum();
         let power_factor = self.pump_power_factor();
         let pumps_off = !self.pumps.iter().any(|p| p.on);
 
@@ -371,11 +381,13 @@ impl FloodingNetwork {
                 }
                 let moved = if self.openings[k].has_door_seal() {
                     let leaks = self.openings[k].door_leaks();
-                    leaks.iter().flatten().fold(0., |total, leak| {
+                    leaks.iter().enumerate().fold(0., |total, (slot, leak)| {
+                        let Some(leak) = leak else {return total};
                         let Some(plan) = self.prepare_transfer(leak, h) else {
                             return total;
                         };
                         let moved = self.transfer_opening(k, plan, h, dt, None);
+                        self.openings[k].seal_moved[slot] += moved / dt;
                         quiet &= moved == 0.;
                         total + moved
                     })
@@ -421,8 +433,8 @@ impl FloodingNetwork {
                 };
                 let moved = self.transfer(from, p.to, cap * h, z, Vec3::zeros());
                 self.energy_j += p.power_w * power_factor * h;
-                if moved <= 0.0 {
-                    continue;
+                if p.to == Port::Sea {
+                    self.balance.pumped += moved;
                 }
             }
             self.refresh_surfaces();
@@ -491,6 +503,7 @@ impl FloodingNetwork {
             }
         }
 
+        self.balance.after = self.total_water();
         // 6. Приток для консоли (м³/с).
         if self.last_net_flow.len() != self.compartments.len() {
             self.last_net_flow.resize(self.compartments.len(), 0.0);

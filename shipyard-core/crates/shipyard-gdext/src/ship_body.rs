@@ -461,7 +461,7 @@ impl ShipSim {
     #[func]
     fn flood_mesh(&self) -> Option<Gd<ArrayMesh>> {
         let w = self.world.as_ref()?;
-        let data = w.flooding.as_ref()?.water_triangles();
+        let data = w.flood_mesh_vertices()?;
         if data.is_empty() {
             return None;
         }
@@ -1829,6 +1829,55 @@ impl ShipSim {
         if !self.world.as_mut().and_then(|w|w.flooding.as_mut()).is_some_and(|net|net.smoke_test(cell)){return false;}
         self.record_input(ReplayInput::SmokeTest{cell});
         true
+    }
+
+    #[func]
+    fn make_side_breach(&mut self, compartment: i64, area: f64, z: f64, span: f64, port: bool) -> i64 {
+        self.last_error.clear();
+        let cell = compartment as usize;
+        let Some(k) = self.world.as_mut().and_then(|w| w.flooding.as_mut())
+            .and_then(|n| n.side_breach(cell, area, z, span, port)) else {
+            self.last_error = "Проверьте отсек, высоту и площадь бортового проёма".into();
+            return -1;
+        };
+        self.record_input(ReplayInput::SideBreach { cell, area, z, span, port });
+        k as i64
+    }
+
+    /// Объёмы за последний шаг (м³): запас, приход, сток, помпы за борт, итог, невязка.
+    #[func]
+    fn flood_balance(&self) -> PackedFloat64Array {
+        let Some(net) = self.world.as_ref().and_then(|w| w.flooding.as_ref()) else {
+            return PackedFloat64Array::new();
+        };
+        let b = net.balance;
+        PackedFloat64Array::from(&[b.before,b.received,b.discharged,b.pumped,b.after,b.residual()][..])
+    }
+
+    #[func]
+    fn opening_sample(&self, index: i64) -> PackedFloat64Array {
+        self.world.as_ref().and_then(|w| w.flooding.as_ref())
+            .and_then(|n| n.opening_sample(index as usize))
+            .map_or_else(PackedFloat64Array::new, |v| PackedFloat64Array::from(&v[..]))
+    }
+
+    /// Точки падения в трюм и расход. Оставляем восемь самых сильных струй.
+    #[func]
+    fn flood_impacts(&self) -> PackedVector4Array {
+        let mut hits = [Vector4::ZERO; 8];
+        if let Some(n) = self.world.as_ref().and_then(|w| w.flooding.as_ref()) {
+            n.visit_streams(|_, jet| {
+                let Some(j) = jet.filter(|j| !j.outside) else {return};
+                let p = j.landing();
+                let mut hit = Vector4::new(p.x as f32,p.z as f32,-p.y as f32,j.flow.abs() as f32);
+                for slot in &mut hits {
+                    if hit.w > slot.w {
+                        std::mem::swap(slot, &mut hit);
+                    }
+                }
+            });
+        }
+        PackedVector4Array::from(&hits[..])
     }
 
     #[func]

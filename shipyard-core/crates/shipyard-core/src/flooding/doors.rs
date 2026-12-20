@@ -181,6 +181,12 @@ mod tests {
         let bands = net.openings[0].door_leaks();
         assert_eq!(net.opening_flow(bands[1].as_ref().unwrap()), 0.);
         assert_eq!(net.opening_flow(bands[2].as_ref().unwrap()), 0.);
+        net.step(1. / 120.);
+        let mut streams = Vec::new();
+        net.visit_streams(|slot, _| streams.push((slot.z,slot.moved)));
+        assert_eq!(streams.len(),1);
+        assert!(streams[0].0<0.01 && streams[0].1<0.);
+        assert_eq!(streams[0].1,net.openings[0].moved);
         net.run(1., 1. / 120.);
         assert!(net.compartments[0].water > 0.);
         assert!((net.total_water() - 0.04).abs() < 1e-12);

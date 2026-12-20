@@ -72,6 +72,19 @@ fn main() {
         });
     };
 
+    // Из напора 0,5 м: Q = 0,7 A sqrt(2gh), дальность до сухого пола
+    // при падении на 1 м = 2 Cd sqrt(h·1). Не используем функции решателя в эталоне.
+    let mut tank = FloodingNetwork::new(1.5);
+    tank.spatial = true;
+    tank.add_compartment(Compartment::new("Трюм", 10., 6., 0., 3.));
+    let k = tank.side_breach(0, 0.1, 1., 0., true).unwrap();
+    tank.step(1./120.);
+    let j = tank.jet(&tank.openings[k]).unwrap();
+    add("Вода", "Бортовая пробоина", "м³/с", tank.balance.received*120.,
+        0.07*GRAVITY.sqrt(), 1e-10);
+    add("Вода", "Падение струи", "м", j.landing().y-j.lip.y,
+        0.7*(2.*(1.-tank.total_water()/60.)).sqrt(), 2e-6);
+
     // Torsvik и др. (2015), таблица 1, Aegna. Справочное сравнение,
     // экспериментальные частоты не подставляются в модель.
     for (name,u,abc) in [("Star",14.2,[0.106,0.149,0.165]),("Superstar",14.2,[0.111,0.151,0.167]),

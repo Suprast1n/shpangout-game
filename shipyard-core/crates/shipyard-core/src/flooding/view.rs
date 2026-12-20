@@ -11,6 +11,8 @@ pub struct WaterVertex {
     /// Для струи — путь вдоль потока и 2..3 поперёк него.
     /// Метка +4: палубная вода над пределами гидростатической оболочки.
     /// 8..9 — сток за борт, UV.x — относительный путь струи 0..1.
+    /// 10..11 и 12..13 — свободная струя внутрь и наружу, UV.x — время полёта.
+    /// 14..15 и 16..17 — место падения внутри и снаружи.
     pub uv: [f32; 2],
 }
 
@@ -18,6 +20,11 @@ impl FloodingNetwork {
     /// Треугольники против часовой стрелки, в системе судна. Каждый заполненный
     /// объём замкнут с учётом соседей. Струи служат только для указания направления перелива.
     pub fn water_triangles(&self) -> Vec<WaterVertex> {
+        self.water_triangles_at(None::<fn(Vec3) -> f64>)
+    }
+
+    /// Знаковое расстояние до внешней поверхности по мировой вертикали.
+    pub fn water_triangles_at(&self, sea: Option<impl Fn(Vec3) -> f64>) -> Vec<WaterVertex> {
         let mut out = Vec::new();
         let sheets = self.sheets();
         for (i, c) in self.compartments.iter().enumerate() {
@@ -40,11 +47,16 @@ impl FloodingNetwork {
                 }
             }
         }
-        for o in &self.openings {
-            if o.moved.abs() > 1e-8 && self.channel(o).is_none() {
+        self.visit_streams(|o, jet| {
+            if let Some(mut j) = jet {
+                if let Some(distance) = sea.as_ref().filter(|_| j.outside) {
+                    j.meet_sea(distance);
+                }
+                j.draw(&mut out);
+            } else {
                 self.spill(&mut out, o);
             }
-        }
+        });
         out
     }
 

@@ -35,6 +35,14 @@ pub enum ReplayInput {
         area_m2: f64,
         z_m: f64,
     },
+    /// Новый ввод сохраняет борт и габарит. Старые MakeBreach оставляем точечными.
+    SideBreach {
+        cell: usize,
+        area: f64,
+        z: f64,
+        span: f64,
+        port: bool,
+    },
     SmokeTest {
         cell: usize,
     },
@@ -111,6 +119,10 @@ impl ReplayInput {
                     .flooding
                     .as_mut()
                     .is_some_and(|net| net.smoke_test(*cell))
+            }
+            ReplayInput::SideBreach { cell, area, z, span, port } => {
+                return world.flooding.as_mut()
+                    .and_then(|n| n.side_breach(*cell, *area, *z, *span, *port)).is_some();
             }
             ReplayInput::MakeBreach {
                 compartment,

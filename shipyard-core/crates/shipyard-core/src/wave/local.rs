@@ -418,6 +418,46 @@ mod tests {
     }
 
     #[test]
+    fn old_wake_propagates_independently_of_turn_and_astern_thrust() {
+        use crate::{geometry::Hull, hydrostatics::{IntegrationRule, MassProperties}, RHO_SEAWATER};
+        let mut ship = ShipWorld::at_equilibrium(
+            Hull::barge("Реверс", 20., 6., 3., 11),
+            MassProperties::new(RHO_SEAWATER * 120., 1.4),
+            RHO_SEAWATER, 1./120., IntegrationRule::Trapezoid,
+        ).unwrap();
+        let mut full = LocalWater::new(0.,0.);
+        full.set_detail(true, &ship);
+        let mut fresh = full.clone();
+        let dt = 1./15.;
+        ship.body.velocity.x = 6.;
+        for _ in 0..36 {
+            ship.body.position.x += 6.*dt;
+            full.advance(&ship, None, 200., dt);
+        }
+        // Линейное поле = прежний след без источника + след после манёвра
+        // с нулевыми начальными данными. Сравнение в неподвижных точках мира.
+        let mut past = full.clone();
+        let mut peak: f64 = 0.;
+        for i in 0..30 {
+            let yaw = (i as f64 * 0.08).min(1.2);
+            ship.body.orientation = nalgebra::UnitQuaternion::from_euler_angles(0.,0.,yaw);
+            ship.body.velocity.fill(0.);
+            past.advance(&ship,None,200.,dt);
+            let speed = if i < 15 {4.} else {-5.};
+            ship.body.velocity.x = yaw.cos()*speed;
+            ship.body.velocity.y = yaw.sin()*speed;
+            full.advance(&ship,None,200.,dt);
+            fresh.advance(&ship,None,200.,dt);
+            for (x,y) in [(0.,4.),(6.,-3.),(14.,0.),(25.,5.)] {
+                let old = past.sample(x,y);
+                peak = peak.max(old.abs());
+                assert!((full.sample(x,y)-fresh.sample(x,y)-old).abs() < 1e-10);
+            }
+        }
+        assert!(peak > 0.001);
+    }
+
+    #[test]
     fn travelling_window_and_dispersive_acceleration() {
         let mut g = LocalWater::new(0., 0.);
         for (i, h) in g.height.iter_mut().enumerate() {
