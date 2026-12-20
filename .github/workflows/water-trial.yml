@@ -78,6 +78,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Godot import failed" }
           & $env:GODOT_EXE --headless --path shipyard-godot res://tests/acceptance_coupled_water.tscn
           if ($LASTEXITCODE -ne 0) { throw "Water trial failed" }
+          $env:WATER_COUPLED="1"
+          foreach ($scene in @("free_sail", "deep_flood")) {
+            & $env:GODOT_EXE --headless --path shipyard-godot "res://tests/acceptance_$scene.tscn"
+            if ($LASTEXITCODE -ne 0) { throw "Acceptance failed: $scene" }
+          }
+
+      - name: Measure simulation without rendering
+        shell: pwsh
+        run: |
+          $env:WATER_BENCH="1"
+          & $env:GODOT_EXE --headless --disable-vsync --path shipyard-godot res://tests/acceptance_coupled_water.tscn
+          if ($LASTEXITCODE -ne 0) { throw "Simulation measurement failed" }
 
       - name: Export a portable preview
         shell: pwsh
@@ -122,6 +134,7 @@ jobs:
           retention-days: 30
 
       - name: Render on the Windows runner with software OpenGL
+        timeout-minutes: 9
         shell: pwsh
         run: |
           # Local to the editor. Do not ship the software driver with the game.
@@ -138,10 +151,10 @@ jobs:
           $env:WATER_FRAMES = Join-Path $env:RUNNER_TEMP "water"
           New-Item -ItemType Directory -Force $env:WATER_FRAMES | Out-Null
           $arguments = @("--path","shipyard-godot","--rendering-method","gl_compatibility","--rendering-driver","opengl3","--disable-vsync","--audio-driver","Dummy","--resolution","1280x720","res://tests/acceptance_coupled_water.tscn")
-          foreach ($trial in @("0","1")) {
+          foreach ($trial in @("1","0")) {
             $env:WATER_BENCH = $trial
             $log = "$env:WATER_FRAMES/log-$trial.txt"
-            & $env:GODOT_EXE @arguments | Tee-Object -FilePath $log
+            & $env:GODOT_EXE --verbose @arguments 2>&1 | Tee-Object -FilePath $log
             if ($LASTEXITCODE -ne 0) { throw "Rendering failed" }
             if ($trial -eq "1" -and (Select-String -Path $log -Pattern '^BENCH').Count -ne 2) { throw "Benchmarks missing" }
           }

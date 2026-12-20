@@ -29,6 +29,10 @@ func run() -> void:
 		return
 	var ship = lab.ship
 	var deep := 0.0
+	var trace: FileAccess
+	if not directory.is_empty():
+		trace = FileAccess.open(directory.path_join("probes.csv"),FileAccess.WRITE)
+		trace.store_line("water,depth_m,setting_m_s,t_s,speed_m_s,yaw_rad,eta_m,heel_deg,ship_heel_deg")
 	for run_case in [[0,0,0],[0,1,0],[0,0,1],[0,0,2],[0,1,1],[0,1,2],[1,0,0]]:
 		lab.mode.select(run_case[0])
 		lab.depth.select(run_case[1])
@@ -37,13 +41,16 @@ func run() -> void:
 		var name_id := ("old" if run_case[0] else ("shallow" if run_case[1] else "deep"))
 		for i in 420:
 			ship.advance_ticks(12)
+			if trace:
+				var v: PackedFloat64Array = ship.wake_observations()
+				trace.store_line("%s,%d,%d,%.1f,%.5f,%.7f,%.7f,%.7f,%.7f" % [name_id,v[6],v[7],ship.simulation_time(),v[5],v[8],v[3],v[4],v[9]])
 			if run_case[0] or i in [179,319,419]:
 				lab.sync_view(0.1)
 			if run_case[2]==0 and i in [179,319,419]:
 				await capture(name_id+str((i+1)/10))
-				if i==179:
+				if i in [179,319]:
 					lab.lines.button_pressed = true
-					await capture(name_id+"-lines")
+					await capture(name_id+"-lines"+str((i+1)/10))
 					lab.lines.button_pressed = false
 		var m: PackedFloat64Array = ship.wake_observations()
 		print("WAKE ",name_id," speed=",m[7]," arrival=",m[0]," roll=",m[1]," peak=",m[2]," stopped=",m[5]," yaw=",m[8]," hash=",ship.state_hash())
@@ -57,6 +64,13 @@ func run() -> void:
 					check(abs(m[2]-deep)>0.001,"Различие глубин")
 				else:
 					deep = m[2]
+					var at_stop := mean_square(ship.local_heights())
+					ship.advance_ticks(30*120)
+					var decayed := mean_square(ship.local_heights())
+					print("DECAY mean_square_m2=",at_stop," after30s=",decayed)
+					check(at_stop>0.0 and decayed<0.5*at_stop,"Затухание следа")
+	if trace:
+		trace.close()
 	lab.mode.select(0)
 	lab.storm.set_pressed_no_signal(true)
 	lab.restart()
@@ -66,9 +80,18 @@ func run() -> void:
 		lab.sync_view(1.0)
 		max_delta = maxf(max_delta,compare_water())
 	print("STORM max_vertex_delta_m=",max_delta," max_midpoint_m=",max_midpoint)
-	check(max_midpoint<0.13,"Ошибка интерполяции между вершинами")
+	check(max_midpoint<0.06,"Ошибка интерполяции между вершинами")
 	check(max_delta<0.0001,"Высота на вершинах у борта")
 	await capture("storm")
+	if not directory.is_empty():
+		lab.view.select(1)
+		lab.pitch = 0.095
+		lab.azimuth = 0.79
+		lab.radius = 101.0
+		lab._camera()
+		await capture("storm-bow")
+		lab.foam.button_pressed = true
+		await capture("storm-foam")
 	var save: String = ship.trial_save()
 	var hash_at_save: String = ship.state_hash()
 	var repeated: Dictionary = JSON.parse_string(ship.replay_verify())
@@ -119,12 +142,20 @@ func compare_water() -> float:
 			max_midpoint = maxf(max_midpoint,absf(ends*0.5-middle))
 	return error
 
+func mean_square(values: PackedFloat32Array) -> float:
+	var total := 0.0
+	for h in values:
+		total += h*h
+	return total/values.size()
+
 func benchmark() -> void:
 	print("SYSTEM ",OS.get_name()," ",OS.get_version()," ",OS.get_processor_name()," ",RenderingServer.get_video_adapter_name()," ",get_viewport().size)
 	for mode in [1,0]:
 		lab.mode.select(mode)
 		lab.restart()
-		lab.ship.advance_ticks(1800)
+		for warmup in 225:
+			lab.ship.advance_ticks(8)
+			lab.sync_view(1.0/15)
 		var timings: Array[float] = []
 		for i in 82:
 			var start := Time.get_ticks_usec()

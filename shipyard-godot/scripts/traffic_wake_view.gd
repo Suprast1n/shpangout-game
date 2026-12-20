@@ -53,10 +53,13 @@ func sync(active: bool, viewer: Vector3) -> void:
 		return
 	_water.set_shader_parameter("traffic_path",Vector4(p[0],p[1],p[2],p[3]))
 	_water.set_shader_parameter("traffic_shape",Vector4(p[10],p[11],p[12],p[13]))
-	_water.set_shader_parameter("traffic_clock",Vector4(p[6],p[14],p[4],p[5]))
+	var shared: bool = _ship.coupled_water()
+	_water.set_shader_parameter("traffic_clock",Vector4.ZERO if shared else Vector4(p[6],p[14],p[4],p[5]))
 	heading=Vector2(p[2],p[3])
-	_boat.rotation.y=atan2(-heading.y,heading.x)
-	_boat.position=Vector3(p[7],p[16]-2.9,p[8])
+	var pose: Transform3D = _ship.traffic_water_pose() if shared else Transform3D.IDENTITY
+	if pose==Transform3D.IDENTITY:
+		pose = Transform3D(Basis(Vector3.UP,atan2(-heading.y,heading.x)),Vector3(p[7],p[16]-2.9,p[8]))
+	_boat.transform=pose.scaled_local(Vector3.ONE*0.2)
 	_boat.visible=p[9]>0.0
 	if _boat.visible:
 		navigation.sync(get_viewport().get_camera_3d())

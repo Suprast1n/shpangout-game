@@ -50,6 +50,9 @@ var legacy_hull_skin: Material
 var telegraph: VBoxContainer
 var passing := preload("res://scripts/passing_view.gd").new()
 var wake := preload("res://scripts/hull_wake.gd").new()
+var shared_water := preload("res://scripts/coupled_water.gd").new()
+var water_choice: OptionButton
+var water_foam: CheckButton
 var reactive_water := preload("res://scripts/reactive_water.gd").new()
 var bow_wave := preload("res://scripts/bow_wave.gd").new()
 var slam_spray := preload("res://scripts/slam_spray.gd").new()
@@ -373,6 +376,7 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 		# поверхности достигает нескольких метров и съедает гребни.
 		var near_size:=maxf(160.0,box.size.x*2.9)
 		ocean.mesh=coastal_region.ocean_mesh(Vector2(near_size,near_size))
+		_water_controls()
 		camera.far=maxf(camera.far,6200.)
 		river_camera.far=camera.far
 		slipway.walk.view.far=maxf(slipway.walk.view.far,6200.)
@@ -413,6 +417,43 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 	if resuming:
 		_hand_off_slipway()
 		free_sail.follow_ocean(ocean,hull.global_position,coastal_region.near_window)
+
+
+func _water_controls() -> void:
+	var row := HBoxContainer.new()
+	_trial_column.add_child(row)
+	water_choice = OptionButton.new()
+	water_choice.add_item("Старая вода")
+	water_choice.add_item("Новая вода")
+	water_choice.focus_mode = Control.FOCUS_NONE
+	water_choice.tooltip_text = "Новая вода · общий след и качка. При смене режима след начинается заново."
+	row.add_child(water_choice)
+	water_foam = CheckButton.new()
+	water_foam.text = "Пена"
+	water_foam.focus_mode = Control.FOCUS_NONE
+	water_foam.button_pressed = true
+	row.add_child(water_foam)
+	water_foam.toggled.connect(func(on): sea_material.set_shader_parameter("show_foam",on))
+	water_choice.select(int(ship.coupled_water()))
+	water_choice.item_selected.connect(_change_water)
+	if ship.coupled_water():
+		_change_water(1)
+
+
+func _change_water(index: int) -> void:
+	var enabled := index==1
+	ship.set_coupled_water(enabled)
+	shared_water.clear(sea_material)
+	reactive_water.clear()
+	if enabled:
+		shared_water.publish(ship,sea_material)
+	else:
+		# Возвращаем ссылку на 64×64 после использования общей текстуры.
+		reactive_water = preload("res://scripts/reactive_water.gd").new()
+		reactive_water.setup(sea_material,wake.rings,slipway.bounds.size.x)
+	var window: Vector2 = coastal_region.near_window
+	ocean.mesh = coastal_region.ocean_mesh(window,clampi(ceili(window.x),200,512) if enabled else 200)
+	_sync_ocean()
 
 
 func _toggle_chart(open: bool) -> void:
@@ -603,8 +644,9 @@ func _process(delta: float) -> void:
 	var flow: Vector2 = ship.water_current_at(hull.global_position.x,hull.global_position.z) if harbor or free_sail else Vector2.ZERO
 	wake.follow(hull.global_transform,delta,not ship.is_broken() and (ship.can_process() or sliding),
 		slipway.coast_x if slipway else INF,flow)
-	reactive_water.follow(hull.global_transform,delta,not ship.is_broken() and (ship.can_process() or sliding),
-		slipway.coast_x if slipway else INF,flow)
+	if not ship.coupled_water():
+		reactive_water.follow(hull.global_transform,delta,not ship.is_broken() and (ship.can_process() or sliding),
+			slipway.coast_x if slipway else INF,flow)
 	if passing.menu.visible:
 		passing.update()
 	_sync_prop_foam()
@@ -646,9 +688,12 @@ func _process(delta: float) -> void:
 		if slipway.walk.active or river_camera.current:
 			visual_focus=get_viewport().get_camera_3d().global_position
 		free_sail.follow_ocean(ocean,visual_focus,coastal_region.near_window)
+	if ship.coupled_water() and not ship.is_broken():
+		shared_water.publish(ship,sea_material)
 	var visual_time: float = ship.simulation_time()
 	sea_material.set_shader_parameter("sim_time", visual_time)
-	slam_spray.sync(ship.slam_visual_events(),visual_time,inside.button.button_pressed or ship.is_broken())
+	slam_spray.sync(ship.slam_visual_events(),visual_time,inside.button.button_pressed or ship.is_broken()
+		or (water_foam!=null and not water_foam.button_pressed))
 	inside.refresh()
 	_hud_accum += delta
 	if _hud_accum >= 0.1:  # debounce 100 мс (конвенция Фазы 3)

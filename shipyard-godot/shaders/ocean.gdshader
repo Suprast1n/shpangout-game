@@ -201,11 +201,11 @@ void vertex() {
 				*(1.0-smoothstep(wake_coast-1.6,wake_coast,point.x));
 		}
 	}
-	wave_height = h;
+	wave_height = depth_lines ? VERTEX.y : h;
 	world_point = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	vec2 across = vec2(-wind_axis.y,wind_axis.x);
 	vec2 flow = vec2(dot(point,wind_axis),dot(point,across));
-	float age = yard_ripple ? TIME : sim_time;
+	float age = yard_ripple && !coupled_water ? TIME : sim_time;
 	sea_patches = vec3(
 		wake_noise(flow*vec2(0.021,0.119)-vec2(age*0.035,0.0))*0.72
 			+wake_noise(flow*vec2(0.052,0.29)+vec2(13.71,-4.32))*0.28,
@@ -236,12 +236,17 @@ void fragment() {
 	vec3 up_view = (VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz;
 	float far = 0.63 * smoothstep(14.0, 68.0, length(VERTEX));
 	float unresolved = 0.71 * smoothstep(0.70, 5.0, pixel_m);
-	NORMAL = normalize(mix(NORMAL, up_view, max(far, unresolved)));
-	float t = yard_ripple ? TIME : sim_time;
+	NORMAL = normalize(mix(NORMAL, up_view, coupled_water ? unresolved : max(far, unresolved)));
+	float t = yard_ripple && !coupled_water ? TIME : sim_time;
 	vec2 across = vec2(-wind_axis.y,wind_axis.x);
 	vec2 flow = vec2(dot(world_point.xz,wind_axis),dot(world_point.xz,across));
 	float gust = smoothstep(0.29,0.70,sea_patches.x);
 	vec2 ripples = surface_chop(flow,t,pixel_m,gust);
+	if (coupled_water) {
+		// Вдали сохраняем продолговатые блики волн, чей шаг крупнее пикселя.
+		vec2 windlets = chop_gradient((flow-vec2(0.65*t,0.0))*vec2(0.72,0.27));
+		ripples += windlets*(1.0-smoothstep(0.4,1.9,pixel_m))*(0.38+gust*0.52);
+	}
 	vec2 slope = wind_axis*ripples.x + across*ripples.y;
 	float choppy = yard_ripple ? 0.060 : mix(0.046,0.092,wind_chop);
 	vec3 world_normal_delta = vec3(slope.x,0.0,slope.y)*choppy;
@@ -277,6 +282,17 @@ void fragment() {
 	ALBEDO = mix(ALBEDO, ALBEDO*vec3(0.86,1.13,0.97),gust*0.40);
 	ROUGHNESS = (yard_ripple ? 0.29 : 0.22) + gust*0.15;
 	SPECULAR = yard_ripple ? 0.31 : mix(0.50,0.34,gust);
+	if (coupled_water) {
+		// Широкое отражение неба усиливается у скользящих лучей.
+		vec3 reflected = (INV_VIEW_MATRIX * vec4(reflect(-VIEW,NORMAL),0.0)).xyz;
+		float horizon = 1.0-smoothstep(0.0,0.64,reflected.y);
+		float facing = clamp(dot(NORMAL,VIEW),0.0,1.0);
+		float fresnel = 0.0204 + 0.9796*pow(1.0-facing,5.0);
+		vec3 sky = mix(vec3(0.13,0.27,0.40),vec3(0.51,0.68,0.76),horizon);
+		ALBEDO = mix(ALBEDO,sky,fresnel*0.56);
+		ROUGHNESS = 0.14 + gust*0.11 + 0.06*wind_chop;
+		SPECULAR = 0.36;
+	}
 	if (show_foam && !inspecting && wave_count > 0 && wind_chop > 0.1) {
 		float white = rough_crest_foam(flow,crest,sea_patches.z,gust,pixel_m);
 		ALBEDO = mix(ALBEDO,vec3(0.70,0.79,0.77), min(0.52,white*0.85));

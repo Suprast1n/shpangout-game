@@ -135,6 +135,7 @@ pub struct ShipWorld {
     pub wave_field: Option<WaveField>,
     pub local_water: Option<crate::wave::local::LocalWater>,
     pub wake_run: Option<Box<super::WakeRun>>,
+    pub water_traffic: Option<Box<ShipWorld>>,
     pub damping: Damping,
     pub hull_resistance: Option<HullResistance>,
     pub wave_drag: Option<WaveDrag>,
@@ -268,6 +269,7 @@ impl ShipWorld {
             wave_field: None,
             local_water: None,
             wake_run: None,
+            water_traffic: None,
             damping: Damping::default(),
             hull_resistance: None,
             wave_drag: None,
@@ -379,6 +381,7 @@ impl ShipWorld {
             wave_field: None,
             local_water: None,
             wake_run: None,
+            water_traffic: None,
             damping: Damping::default(),
             hull_resistance: None,
             wave_drag: None,
@@ -855,7 +858,7 @@ impl ShipWorld {
                     let pos = origin + self.body.orientation.transform_vector(&p);
                     let base = self.wave_field
                         .as_ref()
-                        .map_or_else(|| self.sea.elevation(p.x), |f| f.elevation(pos.x, pos.y, t));
+                        .map_or_else(|| self.sea.elevation(if self.local_water.is_some(){pos.x}else{p.x}), |f| f.elevation(pos.x, pos.y, t));
                     let base = if let Some(g)=&self.local_water {base+g.sample(pos.x,pos.y)} else {base};
                     if let Some(route) = traffic {
                         base + route.height(pos.x, pos.y, t)
@@ -949,11 +952,11 @@ impl ShipWorld {
                             .orientation
                             .transform_vector(&Vec3::new(frame.station, y, z));
                     let t = self.clock.time();
+                    if self.local_water.is_some() {return self.surface_at(p.x,p.y,t);}
                     let base = field.map_or_else(
                         || self.sea.elevation(frame.station),
                         |f| f.elevation(p.x, p.y, t),
                     );
-                    let base=if self.local_water.is_some(){base+self.local_height(p.x,p.y)}else{base};
                     if let Some(route) = wake { base + route.height(p.x, p.y, t) } else { base }
                 };
                 let left = eta(b.min.x);
@@ -1017,6 +1020,14 @@ impl ShipWorld {
     /// Волновой профиль η на станциях в текущий момент (если задано `wave_field`).
     /// Это единая точка связи физики с `WaveField` (тот же набор компонент, что и в шейдере).
     pub fn sea_profile_now(&self) -> Option<Vec<f64>> {
+        if self.local_water.is_some() {
+            let o=self.origin_world();
+            let axis=self.body.orientation.transform_vector(&Vec3::x());
+            return Some(self.hull.frames.iter().map(|f|{
+                let p=o+axis*f.station;
+                self.surface_at(p.x,p.y,self.clock.time())
+            }).collect());
+        }
         self.wave_field.as_ref().map(|f| {
             let o = self.origin_world();
             f.profile_along_hull(
@@ -1182,6 +1193,7 @@ impl ShipWorld {
     }
 
     fn near_traffic_wake(&self) -> Option<super::TrafficWake> {
+        if self.local_water.is_some() {return None;}
         self.traffic_wake.filter(|route| route.may_reach(
             self.origin_world(),
             self.traffic_radius,
@@ -1714,6 +1726,7 @@ impl ShipWorld {
                 }
             }
         }
+        self.finish_water_tick();
         if self.slam_monitor.is_some() {
             let origin = self.origin_world();
             let time = self.clock.time() + dt;
@@ -1721,7 +1734,7 @@ impl ShipWorld {
             let grid=&self.local_water;
             let surface=|p:Vec3,t:f64|{
                 let base=self.wave_field.as_ref().map_or_else(||self.sea.elevation(p.x),|w|w.elevation(p.x,p.y,t));
-                if let Some(g)=grid {base+g.sample(p.x,p.y)+self.traffic_wake.map_or(0.,|r|r.height(p.x,p.y,t))}else{base}
+                if let Some(g)=grid {base+g.sample(p.x,p.y)}else{base}
             };
             if let Some(monitor) = self.slam_monitor.as_mut().filter(|_| self.wave_field.is_some() || grid.is_some()) {
                 let groups = monitor.count;
@@ -1798,6 +1811,7 @@ impl ShipWorld {
     pub fn state_hash(&self) -> u64 {
         let mut h = self.body.state_hash();
         if let Some(grid)=&self.local_water {h^=grid.fingerprint^0x5741544552;}
+        if let Some(traffic)=&self.water_traffic {h^=traffic.body.state_hash().rotate_left(21);}
         if let Some(run)=&self.wake_run {h^=run.receiver.body.state_hash().rotate_left(7)^run.depth.to_bits()^run.speed.to_bits();}
         for b in self.clock.tick.to_le_bytes() {
             h ^= b as u64;

@@ -57,6 +57,7 @@ pub struct LocalWater {
     roots: Vec<C>,
     pub depth: f64,
     pub original: Option<super::WaveField>,
+    pub added_monitor: bool,
     pub fingerprint: u64,
 }
 
@@ -74,6 +75,7 @@ impl LocalWater {
                 .collect(),
             depth: 200.,
             original: None,
+            added_monitor: false,
             fingerprint: 0,
         }
     }
@@ -126,12 +128,11 @@ impl LocalWater {
             return;
         }
         let (sin, cos) = w.heading().sin_cos();
-        let Some(sections) = crate::hydrostatics::submerged_sections_with_profile(
+        let Ok(sections) = crate::hydrostatics::submerged_sections_with_profile(
             &w.hull,
             &w.plane_now(),
             &vec![0.; w.hull.frames.len()],
-        )
-        .ok() else {
+        ) else {
             return;
         };
         let beam = w.hull.breadth().max(0.5);
@@ -163,13 +164,15 @@ impl LocalWater {
 
     pub fn advance(&mut self, ship: &ShipWorld, other: Option<&ShipWorld>, depth: f64, dt: f64) {
         let o = ship.origin_world();
-        let focus = other.map_or([o.x, o.y], |w| {
-            let p = w.origin_world();
-            [
-                o.x + ((p.x - o.x) * 0.5).clamp(-112., 112.),
-                o.y + ((p.y - o.y) * 0.5).clamp(-112., 112.),
-            ]
-        });
+        let focus = other
+            .filter(|_| ship.wake_run.is_some())
+            .map_or([o.x, o.y], |w| {
+                let p = w.origin_world();
+                [
+                    o.x + ((p.x - o.x) * 0.5).clamp(-112., 112.),
+                    o.y + ((p.y - o.y) * 0.5).clamp(-112., 112.),
+                ]
+            });
         self.center(focus);
         self.previous.copy_from_slice(&self.height);
         self.depth = depth;
@@ -193,7 +196,10 @@ impl LocalWater {
             *z = z.conj() * (-omega * omega / LEN as f64);
         }
         transform(&mut self.work, &self.roots);
-        let mut hash = 0xcbf29ce484222325_u64;
+        let mut hash = 0xcbf29ce484222325_u64
+            ^ self.origin[0].to_bits()
+            ^ self.origin[1].to_bits().rotate_left(13)
+            ^ self.depth.to_bits();
         for (i, accel) in self.work.iter().enumerate() {
             let edge = |x: usize| x.min(N - 1 - x);
             let d = edge(i % N).min(edge(i / N));
@@ -216,6 +222,42 @@ impl LocalWater {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn current_and_draft_control_the_source() {
+        use crate::{
+            geometry::Hull,
+            hydrostatics::{IntegrationRule, MassProperties},
+            RHO_SEAWATER,
+        };
+        let mut w = ShipWorld::at_equilibrium(
+            Hull::barge("Течение", 20., 6., 3., 11),
+            MassProperties::new(RHO_SEAWATER * 120., 1.4),
+            RHO_SEAWATER,
+            1. / 120.,
+            IntegrationRule::Trapezoid,
+        )
+        .unwrap();
+        w.enable_hull_resistance().unwrap();
+        w.enable_port_trial();
+        assert!(w.set_port_current(1., 0.));
+        let flow = w.current_at(w.origin_world());
+        assert!(flow.x > 0.);
+        let peak = |w: &ShipWorld| {
+            let mut g = LocalWater::new(0., 0.);
+            g.source(w);
+            g.work.iter().map(|z| z.re).fold(0., f64::max)
+        };
+        w.body.velocity = flow;
+        assert_eq!(peak(&w), 0.);
+        w.body.velocity.x += 2.;
+        let first = peak(&w);
+        assert!(first > 0.);
+        w.body.velocity.x += 2.;
+        assert!((peak(&w) / first - 4.).abs() < 1e-10);
+        w.body.position.z += 4.;
+        assert_eq!(peak(&w), 0.);
+    }
+
     #[test]
     fn travelling_window_and_dispersive_acceleration() {
         let mut g = LocalWater::new(0., 0.);

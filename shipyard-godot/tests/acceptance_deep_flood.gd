@@ -13,6 +13,8 @@ func run() -> void:
 		printerr("DEEP FLOOD: ",ship.last_error())
 		get_tree().quit(1)
 		return
+	if OS.get_environment("WATER_COUPLED")=="1":
+		ship.set_coupled_water(true)
 	ship.set_blackbox_stride(12)
 	ship.advance_ticks(120)
 	var first: int = ship.make_breach(0,1.8,0.32)

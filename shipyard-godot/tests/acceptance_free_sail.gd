@@ -126,6 +126,19 @@ func run() -> void:
 	check(trial.free_sail.order()==0.0,"End stops propulsion while on deck")
 	trial.onboard.stop()
 	key(trial,KEY_P)
+	check(not trial.ship.coupled_water(),"legacy default")
+	trial.water_choice.select(1)
+	trial.water_choice.item_selected.emit(1)
+	trial.ship.advance_ticks(311)
+	trial._process(0.0)
+	check(trial.ship.coupled_water() and Array(trial.ship.local_heights()).max()>0.0
+		and trial.sea_material.get_shader_parameter("coupled_water"),"new water acts on moving hull")
+	check(trial.ship.traffic_water_pose()!=Transform3D.IDENTITY
+		and trial.sea_material.get_shader_parameter("traffic_clock")==Vector4.ZERO,
+		"active port ship shares the surface instead of adding a second wave")
+	var levels: PackedFloat32Array=trial.ship.local_heights()
+	trial.water_foam.button_pressed=false
+	check(not trial.sea_material.get_shader_parameter("show_foam"),"foam off independently")
 	var pos: Vector3=trial.hull.global_position
 	var hash_before: String=trial.ship.state_hash()
 	check(JSON.parse_string(trial.ship.replay_verify()).ok,"free sailing controls are replayable")
@@ -141,6 +154,12 @@ func run() -> void:
 		check(trial.ship.state_hash()==hash_before and trial.hull.global_position.is_equal_approx(pos)
 			and trial.free_sail.quay.is_equal_approx(berth) and is_equal_approx(trial.slipway.coast_x,coast),
 			"position, exact physics state and original shore survive reload")
+		check(trial.water_choice.selected==1 and trial.ship.local_heights()==levels
+			and trial.sea_material.get_shader_parameter("coupled_water"),"wake and view on reload")
+		trial.water_choice.select(0)
+		trial.water_choice.item_selected.emit(0)
+		check(not trial.ship.coupled_water() and not trial.sea_material.get_shader_parameter("coupled_water")
+			and trial.sea_material.get_shader_parameter("reactive_side")==64.0,"back to legacy water")
 		var water: MeshInstance3D=trial.ocean
 		var far := Vector3(pos.x-3000.0,0,pos.z+2000.0)
 		var window: Vector2=trial.coastal_region.near_window

@@ -21,17 +21,27 @@ pub struct WakeRun {
 }
 
 pub(super) fn offshore(mut field: WaveField) -> WaveField {
+    for c in &mut field.components {
+        c.steepness = 0.;
+    }
     if field.components.len() < 8 {
         return field;
     }
     let energy = field.m0();
-    let angle = field.components[0].direction;
+    let mean = field.components.iter().fold([0., 0.], |[x, y], c| {
+        let e = c.amplitude.powi(2);
+        [x + e * c.direction.cos(), y + e * c.direction.sin()]
+    });
+    let angle = mean[1].atan2(mean[0]);
     let phase = field.components[1].phase;
+    // Убираем общий период равноотстоящих частот. Фазы заданы seed спектра.
+    let spacing = field.components[1].omega - field.components[0].omega;
     field.components.truncate(26);
     let factor = (0.88 * energy / field.m0().max(1e-20)).sqrt();
     for c in &mut field.components {
         c.amplitude *= factor;
-        c.steepness = 0.;
+        c.omega += spacing.min(0.5 * c.omega).max(0.) * 0.32 * c.phase.sin();
+        c.wavenumber = c.omega * c.omega / crate::GRAVITY;
     }
     // 12% дисперсии перераспределяем, сохраняя значительную высоту.
     for (i, (lambda, dir, fraction)) in [
@@ -65,10 +75,18 @@ impl ShipWorld {
             let o = self.origin_world();
             let mut grid = LocalWater::new(o.x, o.y);
             grid.original = self.wave_field.take();
+            grid.added_monitor = self.slam_monitor.is_none();
+            if grid.added_monitor {
+                self.slam_monitor = Some(SlamMonitor::new(&self.hull));
+            }
             self.wave_field = grid.original.clone().map(offshore);
             self.local_water = Some(grid);
         } else if let Some(grid) = self.local_water.take() {
             self.wave_field = grid.original;
+            self.water_traffic = None;
+            if grid.added_monitor && self.wake_run.is_none() {
+                self.slam_monitor = None;
+            }
         }
         if let Some(m) = &mut self.slam_monitor {
             m.reset_contact();
@@ -112,13 +130,91 @@ impl ShipWorld {
         true
     }
 
+    pub fn surface_at(&self, x: f64, y: f64, t: f64) -> f64 {
+        let ocean = self
+            .wave_field
+            .as_ref()
+            .map_or_else(|| self.sea.elevation(x), |f| f.elevation(x, y, t));
+        ocean + self.local_height(x, y)
+    }
+
     pub fn local_height(&self, x: f64, y: f64) -> f64 {
         self.local_water
             .as_ref()
             .map_or(0., |grid| grid.sample(x, y))
     }
 
+    pub(super) fn finish_water_tick(&mut self) {
+        if let Some(g) = &mut self.local_water {
+            let stride = (1. / (15. * self.clock.dt)).round().max(1.) as u64;
+            g.blend = ((self.clock.tick % stride) + 1) as f64 / stride as f64;
+        }
+    }
+
+    // Портовый пароход идёт по расписанию. Его меш уже имеет масштаб 1:5.
+    // Крен, дифферент и вертикальная качка свободны, как у мерной баржи.
+    fn traffic_body(&self) -> Option<Box<Self>> {
+        let mut hull = crate::geometry::preset("Лайнер · 270 м")?;
+        for frame in &mut hull.frames {
+            frame.station *= 0.2;
+            for p in &mut frame.section {
+                p.x *= 0.2;
+                p.y *= 0.2;
+            }
+        }
+        let mass = self.rho * hull.enclosed_volume() * 0.72;
+        let mut w = Self::at_equilibrium(
+            hull,
+            MassProperties::new(mass, 1.52),
+            self.rho,
+            self.clock.dt,
+            self.rule,
+        )
+        .ok()?;
+        w.damping.linear.z = Damping::heave_fraction(mass, self.rho, 245., 0.26);
+        w.damping.angular = Vec3::new(mass * 3., mass * 145., 0.);
+        w.body.position.z += self.water_level;
+        w.water_level = self.water_level;
+        Some(Box::new(w))
+    }
+
+    fn prepare_traffic(&mut self) {
+        let Some(route) = self.traffic_wake else {
+            return;
+        };
+        let now = self.clock.time();
+        let origin = self.origin_world();
+        let Some([x, y]) = route
+            .vessel_position(now)
+            .filter(|[x, y]| (x - origin.x).abs().max((y - origin.y).abs()) < 320.)
+        else {
+            self.water_traffic = None;
+            return;
+        };
+        if self.water_traffic.is_none() {
+            self.water_traffic = self.traffic_body();
+        }
+        if let Some(w) = &mut self.water_traffic {
+            w.clock.tick = self.clock.tick;
+            w.coastal_current = self.coastal_current;
+            let [u, v] = route.direction;
+            let yaw = v.atan2(u);
+            w.body.orientation =
+                UnitQuaternion::from_axis_angle(&Vec3::z_axis(), yaw - w.heading())
+                    * w.body.orientation;
+            let o = w.origin_world();
+            w.body.position.x += x - o.x;
+            w.body.position.y += y - o.y;
+            w.body.velocity.x = route.speed * u;
+            w.body.velocity.y = route.speed * v;
+            w.body.angular_velocity.z = 0.;
+        }
+    }
+
     pub(super) fn prepare_water(&mut self) {
+        if self.local_water.is_some() && self.wake_run.is_none() {
+            self.prepare_traffic();
+        }
         if let Some(run) = &mut self.wake_run {
             let t = self.clock.time();
             let ramp = |start: f64, duration: f64| {
@@ -141,7 +237,7 @@ impl ShipWorld {
         }
         if let Some(mut grid) = self.local_water.take() {
             let stride = (1. / (15. * self.clock.dt)).round().max(1.) as u64;
-            grid.blend = ((self.clock.tick % stride) + 1) as f64 / stride as f64;
+            grid.blend = (self.clock.tick % stride) as f64 / stride as f64;
             if self.clock.tick.is_multiple_of(stride) {
                 let p = self.origin_world();
                 let depth = self.wake_run.as_ref().map_or_else(
@@ -154,27 +250,41 @@ impl ShipWorld {
                 );
                 grid.advance(
                     self,
-                    self.wake_run.as_ref().map(|r| &r.receiver),
+                    self.wake_run
+                        .as_ref()
+                        .map(|r| &r.receiver)
+                        .or(self.water_traffic.as_deref()),
                     depth,
                     self.clock.dt * stride as f64,
                 );
             }
             self.local_water = Some(grid);
         }
-        if let Some(run) = &mut self.wake_run {
-            let [x, y] = run.probe;
-            run.elevation = self.local_water.as_ref().map_or(0., |g| g.sample(x, y));
-            if run.arrival.is_none() && run.elevation.abs() >= 0.01 {
-                run.arrival = Some(self.clock.time());
-            }
-            run.max_height = run.max_height.max(run.elevation.abs());
+        let other = self
+            .wake_run
+            .as_mut()
+            .map(|r| &mut r.receiver)
+            .or(self.water_traffic.as_deref_mut());
+        if let Some(r) = other {
             // Оба корпуса читают один срез. Передаём владение без копирования карты.
-            let r = &mut run.receiver;
             r.wave_field.clone_from(&self.wave_field);
+            r.sea = self.sea;
             r.local_water = self.local_water.take();
+            let blend = r.local_water.as_ref().map_or(0., |g| g.blend);
             r.step_body();
             self.local_water = r.local_water.take();
-            run.max_heel = run.max_heel.max(r.attitude().0.abs());
+            if let Some(run) = &mut self.wake_run {
+                let [x, y] = run.probe;
+                run.elevation = self.local_water.as_ref().map_or(0., |g| g.sample(x, y));
+                if run.arrival.is_none() && run.elevation.abs() >= 0.01 {
+                    run.arrival = Some(self.clock.time() + self.clock.dt);
+                }
+                run.max_height = run.max_height.max(run.elevation.abs());
+                run.max_heel = run.max_heel.max(run.receiver.attitude().0.abs());
+            }
+            if let Some(g) = &mut self.local_water {
+                g.blend = blend;
+            }
         }
     }
 }

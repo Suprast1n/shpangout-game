@@ -852,13 +852,16 @@ impl ShipSim {
         PackedFloat64Array::from(&[route.start[0], -route.start[1], route.direction[0], -route.direction[1],
             route.length, route.speed, route.local_time(t), x, -y, if position.is_some() { 1. } else { 0. },
             LATERAL_SPEED, WAVELENGTH, PACKET_HALF, WAKE_HALF, SOURCE_HEIGHT,
-            route.height(at.x, at.y, t), w.water_level][..])
+            if w.local_water.is_some(){w.local_height(at.x,at.y)}else{route.height(at.x, at.y, t)}, w.water_level][..])
     }
 
     #[func]
     fn traffic_wake_height_at(&self, x: f64, z: f64) -> f64 {
         let Some(w) = self.world.as_ref() else { return 0. };
         if !x.is_finite() || !z.is_finite() { return 0.; }
+        if w.local_water.is_some() {
+            return w.local_height(x, -z);
+        }
         w.traffic_wake.map_or(0., |r| r.height(x, -z, w.clock.time()))
     }
 
@@ -1334,6 +1337,12 @@ impl ShipSim {
     }
 
     #[func]
+    fn traffic_water_pose(&self) -> Transform3D {
+        self.world.as_ref().and_then(|w|w.water_traffic.as_ref())
+            .map_or(Transform3D::IDENTITY,|w|Self::world_transform(w))
+    }
+
+    #[func]
     fn receiver_pose(&self) -> Transform3D {
         self.world.as_ref().and_then(|w|w.wake_run.as_ref())
             .map_or(Transform3D::IDENTITY,|run|Self::world_transform(&run.receiver))
@@ -1376,14 +1385,12 @@ impl ShipSim {
         let time = w.clock.time();
         for p in points.as_slice() {
             let (x, y) = (f64::from(p.x), -f64::from(p.y));
-            let elevation = w.wave_field.as_ref().map_or_else(
-                || w.sea.elevation(x),
-                |waves| waves.elevation(x, y, time),
-            );
-            let extra = if w.local_water.is_some() {
-                w.local_height(x,y)+w.traffic_wake.map_or(0.,|route|route.height(x,y,time))
-            } else {0.};
-            heights.push(w.water_level + elevation + extra);
+            let elevation = if w.local_water.is_some() {
+                w.surface_at(x,y,time)
+            } else {
+                w.wave_field.as_ref().map_or_else(|| w.sea.elevation(x), |waves| waves.elevation(x, y, time))
+            };
+            heights.push(w.water_level + elevation);
         }
         heights
     }
