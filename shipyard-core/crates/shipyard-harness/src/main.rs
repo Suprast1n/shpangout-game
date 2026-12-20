@@ -73,6 +73,16 @@ fn main() {
     };
 
     {
+        use shipyard_core::simulation::TrafficWake;
+        let route = TrafficWake { start: [88.,62.], direction: [-1.,0.], length: 610., speed: 5.8 };
+        let arrive = 88. / 5.8 + 62. / 3.;
+        add("Кильватер", "До прихода волнового пакета", "м",
+            route.height(0., 0., arrive - 8.), 0., 1e-12);
+        add("Кильватер", "Гребень на 62 м от линии прохода", "м",
+            route.height(0., 0., arrive), 0.53 * (12. / 74.0_f64).sqrt(), 1e-12);
+    }
+
+    {
         use shipyard_core::hydrostatics::Vec3;
         use shipyard_core::simulation::CurrentChart;
         let mut w = ShipWorld::at_equilibrium(

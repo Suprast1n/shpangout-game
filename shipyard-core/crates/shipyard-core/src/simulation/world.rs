@@ -148,6 +148,8 @@ pub struct ShipWorld {
     pub coastal_atlas: Option<super::CoastalLand>,
     pub coastal_depth: Option<super::CoastalDepth>,
     pub coastal_current: Option<super::CurrentChart>,
+    pub traffic_wake: Option<super::TrafficWake>,
+    traffic_radius: f64,
     pub bar_trial: Option<super::BarTrial>,
     pub slam_monitor: Option<super::SlamMonitor>,
     pub slam_loads: Option<super::SlamLoads>,
@@ -275,6 +277,8 @@ impl ShipWorld {
             coastal_atlas: None,
             coastal_depth: None,
             coastal_current: None,
+            traffic_wake: None,
+            traffic_radius: 0.0,
             bar_trial: None,
             slam_monitor: None,
             slam_loads: None,
@@ -380,6 +384,8 @@ impl ShipWorld {
             coastal_atlas: None,
             coastal_depth: None,
             coastal_current: None,
+            traffic_wake: None,
+            traffic_radius: 0.0,
             bar_trial: None,
             slam_monitor: None,
             slam_loads: None,
@@ -807,6 +813,7 @@ impl ShipWorld {
         // Уровень моря в корабельной СК = текущая осадка (судно тонет — ватерлиния растёт).
         let draft = self.draft();
         let origin = self.origin_world();
+        let traffic = self.near_traffic_wake();
         if let Some(net) = self.flooding.as_mut() {
             for b in &opened {
                 net.add_opening(
@@ -834,9 +841,14 @@ impl ShipWorld {
             if net.spatial {
                 net.sample_sea(self.body.up_in_body(), |p| {
                     let pos = origin + self.body.orientation.transform_vector(&p);
-                    self.wave_field
+                    let base = self.wave_field
                         .as_ref()
-                        .map_or_else(|| self.sea.elevation(p.x), |f| f.elevation(pos.x, pos.y, t))
+                        .map_or_else(|| self.sea.elevation(p.x), |f| f.elevation(pos.x, pos.y, t));
+                    if let Some(route) = traffic {
+                        base + route.height(pos.x, pos.y, t)
+                    } else {
+                        base
+                    }
                 });
             }
             // 3. Шаг затопления.
@@ -906,11 +918,11 @@ impl ShipWorld {
 
     pub(super) fn current_sections(&self) -> Result<Vec<crate::hydrostatics::SubmergedSection>> {
         let plane = self.plane_now();
-        if let Some(field) = self
-            .wave_field
-            .as_ref()
-            .filter(|_| self.flooding.as_ref().is_some_and(|n| n.spatial))
-        {
+        let wake = self.near_traffic_wake();
+        let field = self.wave_field.as_ref().filter(|_| {
+            wake.is_some() || self.flooding.as_ref().is_some_and(|n| n.spatial)
+        });
+        if field.is_some() || wake.is_some() {
             let origin = self.origin_world();
             let z = self.draft().clamp(self.hull.min_y(), self.hull.depth());
             let mut offsets = Vec::with_capacity(self.hull.frames.len());
@@ -923,7 +935,12 @@ impl ShipWorld {
                             .body
                             .orientation
                             .transform_vector(&Vec3::new(frame.station, y, z));
-                    field.elevation(p.x, p.y, self.clock.time())
+                    let t = self.clock.time();
+                    let base = field.map_or_else(
+                        || self.sea.elevation(frame.station),
+                        |f| f.elevation(p.x, p.y, t),
+                    );
+                    if let Some(route) = wake { base + route.height(p.x, p.y, t) } else { base }
                 };
                 let left = eta(b.min.x);
                 let slope = (eta(b.max.x) - left) / b.width().max(1e-9);
@@ -948,7 +965,9 @@ impl ShipWorld {
     }
 
     pub fn hydrostatics_now(&self) -> Hydrostatics {
-        if self.wave_field.is_some() && self.flooding.as_ref().is_some_and(|n| n.spatial) {
+        if (self.wave_field.is_some() && self.flooding.as_ref().is_some_and(|n| n.spatial))
+            || self.near_traffic_wake().is_some()
+        {
             return self
                 .current_sections()
                 .and_then(|sections| {
@@ -1129,6 +1148,27 @@ impl ShipWorld {
             return port.current_at(position);
         }
         self.coastal_current.map_or_else(Vec3::zeros, |flow| flow.at(position))
+    }
+
+    pub fn set_traffic_wake(&mut self, route: super::TrafficWake) -> bool {
+        if self.traffic_wake.is_some() || self.bar_trial.is_some() || self.port_trial.is_some()
+            || !route.valid()
+        {
+            return false;
+        }
+        // Геометрия неизменна в рейсе: не сканируем шпангоуты каждый тик.
+        self.traffic_radius = self.hull.frames.iter().map(|f| f.station.abs())
+            .fold(0., f64::max) + self.hull.breadth() + self.hull.depth();
+        self.traffic_wake = Some(route);
+        true
+    }
+
+    fn near_traffic_wake(&self) -> Option<super::TrafficWake> {
+        self.traffic_wake.filter(|route| route.may_reach(
+            self.origin_world(),
+            self.traffic_radius,
+            self.clock.time(),
+        ))
     }
 
     pub fn set_coastal_current(&mut self, current: super::CurrentChart) -> bool {
@@ -1723,6 +1763,12 @@ impl ShipWorld {
         }
         if let Some(land) = &self.coastal_land {
             land.hash_into(|v| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            });
+        }
+        if let Some(route) = self.traffic_wake {
+            route.hash_into(|v| {
                 h ^= v;
                 h = h.wrapping_mul(0x100000001b3);
             });

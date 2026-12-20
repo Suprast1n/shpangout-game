@@ -5,6 +5,8 @@ var atlas: Node
 var depth_ship: Node
 var current_ship: Node
 var cursor_point: Variant = null
+var traffic_marker: Variant = null
+var traffic_heading := Vector2.LEFT
 var world_view := false
 var local_center := Vector2.ZERO
 var local_zoom := 0.30
@@ -199,6 +201,13 @@ func _draw() -> void:
 			draw_rect(Rect2(at-Vector2(6,6),Vector2(12,12)),gold,false,1.7)
 		draw_rect(Rect2(at+Vector2(13,-19),Vector2(font.get_string_size(m.name,HORIZONTAL_ALIGNMENT_LEFT,-1,15).x+13,23)),Color("#14343e"))
 		draw_string(font,at+Vector2(19,-2),m.name,HORIZONTAL_ALIGNMENT_LEFT,-1,15,ink)
+	if not world_view and traffic_marker is Vector2:
+		var contact := project(traffic_marker)
+		var ink_mark := Color("#f0a75c")
+		var tangent:=traffic_heading.orthogonal()
+		draw_colored_polygon(PackedVector2Array([contact+traffic_heading*7.0,
+			contact-traffic_heading*5.0-tangent*3.0,
+			contact-traffic_heading*5.0+tangent*3.0]),ink_mark)
 	var boat := project(point)
 	if marker!=null:
 		var mark := project(marker)

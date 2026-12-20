@@ -27,6 +27,7 @@ const WorkbenchStage := preload("res://scripts/bench/stage.gd")
 var slipway: Slipway
 var free_sail: Node3D
 var working_hold: Node3D
+var traffic_wake: Node3D
 var sea_material: ShaderMaterial
 var coastal_region: Node3D
 var ocean_atlas: Node3D
@@ -315,6 +316,14 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 		coastal_region.name="CoastalRegion"
 		add_child(coastal_region)
 		coastal_region.build(slipway.coast_x,slipway.riverbank.walk_shore,free_sail.quay)
+		var aft := (slipway.rest_world*box).position.x
+		var route_start:=Vector2(minf(slipway.rest_world.origin.x-48.0,aft+25.0),
+			slipway.rest_world.origin.z+76.0)
+		if ship.has_traffic_wake() or ship.set_traffic_wake(route_start,Vector2(-0.45,-1.0).normalized(),610.0,5.8):
+			traffic_wake=preload("res://scripts/traffic_wake_view.gd").new()
+			traffic_wake.name="CoastalTraffic"
+			add_child(traffic_wake)
+			traffic_wake.setup(ship,sea_material,_trial_column)
 		if not ship.has_coastal_current():
 			if not ship.set_coastal_current(JSON.stringify(coastal_region.current_patch)):
 				push_warning("Течение не подключено к модели района.")
@@ -579,6 +588,11 @@ func _process(delta: float) -> void:
 		blocks.spin_drives(ship.installed_drive_report(),delta)
 	if river_camera and river_camera.current:
 		_aim_river_camera()
+	if traffic_wake:
+		traffic_wake.sync(slipway.phase==Slipway.Phase.AFLOAT,hull.global_position)
+		if nautical_chart:
+			nautical_chart.traffic_marker=traffic_wake.marker
+			nautical_chart.traffic_heading=traffic_wake.heading
 	if nautical_chart and nautical_chart.visible:
 		nautical_chart.track(hull.global_transform)
 	if slipway and slipway.phase!=Slipway.Phase.AFLOAT:

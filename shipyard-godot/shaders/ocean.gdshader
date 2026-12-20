@@ -5,6 +5,7 @@ render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_sc
 #include "res://shaders/loft_volume.gdshaderinc"
 #include "res://shaders/bow_wave.gdshaderinc"
 #include "res://shaders/hull_wake.gdshaderinc"
+#include "res://shaders/traffic_wake.gdshaderinc"
 
 uniform bool inspecting = false;
 uniform bool yard_ripple = false;
@@ -164,6 +165,16 @@ void vertex() {
 		h = amplitude * cos(psi);
 		normal.x = k * amplitude * sin(psi);
 	}
+	if (!inspecting && traffic_clock.w > 0.0) {
+		vec2 at = (MODEL_MATRIX * vec4(VERTEX,1.0)).xz;
+		float wake_h = traffic_elevation(at);
+		h += wake_h;
+		if (abs(wake_h)>0.0001) {
+			float xx = traffic_elevation(at+vec2(0.5,0.0))-wake_h;
+			float zz = traffic_elevation(at+vec2(0.0,0.5))-wake_h;
+			normal.xz -= vec2(xx,zz)*2.0;
+		}
+	}
 	VERTEX.y += h;
 	if (!inspecting && reactive_cell > 0.0 && point.x < wake_coast) {
 		vec2 world_xz = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz;
@@ -205,7 +216,7 @@ void fragment() {
 		vec3 point = (ship_world_to_local * vec4(world_point, 1.0)).xyz;
 		if (loft_frames > 0 ? loft_contains(point) : in_ship(point)) { discard; }
 	}
-	float a = max(wave_count > 0 ? height_scale : amplitude, 0.0001);
+	float a = max(wave_count > 0 ? height_scale : amplitude, traffic_clock.w > 0.0 ? 0.38 : 0.0001);
 	float crest = clamp(wave_height / a * 0.5 + 0.5, 0.0, 1.0);
 	ALBEDO = mix(deep_color.rgb, shallow_color.rgb, crest * 0.6);
 	float luma = dot(ALBEDO, vec3(0.2126, 0.7152, 0.0722));

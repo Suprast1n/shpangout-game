@@ -55,6 +55,7 @@ pub enum ReplayInput {
     WorkingHold(super::HoldOrder),
     CoastalDepth(super::DepthChart),
     CoastalCurrent(super::CurrentChart),
+    TrafficWake(super::TrafficWake),
 }
 
 /// Вход, привязанный к тику (подаётся ДО шага с этим номером, 0-based).
@@ -131,6 +132,7 @@ impl ReplayInput {
             ReplayInput::WorkingHold(order) => return world.order_working_hold(*order),
             ReplayInput::CoastalDepth(chart) => return world.set_coastal_depth(*chart),
             ReplayInput::CoastalCurrent(chart) => return world.set_coastal_current(*chart),
+            ReplayInput::TrafficWake(route) => return world.set_traffic_wake(*route),
         }
         true
     }

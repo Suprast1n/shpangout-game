@@ -816,6 +816,53 @@ impl ShipSim {
     }
 
     #[func]
+    fn set_traffic_wake(&mut self, start: Vector2, heading: Vector2, length: f64, speed: f64) -> bool {
+        let route = shipyard_core::simulation::TrafficWake {
+            start: [f64::from(start.x), -f64::from(start.y)],
+            direction: [f64::from(heading.x), -f64::from(heading.y)],
+            length,
+            speed,
+        };
+        let Some(w) = self.world.as_mut() else { return false };
+        if !w.set_traffic_wake(route) {
+            return false;
+        }
+        self.record_input(ReplayInput::TrafficWake(route));
+        true
+    }
+
+    #[func]
+    fn has_traffic_wake(&self) -> bool {
+        self.world.as_ref().is_some_and(|w| w.traffic_wake.is_some())
+    }
+
+    /// Маршрут, локальное время, положение и параметры одной и той же волны для Godot.
+    #[func]
+    fn traffic_wake_report(&self) -> PackedFloat64Array {
+        use shipyard_core::simulation::traffic_wake::*;
+        let Some(w) = self.world.as_ref() else { return PackedFloat64Array::new() };
+        let Some(route) = w.traffic_wake else { return PackedFloat64Array::new() };
+        let t = w.clock.time();
+        let position = route.vessel_position(t);
+        let at = w.origin_world();
+        let [x,y] = position.unwrap_or([
+            route.start[0] + route.direction[0] * route.length,
+            route.start[1] + route.direction[1] * route.length,
+        ]);
+        PackedFloat64Array::from(&[route.start[0], -route.start[1], route.direction[0], -route.direction[1],
+            route.length, route.speed, route.local_time(t), x, -y, if position.is_some() { 1. } else { 0. },
+            LATERAL_SPEED, WAVELENGTH, PACKET_HALF, WAKE_HALF, SOURCE_HEIGHT,
+            route.height(at.x, at.y, t), w.water_level][..])
+    }
+
+    #[func]
+    fn traffic_wake_height_at(&self, x: f64, z: f64) -> f64 {
+        let Some(w) = self.world.as_ref() else { return 0. };
+        if !x.is_finite() || !z.is_finite() { return 0.; }
+        w.traffic_wake.map_or(0., |r| r.height(x, -z, w.clock.time()))
+    }
+
+    #[func]
     fn set_coastal_current(&mut self, json: GString) -> bool {
         if json.len() > 4096 {
             return false;
