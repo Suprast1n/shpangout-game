@@ -143,12 +143,25 @@ impl Clip {
     fn volume(&self, h: f64) -> f64 {
         // Поиск уровня использует только объём. Сохраняем тот же порядок
         // операций, а первый момент считаем один раз после двоичного поиска.
+        match self.n {
+            1 => self.volume_of_order::<1>(h),
+            2 => self.volume_of_order::<2>(h),
+            3 => self.volume_of_order::<3>(h),
+            // Вырожденная ячейка. Это та же формула, что и при n = 0.
+            _ => self.volume_of_order::<0>(h),
+        }
+    }
+
+    #[inline]
+    fn volume_of_order<const ORDER: i32>(&self, h: f64) -> f64 {
+        // Показатель постоянен для цикла; компилятор раскрывает powi в
+        // простые умножения. Порядок слагаемых и 38 итераций не меняются.
         let h = ((h - self.excluded[0]) - self.excluded[1]) - self.excluded[2];
         let mut volume = 0.;
         for &(_, offset, sign) in &self.terms[..self.count] {
             let r = h - offset;
             if r > 0. {
-                volume += sign * r.powi(self.n) / self.denom;
+                volume += sign * r.powi(ORDER) / self.denom;
             }
         }
         volume.clamp(0., 1.)
@@ -182,6 +195,34 @@ impl Clip {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clip_volume_matches_unspecialized_calculation_bit_for_bit() {
+        for span in [
+            Vec3::zeros(),
+            Vec3::new(0.0, 0.19, 3.2),
+            Vec3::new(3.2, 0.0, 0.0),
+            Vec3::new(2.89, 0.17, 0.003),
+            Vec3::new(100., 12., 0.0002),
+        ] {
+            let clip = Clip::new(span);
+            for i in -1..205 {
+                let h = span.sum() * i as f64 / 200.;
+                let adjusted = ((h - clip.excluded[0]) - clip.excluded[1]) - clip.excluded[2];
+                let mut reference = 0.;
+                for &(_, offset, sign) in &clip.terms[..clip.count] {
+                    let r = adjusted - offset;
+                    if r > 0. {
+                        reference += sign * r.powi(std::hint::black_box(clip.n)) / clip.denom;
+                    }
+                }
+                assert_eq!(
+                    clip.volume(h).to_bits(),
+                    reference.clamp(0., 1.).to_bits()
+                );
+            }
+        }
+    }
+
     #[test]
     fn triangular_wedge_and_air_complement() {
         let mut c = Compartment::new("клин", 4., 2., 0., 2.).with_water(2.);

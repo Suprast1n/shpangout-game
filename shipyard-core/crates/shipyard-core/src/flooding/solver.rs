@@ -45,6 +45,17 @@ const MAX_FILL_STEP: f64 = 0.02;
 /// Жёсткий лимит подшагов (детерминированный).
 const MAX_SUBSTEPS: usize = 64;
 
+// Только гидравлические данные для переноса. Не копируем имя и поля
+// интерфейса при обходе отверстий на каждом подшаге, в том числе у сухих.
+struct OpeningTransfer {
+    a: Port,
+    b: Port,
+    q: f64,
+    dv: f64,
+    sill: f64,
+    center: Vec3,
+}
+
 impl FloodingNetwork {
     /// Уровень порта, м.
     #[inline]
@@ -221,17 +232,10 @@ impl FloodingNetwork {
         dv
     }
 
-    fn transfer_opening(
-        &mut self,
-        k: usize,
-        o: &Opening,
-        h: f64,
-        dt: f64,
-        overflow_paths: Option<&mut Option<super::overflow::OverflowPaths>>,
-    ) -> f64 {
+    fn prepare_transfer(&self, o: &Opening, h: f64) -> Option<OpeningTransfer> {
         let q = self.hydraulic_flow(o);
         if q == 0. {
-            return 0.;
+            return None;
         }
         let center = self.opening_center(o);
         let dv = if self.spatial {
@@ -239,20 +243,27 @@ impl FloodingNetwork {
         } else {
             q * h
         };
-        let moved = self.transfer(
-            o.a,
-            o.b,
-            dv,
-            if self.spatial { self.sill(o) } else { o.z },
-            center,
-        );
+        let sill = if self.spatial { self.sill(o) } else { o.z };
+        Some(OpeningTransfer { a: o.a, b: o.b, q, dv, sill, center })
+    }
+
+    fn transfer_opening(
+        &mut self,
+        k: usize,
+        plan: OpeningTransfer,
+        h: f64,
+        dt: f64,
+        overflow_paths: Option<&mut Option<super::overflow::OverflowPaths>>,
+    ) -> f64 {
+        let OpeningTransfer { a, b, q, dv, sill, center } = plan;
+        let moved = self.transfer(a, b, dv, sill, center);
         let moved = if moved == 0. && self.spatial {
             overflow_paths.map_or(0., |paths| self.overflow(k, q, h, dt, paths))
         } else {
             moved
         };
         if self.spatial && moved != 0. {
-            for port in [o.a, o.b] {
+            for port in [a, b] {
                 if let Port::Compartment(i) = port {
                     self.refresh_surface(i);
                 }
@@ -358,15 +369,20 @@ impl FloodingNetwork {
                 if grid.handles(k) {
                     continue;
                 }
-                let o = self.openings[k].clone();
-                let moved = if o.has_door_seal() {
-                    o.door_leaks().iter().flatten().fold(0., |total, leak| {
-                        let moved = self.transfer_opening(k, leak, h, dt, None);
+                let moved = if self.openings[k].has_door_seal() {
+                    let leaks = self.openings[k].door_leaks();
+                    leaks.iter().flatten().fold(0., |total, leak| {
+                        let Some(plan) = self.prepare_transfer(leak, h) else {
+                            return total;
+                        };
+                        let moved = self.transfer_opening(k, plan, h, dt, None);
                         quiet &= moved == 0.;
                         total + moved
                     })
+                } else if let Some(plan) = self.prepare_transfer(&self.openings[k], h) {
+                    self.transfer_opening(k, plan, h, dt, Some(&mut overflow_paths))
                 } else {
-                    self.transfer_opening(k, &o, h, dt, Some(&mut overflow_paths))
+                    0.
                 };
                 if moved != 0. {
                     quiet = false;
@@ -412,15 +428,17 @@ impl FloodingNetwork {
             self.refresh_surfaces();
             // 4. Проверка напора на переборки → деформация → срыв (каскад).
             for k in 0..self.bulkheads.len() {
-                let (b, limit, name) = {
-                    let bh = &self.bulkheads[k];
-                    (bh.b, bh.limit_head, bh.name.clone())
-                };
+                let bh = &self.bulkheads[k];
+                let (b, limit, state) = (bh.b, bh.limit_head, bh.state);
+                // Сорванная переборка не меняет состояние повторно.
+                if state == BulkheadState::Ruptured {
+                    continue;
+                }
                 let dh = self.wall_head(k).abs();
-                let state = self.bulkheads[k].state;
-                if dh > limit && state != BulkheadState::Ruptured {
+                if dh > limit {
                     quiet = false;
                     self.bulkheads[k].state = BulkheadState::Ruptured;
+                    let name = &self.bulkheads[k].name;
                     events.push(FloodEvent {
                         time: self.time,
                         kind: FloodEventKind::BulkheadRuptured,
@@ -432,6 +450,7 @@ impl FloodingNetwork {
                 } else if dh > 0.7 * limit && state == BulkheadState::Intact {
                     quiet = false;
                     self.bulkheads[k].state = BulkheadState::Deformed;
+                    let name = &self.bulkheads[k].name;
                     events.push(FloodEvent {
                         time: self.time,
                         kind: FloodEventKind::BulkheadDeformed,
