@@ -28,7 +28,7 @@ pub struct Deck {
     pub name: String,
     /// Продольные границы от кормы к носу, м.
     pub x: [f64; 2],
-    /// Ширина настила с центром на ДП, м.
+    /// Ширина прямого настила с центром на ДП, м; для обводов это база сетки.
     pub width: f64,
     /// Высоты кромки борта: корма, середина настила, нос.
     pub edge_z: [f64; 3],
@@ -42,6 +42,14 @@ pub struct Deck {
     pub thickness: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hatch: Option<DeckHatch>,
+    /// Кромки идут по обоим бортам на заданной высоте.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow_hull: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guardrails: bool,
+    /// Деревянная отделка поверх несущего настила.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub planked: bool,
 }
 
 impl Deck {
@@ -119,8 +127,64 @@ impl Deck {
             .collect()
     }
 
-    pub(crate) fn covers(&self, x: f64, y: f64) -> bool {
-        x >= self.x[0] && x <= self.x[1] && y.abs() <= self.width * 0.5
+    pub(crate) fn span(&self, hull: Option<&Hull>, x: f64) -> Option<(f64, f64)> {
+        let eps = if self.follow_hull { 1e-8 } else { 0. };
+        if x < self.x[0] - eps || x > self.x[1] + eps {
+            return None;
+        }
+        if self.follow_hull {
+            if let Some(hull) = hull {
+                // На высоте верха настила. Тонкий стык перекрывает погрешность
+                // аппроксимации линии пересечения между вершинами.
+                let (lo, hi) = hull.deck_horizontal_span(x, self.edge_height(x))?;
+                return Some((lo - 0.002, hi + 0.002));
+            }
+        }
+        Some((-0.5 * self.width, 0.5 * self.width))
+    }
+
+    fn sample_x(&self, hull: Option<&Hull>, n: usize) -> Vec<f64> {
+        let mut xs = self.samples(n);
+        if self.follow_hull {
+            if let Some(hull) = hull {
+                xs.extend(
+                    hull.frames
+                        .iter()
+                        .map(|f| f.station)
+                        .filter(|&x| x > self.x[0] && x < self.x[1]),
+                );
+                xs.sort_by(f64::total_cmp);
+                xs.dedup_by(|a, b| (*a - *b).abs() < 1e-8);
+            }
+        }
+        xs
+    }
+
+    pub(crate) fn height_with_span(&self, x: f64, y: f64, span: (f64, f64)) -> f64 {
+        if !self.follow_hull {
+            return self.height(x, y);
+        }
+        let (lo, hi) = span;
+        let t = (2. * (y - lo) / (hi - lo) - 1.).clamp(-1., 1.);
+        self.edge_height(x) + self.camber * (1. - t * t)
+    }
+
+    pub fn height_on(&self, hull: &Hull, x: f64, y: f64) -> f64 {
+        self.span(Some(hull), x).map_or_else(
+            || self.height(x, y),
+            |span| self.height_with_span(x, y, span),
+        )
+    }
+
+    pub fn outline(&self, hull: &Hull) -> Vec<[[f64; 3]; 2]> {
+        self.mesh_axes(Some(hull))
+            .0
+            .into_iter()
+            .filter_map(|x| {
+                let (lo, hi) = self.span(Some(hull), x)?;
+                Some([[x, lo, self.edge_height(x)], [x, hi, self.edge_height(x)]])
+            })
+            .collect()
     }
 
     pub(crate) fn cuts(&self, axis: usize) -> impl Iterator<Item = f64> + '_ {
@@ -150,13 +214,27 @@ impl Deck {
                 }
             })
             .chain(custom)
-            .chain(self.hatch.iter().flat_map(move |h| if axis == 0 { h.x } else { h.y }))
+            .chain(
+                self.hatch
+                    .iter()
+                    .flat_map(move |h| if axis == 0 { h.x } else { h.y }),
+            )
     }
 
-    fn mesh_axes(&self) -> (Vec<f64>, Vec<f64>) {
-        let mut xs = self.samples(NX);
+    fn grid_width(&self) -> f64 {
+        // Ширина параметрической сетки для раскладки выреза, не предел обводов.
+        self.hatch
+            .as_ref()
+            .filter(|_| self.follow_hull)
+            .map_or(self.width, |h| {
+                self.width.max(2. * h.y[0].abs().max(h.y[1].abs()) + 0.1)
+            })
+    }
+
+    fn mesh_axes(&self, hull: Option<&Hull>) -> (Vec<f64>, Vec<f64>) {
+        let mut xs = self.sample_x(hull, if self.follow_hull { NX * 2 } else { NX });
         let mut ys: Vec<_> = (0..=NY)
-            .map(|j| self.width * (j as f64 / NY as f64 - 0.5))
+            .map(|j| self.grid_width() * (j as f64 / NY as f64 - 0.5))
             .collect();
         if let Some(h) = &self.hatch {
             for (points, bounds) in [(&mut xs, h.x), (&mut ys, h.y)] {
@@ -170,19 +248,27 @@ impl Deck {
     }
 
     pub fn hatch_mesh(&self) -> Option<LoftMesh> {
+        self.hatch_mesh_on(None)
+    }
+
+    pub fn hatch_mesh_on(&self, hull: Option<&Hull>) -> Option<LoftMesh> {
         let h = self.hatch.as_ref()?;
-        let (mut xs, mut ys) = self.mesh_axes();
+        let (mut xs, mut ys) = self.mesh_axes(hull);
         xs.retain(|&v| v >= h.x[0] && v <= h.x[1]);
         ys.retain(|&v| v >= h.y[0] && v <= h.y[1]);
-        Some(self.mesh_grid(&xs, &ys, false))
+        Some(self.mesh_grid(&xs, &ys, false, hull))
     }
 
     pub fn mesh(&self) -> LoftMesh {
-        let (xs, ys) = self.mesh_axes();
-        self.mesh_grid(&xs, &ys, true)
+        self.mesh_on(None)
     }
 
-    fn mesh_grid(&self, xs: &[f64], ys: &[f64], cut: bool) -> LoftMesh {
+    pub fn mesh_on(&self, hull: Option<&Hull>) -> LoftMesh {
+        let (xs, ys) = self.mesh_axes(hull);
+        self.mesh_grid(&xs, &ys, true, hull)
+    }
+
+    fn mesh_grid(&self, xs: &[f64], ys: &[f64], cut: bool, hull: Option<&Hull>) -> LoftMesh {
         let stride = ys.len();
         let nx = xs.len() - 1;
         let ny = ys.len() - 1;
@@ -191,16 +277,41 @@ impl Deck {
         let mut indices = Vec::new();
         for bottom in [false, true] {
             for &x in xs {
+                let half = self.grid_width() * 0.5;
+                let (lo, hi) = self.span(hull, x).unwrap_or((-half, half));
                 for &y in ys {
-                    let z = self.height(x, y) - if bottom { self.thickness } else { 0. };
+                    let y = if self.follow_hull && hull.is_some() {
+                        // Фиксируем границы люка в корабельных осях по всей
+                        // длине выреза, а не растягиваем вместе с настилом.
+                        if let Some(h) = self.hatch.as_ref().filter(|h| x >= h.x[0] && x <= h.x[1])
+                        {
+                            let [a, b] = h.y;
+                            if y < a {
+                                lo + (a - lo) * (y + half) / (a + half)
+                            } else if y > b {
+                                b + (hi - b) * (y - b) / (half - b)
+                            } else {
+                                y
+                            }
+                        } else {
+                            lo + (hi - lo) * (y + half) / (2. * half)
+                        }
+                    } else {
+                        y
+                    };
+                    let z = self.height_with_span(x, y, (lo, hi))
+                        - if bottom { self.thickness } else { 0. };
                     vertices.push([x, y, z]);
                 }
             }
         }
         let exists = |i: usize, j: usize| {
-            i < nx && j < ny && !(cut && self.hatch.as_ref().is_some_and(|h| {
-                h.contains((xs[i] + xs[i + 1]) * 0.5, (ys[j] + ys[j + 1]) * 0.5)
-            }))
+            i < nx
+                && j < ny
+                && !(cut
+                    && self.hatch.as_ref().is_some_and(|h| {
+                        h.contains((xs[i] + xs[i + 1]) * 0.5, (ys[j] + ys[j + 1]) * 0.5)
+                    }))
         };
         let mut sides = Vec::new();
         let mut triangle = |a, b, c| indices.extend([a as u32, b as u32, c as u32]);
@@ -215,27 +326,49 @@ impl Deck {
                 triangle(a, b + 1, a + 1);
                 triangle(n + a, n + b + 1, n + b);
                 triangle(n + a, n + a + 1, n + b + 1);
-                if !exists(i, j.wrapping_sub(1)) { sides.push((a, b)); }
-                if !exists(i + 1, j) { sides.push((b, b + 1)); }
-                if !exists(i, j + 1) { sides.push((b + 1, a + 1)); }
-                if !exists(i.wrapping_sub(1), j) { sides.push((a + 1, a)); }
+                if !exists(i, j.wrapping_sub(1)) {
+                    sides.push((a, b));
+                }
+                if !exists(i + 1, j) {
+                    sides.push((b, b + 1));
+                }
+                if !exists(i, j + 1) {
+                    sides.push((b + 1, a + 1));
+                }
+                if !exists(i.wrapping_sub(1), j) {
+                    sides.push((a + 1, a));
+                }
             }
         }
         for (a, b) in sides {
             triangle(a, a + n, b + n);
             triangle(a, b + n, b);
         }
-        LoftMesh { vertices, indices, sources: Vec::new() }
+        LoftMesh {
+            vertices,
+            indices,
+            sources: Vec::new(),
+        }
     }
 
     pub fn load(&self) -> (f64, [f64; 3]) {
+        self.load_on(None)
+    }
+
+    pub fn load_on(&self, hull: Option<&Hull>) -> (f64, [f64; 3]) {
         // Крышка изготовлена из того же листа, общая масса не зависит
         // от координат выреза, а её малое вращение не меняет центровку.
-        let xs = self.samples(NX);
-        let ys: Vec<_> = (0..=NY)
-            .map(|j| self.width * (j as f64 / NY as f64 - 0.5))
-            .collect();
-        let mesh = self.mesh_grid(&xs, &ys, false);
+        let (xs, ys) = if self.follow_hull {
+            self.mesh_axes(hull)
+        } else {
+            (
+                self.samples(NX),
+                (0..=NY)
+                    .map(|j| self.grid_width() * (j as f64 / NY as f64 - 0.5))
+                    .collect(),
+            )
+        };
+        let mesh = self.mesh_grid(&xs, &ys, false, hull);
         let top_vertices = (mesh.vertices.len() / 2) as u32;
         let mut mass = 0.;
         let mut moment = [0.; 3];
@@ -285,7 +418,7 @@ impl Hull {
                 || d.x[1] > last
                 || d.x[1] - d.x[0] < 1.
                 || d.width < 0.7
-                || d.width > self.breadth()
+                || (!d.follow_hull && d.width > self.breadth())
                 || !(0. ..=0.6).contains(&d.camber)
                 || d.camber > d.width * 0.20
                 || !(0.003..=0.08).contains(&d.thickness)
@@ -319,23 +452,65 @@ impl Hull {
                 ));
             }
             if let Some(h) = &d.hatch {
-                let usable = h.x.iter().chain(&h.y).all(|v| v.is_finite())
-                    && h.x[1] - h.x[0] >= 0.39 && h.y[1] - h.y[0] >= 0.39
-                    && h.x[0] >= d.x[0] + 0.049 && h.x[1] <= d.x[1] - 0.049
-                    && h.y[0] >= -d.width * 0.5 + 0.049 && h.y[1] <= d.width * 0.5 - 0.049;
-                if !usable {
-                    return Err(CoreError::Invalid("люк должен целиком помещаться в настиле"));
+                let mut usable = h.x.iter().chain(&h.y).all(|v| v.is_finite())
+                    && h.x[1] - h.x[0] >= 0.39
+                    && h.y[1] - h.y[0] >= 0.39
+                    && h.x[0] >= d.x[0] + 0.049
+                    && h.x[1] <= d.x[1] - 0.049
+                    && (d.follow_hull
+                        || (h.y[0] >= -d.width * 0.5 + 0.049 && h.y[1] <= d.width * 0.5 - 0.049));
+                if usable && d.follow_hull {
+                    usable =
+                        h.x.into_iter()
+                            .chain(
+                                d.sample_x(Some(self), NX * 2)
+                                    .into_iter()
+                                    .filter(|x| *x > h.x[0] && *x < h.x[1]),
+                            )
+                            .all(|x| {
+                                d.span(Some(self), x).is_some_and(|(lo, hi)| {
+                                    h.y[0] >= lo + 0.049 && h.y[1] <= hi - 0.049
+                                })
+                            });
                 }
-                let y = 0_f64.clamp(h.y[0], h.y[1]);
-                if h.x.into_iter().chain(d.samples(NX).into_iter().filter(|x| *x > h.x[0] && *x < h.x[1]))
-                    .any(|x| d.height(x, y) > top - 0.02)
+                if !usable {
+                    return Err(CoreError::Invalid(
+                        "люк должен целиком помещаться в настиле",
+                    ));
+                }
+                if h.x
+                    .into_iter()
+                    .chain(
+                        d.sample_x(Some(self), NX * 2)
+                            .into_iter()
+                            .filter(|x| *x > h.x[0] && *x < h.x[1]),
+                    )
+                    .any(|x| {
+                        let (lo, hi) = d
+                            .span(Some(self), x)
+                            .unwrap_or((-d.width * 0.5, d.width * 0.5));
+                        let y = ((lo + hi) * 0.5).clamp(h.y[0], h.y[1]);
+                        d.height_with_span(x, y, (lo, hi)) > top - 0.02
+                    })
                 {
-                    return Err(CoreError::Invalid("над люком нужно оставить место ниже верхней кромки борта"));
+                    return Err(CoreError::Invalid(
+                        "над люком нужно оставить место ниже верхней кромки борта",
+                    ));
                 }
             }
             // Проверяем обе кромки настила против действительных сечений.
             // Верхний настил может немного выгибаться над кромкой борта.
-            for x in d.samples(NX) {
+            for x in d.sample_x(Some(self), if d.follow_hull { NX * 2 } else { NX }) {
+                if d.follow_hull {
+                    if d.span(Some(self), x)
+                        .map_or(true, |(lo, hi)| hi - lo < 0.05)
+                    {
+                        return Err(CoreError::Invalid(
+                            "палуба не пересекает борта: измените её высоту или длину",
+                        ));
+                    }
+                    continue;
+                }
                 let y = d.width * 0.5;
                 let z = d.height(x, y);
                 let bound = self.deck_horizontal_span(x, z - d.thickness * 0.5);
@@ -352,8 +527,7 @@ impl Hull {
                 if hi <= lo {
                     continue;
                 }
-                let y = a.width.min(b.width) * 0.5;
-                let upper = a.height(lo, 0.) > b.height(lo, 0.);
+                let upper = a.height_on(self, lo, 0.) > b.height_on(self, lo, 0.);
                 // Включаем добавленные пользователем узлы и вершины мешей,
                 // даже если они лежат между равномерными отсчётами.
                 let samples = [lo, hi]
@@ -361,9 +535,20 @@ impl Hull {
                     .chain(a.samples(NX))
                     .chain(b.samples(NX));
                 for x in samples.filter(|&x| x >= lo && x <= hi) {
-                    for y in [0., y] {
+                    let Some((a_lo, a_hi)) = a.span(Some(self), x) else {
+                        continue;
+                    };
+                    let Some((b_lo, b_hi)) = b.span(Some(self), x) else {
+                        continue;
+                    };
+                    let (lo, hi) = (a_lo.max(b_lo), a_hi.min(b_hi));
+                    if hi <= lo {
+                        continue;
+                    }
+                    for i in 0..=4 {
+                        let y = lo + (hi - lo) * i as f64 / 4.;
                         let (u, l) = if upper { (a, b) } else { (b, a) };
-                        if u.height(x, y) - u.thickness <= l.height(x, y) + 0.01 {
+                        if u.height_on(self, x, y) - u.thickness <= l.height_on(self, x, y) + 0.01 {
                             return Err(CoreError::Invalid(
                                 "настилы пересекаются: разнесите их по высоте",
                             ));
@@ -376,6 +561,9 @@ impl Hull {
     }
 
     fn deck_horizontal_span(&self, x: f64, z: f64) -> Option<(f64, f64)> {
+        if self.frames.len() < 2 {
+            return None;
+        }
         let r = self
             .frames
             .partition_point(|f| f.station < x)
@@ -391,12 +579,26 @@ impl Hull {
                 hi = hi.max(y);
             }
         };
-        let n = a.section.len();
+        let (a, b) = (a.section.as_slice(), b.section.as_slice());
+        if a.len().min(b.len()) < 3 {
+            return None;
+        }
+        let (ar, br);
+        let (a, b) = if a.len() == b.len() {
+            (a, b)
+        } else {
+            // В валидном лофте число точек всегда одинаково. Защита
+            // для расчёта кромок по ещё не проверенному черновику.
+            ar = super::loft::matched_section(a, NX);
+            br = super::loft::matched_section(b, NX);
+            (ar.as_slice(), br.as_slice())
+        };
+        let n = a.len();
         for j in 0..n {
             let k = (j + 1) % n;
-            let p = a.section[j].lerp(b.section[j], t);
-            let d = a.section[j].lerp(b.section[k], t);
-            let q = a.section[k].lerp(b.section[k], t);
+            let p = a[j].lerp(b[j], t);
+            let d = a[j].lerp(b[k], t);
+            let q = a[k].lerp(b[k], t);
             cross(p, d);
             cross(d, q);
         }
@@ -421,6 +623,9 @@ mod tests {
             camber: 0.15,
             thickness: 0.02,
             hatch: None,
+            follow_hull: false,
+            guardrails: false,
+            planked: false,
         };
         assert_eq!(d.height(-5., 2.), 1.2);
         assert_eq!(d.height(5., -2.), 1.5);
@@ -448,6 +653,9 @@ mod tests {
             camber: 0.,
             thickness: 0.02,
             hatch: None,
+            follow_hull: false,
+            guardrails: false,
+            planked: false,
         };
         assert!((d.edge_height(8.) - d.edge_height(7.99)) / 0.01 > 0.095);
         d.straight = true;
@@ -458,6 +666,88 @@ mod tests {
         d.profile[2][1] += 0.09;
         assert!(d.edge_height(7.) > expected);
         assert!(is_watertight(&d.mesh()));
+    }
+
+    #[test]
+    fn tapered_deck_and_lid_match_edited_frames() {
+        let mut h = Hull::barge("Сужающийся корпус", 10., 4., 3., 5);
+        h.lofted_shell = Some(true);
+        for f in &mut h.frames {
+            let taper = 1. - 0.12 * f.station.abs();
+            for p in &mut f.section {
+                p.x *= taper;
+            }
+        }
+        let d = Deck {
+            name: "По бортам".into(),
+            x: [-5., 5.],
+            width: 4.,
+            edge_z: [2.; 3],
+            profile: Vec::new(),
+            straight: false,
+            camber: 0.2,
+            thickness: 0.02,
+            hatch: Some(DeckHatch {
+                x: [-1., 1.],
+                y: [-0.75, 0.5],
+            }),
+            follow_hull: true,
+            guardrails: true,
+            planked: true,
+        };
+        h.decks.push(d);
+        h.check_decks().unwrap();
+        let d = &h.decks[0];
+        let outline = d.outline(&h);
+        assert!((outline[0][1][1] - 0.802).abs() < 1e-8);
+        let mid = outline.iter().find(|row| row[1][0].abs() < 1e-8).unwrap();
+        assert!((mid[1][1] - 2.002).abs() < 1e-8);
+        assert!((mid[1][2] - 2.).abs() < 1e-8);
+        let mesh = d.mesh_on(Some(&h));
+        let lid = d.hatch_mesh_on(Some(&h)).unwrap();
+        assert!(is_watertight(&mesh));
+        assert!(is_watertight(&lid));
+        for v in lid.vertices.iter().filter(|v| v[1] == -0.75 || v[1] == 0.5) {
+            assert!(mesh.vertices.contains(v));
+        }
+        h.frames[2].section.iter_mut().for_each(|p| p.x *= 0.8);
+        let changed = h.decks[0].outline(&h);
+        let mid = changed.iter().find(|row| row[1][0].abs() < 1e-8).unwrap();
+        assert!((mid[1][1] - 1.602).abs() < 1e-8);
+        h.decks[0].hatch.as_mut().unwrap().y[1] = 2.1;
+        assert!(h.check_decks().is_err());
+    }
+
+    #[test]
+    fn preview_width_accepts_unmatched_draft_rings_without_indexing_past_end() {
+        let mut h = Hull::barge("Черновик", 10., 4., 3., 2);
+        h.frames[0].section.insert(1, Point2D::new(0., 0.));
+        let (lo, hi) = h.deck_horizontal_span(0., 1.5).unwrap();
+        assert!((lo + 2.).abs() < 1e-8 && (hi - 2.).abs() < 1e-8);
+        h.frames.truncate(1);
+        assert!(h.deck_horizontal_span(0., 1.5).is_none());
+    }
+
+    #[test]
+    fn cargo_decks_follow_both_bulwarks() {
+        let h = Hull::from_json(include_str!(
+            "../../../../../shipyard-godot/blueprints/cargo_steamer.json"
+        ))
+        .unwrap();
+        for d in &h.decks {
+            let outline = d.outline(&h);
+            assert!(d.follow_hull && is_watertight(&d.mesh_on(Some(&h))));
+            let ends = [outline.first().unwrap(), outline.last().unwrap()];
+            let mid = outline
+                .iter()
+                .min_by(|a, b| a[0][0].abs().total_cmp(&b[0][0].abs()))
+                .unwrap();
+            let breadth = |side: &[[f64; 3]; 2]| side[1][1] - side[0][1];
+            assert!(ends
+                .into_iter()
+                .all(|edge| breadth(edge) + 0.5 < breadth(mid)));
+        }
+        assert!(FloodingNetwork::from_design(&h, 0.).is_ok());
     }
 
     #[test]
@@ -474,6 +764,9 @@ mod tests {
             camber: 0.12,
             thickness: 0.02,
             hatch: None,
+            follow_hull: false,
+            guardrails: false,
+            planked: false,
         });
         let mut n = FloodingNetwork::from_design(&h, 0.).unwrap();
         let lower: Vec<_> = n

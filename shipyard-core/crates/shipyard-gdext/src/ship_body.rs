@@ -522,14 +522,37 @@ impl ShipSim {
     fn deck_mesh(&mut self, json: GString, index: i64) -> Option<Gd<ArrayMesh>> {
         let hull = Self::parse_hull(&json.to_string()).ok()?;
         let deck = hull.decks.get(usize::try_from(index).ok()?)?;
-        Self::array_mesh(deck.mesh(), None)
+        Self::array_mesh(deck.mesh_on(Some(&hull)), None)
+    }
+
+    #[func]
+    fn deck_outline(&self, json: GString, index: i64) -> PackedVector3Array {
+        let Ok(hull) = Self::parse_hull(&json.to_string()) else { return PackedVector3Array::new(); };
+        let Some(deck) = usize::try_from(index).ok().and_then(|i| hull.decks.get(i)) else {
+            return PackedVector3Array::new();
+        };
+        let vertices: Vec<_> = deck.outline(&hull).into_iter().flatten()
+            .map(|[x, y, z]| Vector3::new(x as f32, z as f32, -y as f32)).collect();
+        PackedVector3Array::from(vertices.as_slice())
+    }
+
+    #[func]
+    fn deck_hatch_hinge(&self, json: GString, index: i64) -> PackedVector3Array {
+        let Ok(hull) = Self::parse_hull(&json.to_string()) else { return PackedVector3Array::new(); };
+        let Some(deck) = usize::try_from(index).ok().and_then(|i| hull.decks.get(i)) else {
+            return PackedVector3Array::new();
+        };
+        let Some(h) = &deck.hatch else { return PackedVector3Array::new(); };
+        let x = h.x[0];
+        let hinge = [h.y[1], h.y[0]].map(|y| Vector3::new(x as f32, deck.height_on(&hull, x, y) as f32, -y as f32));
+        PackedVector3Array::from(hinge.as_slice())
     }
 
     #[func]
     fn deck_hatch_mesh(&self, json: GString, index: i64) -> Option<Gd<ArrayMesh>> {
         let hull = Self::parse_hull(&json.to_string()).ok()?;
         let deck = hull.decks.get(usize::try_from(index).ok()?)?;
-        Self::array_mesh(deck.hatch_mesh()?, None)
+        Self::array_mesh(deck.hatch_mesh_on(Some(&hull))?, None)
     }
 
     #[func]

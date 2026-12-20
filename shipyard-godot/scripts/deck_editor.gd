@@ -11,6 +11,9 @@ var fields := {}
 var apply := Button.new()
 var add_point := Button.new()
 var straight := CheckButton.new()
+var follow_hull := CheckButton.new()
+var railings := CheckButton.new()
+var wood_finish := CheckButton.new()
 const DeckSurface := preload("res://scripts/deck_surface.gd")
 var remove := Button.new()
 var fields_rows := []
@@ -51,11 +54,20 @@ func _ready() -> void:
 		if not applying_new and index>=0:
 			_apply())
 	bar.add_child(straight)
+	var toggles := HFlowContainer.new()
+	add_child(toggles)
+	for item in [[follow_hull,"Подогнать к бортам", "По сечениям корпуса на высоте кромки, вместо прямых краёв."],
+		[railings,"Бортовые леера","Леера строятся по обеим кромкам настила."],
+		[wood_finish,"Деревянный настил","Доски поверх несущей палубы."]]:
+		var button: CheckButton = item[0]
+		button.text=item[1]
+		button.tooltip_text=item[2]
+		toggles.add_child(button)
 	bar.add_child(name_box)
 	name_box.placeholder_text="Название палубы"
 	name_box.custom_minimum_size.x=168
 	for row_specs in [
-		[["aft","X начало"],["fore","X конец"],["width","Ширина"],["thickness","Лист"]],
+		[["aft","X начало"],["fore","X конец"],["width","Ширина (прямой настил)"],["thickness","Лист"]],
 		[["z0","Корма Z"],["z1","Середина Z"],["z2","Нос Z"],["camber","Погибь"]]
 	]:
 		var row := HFlowContainer.new()
@@ -135,6 +147,9 @@ func _controls() -> void:
 	remove.disabled=not enabled or applying_new
 	name_box.editable=enabled
 	straight.disabled=not enabled
+	follow_hull.disabled=not enabled
+	railings.disabled=not enabled
+	wood_finish.disabled=not enabled
 	hatch_on.disabled=not enabled
 	_hatch_controls(hatch_on.button_pressed)
 	var n := 3
@@ -164,6 +179,9 @@ func _pick(i: int) -> void:
 func _values(d: Dictionary) -> void:
 	name_box.text=d.name
 	straight.set_pressed_no_signal(d.get("straight",false))
+	follow_hull.set_pressed_no_signal(d.get("follow_hull",false))
+	railings.set_pressed_no_signal(d.get("guardrails",false))
+	wood_finish.set_pressed_no_signal(d.get("planked",false))
 	for pair in [["aft",d.x[0]],["fore",d.x[1]],["width",d.width],["thickness",d.thickness],
 		["z0",d.edge_z[0]],["z1",d.edge_z[1]],["z2",d.edge_z[2]],["camber",d.camber]]:
 		fields[pair[0]].set_value_no_signal(pair[1])
@@ -197,7 +215,7 @@ func _new_form() -> void:
 	applying_new=true
 	var z := lerpf(base,top,0.8 if index==0 else 0.2)
 	_values({"name":"Палуба "+str(index+1),"x":[lerpf(a,b,0.28),lerpf(a,b,0.72)],
-		"width":maxf(0.7,beam*0.52),"edge_z":[z,z,z],"camber":0.0,"thickness":0.025})
+		"width":maxf(0.7,beam*0.52),"edge_z":[z,z,z],"camber":0.0,"thickness":0.025,"follow_hull":true})
 	_controls()
 
 func _form() -> Dictionary:
@@ -206,7 +224,8 @@ func _form() -> Dictionary:
 	var d := {"name":name_box.text.strip_edges() if not name_box.text.strip_edges().is_empty() else "Палуба "+str(index+1),
 		"x":[fields.aft.value,fields.fore.value],"width":fields.width.value,
 		"edge_z":edge,"camber":fields.camber.value,"thickness":fields.thickness.value,
-		"straight":straight.button_pressed}
+		"straight":straight.button_pressed,"follow_hull":follow_hull.button_pressed,
+		"guardrails":railings.button_pressed,"planked":wood_finish.button_pressed}
 	if hatch_on.button_pressed:
 		var x: float=hatch_fields.x.value
 		var y: float=hatch_fields.y.value

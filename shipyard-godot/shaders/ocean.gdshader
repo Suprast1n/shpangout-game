@@ -18,6 +18,25 @@ uniform vec2 wind_axis = vec2(0.82, 0.5723635);
 uniform float amplitude = 0.0;
 uniform float wavelength = 40.0;
 uniform float phase = 0.0;
+
+// Вычисленное волновое поле: текстура хранит высоты в метрах, не цвет.
+uniform sampler2D reactive_heightmap : filter_linear, repeat_disable;
+uniform vec2 reactive_origin = vec2(0.0);
+uniform float reactive_cell = 0.0;
+const float REACTIVE_SIDE = 64.0;
+
+vec2 reactive_uv(vec2 world_xz) {
+	return ((world_xz-reactive_origin)/reactive_cell + vec2(0.5)) / REACTIVE_SIDE;
+}
+
+bool reactive_inside(vec2 uv) {
+	return all(greaterThan(uv,vec2(0.0))) && all(lessThan(uv,vec2(1.0)));
+}
+
+float reactive_sample(vec2 uv) {
+	return textureLod(reactive_heightmap,uv,0.0).r;
+}
+
 uniform vec4 deep_color : source_color = vec4(0.02, 0.10, 0.18, 1.0);
 uniform vec4 shallow_color : source_color = vec4(0.10, 0.30, 0.42, 1.0);
 
@@ -146,6 +165,13 @@ void vertex() {
 		normal.x = k * amplitude * sin(psi);
 	}
 	VERTEX.y += h;
+	if (!inspecting && reactive_cell > 0.0 && point.x < wake_coast) {
+		vec2 world_xz = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz;
+		vec2 uv = reactive_uv(world_xz);
+		if (reactive_inside(uv)) {
+			VERTEX.y += reactive_sample(uv)*(1.0-smoothstep(wake_coast-1.6,wake_coast,world_xz.x));
+		}
+	}
 	// Узкие гребни на небольшой лодке не могут быть точно представлены
 	// грубой сеткой океана. Деталь добавляется нормалями в fragment().
 	if (!inspecting && bow_dims.w > 0.001 && bow_dims.x > 1.45 && point.x < wake_coast) {
@@ -198,6 +224,20 @@ void fragment() {
 	float choppy = yard_ripple ? 0.060 : mix(0.046,0.092,wind_chop);
 	vec3 world_normal_delta = vec3(slope.x,0.0,slope.y)*choppy;
 	NORMAL = normalize(NORMAL + (VIEW_MATRIX * vec4(world_normal_delta, 0.0)).xyz);
+	// Тот же профиль высот даёт уклон даже между крупными вершинами моря.
+	if (!inspecting && reactive_cell > 0.0 && world_point.x < wake_coast) {
+		vec2 uv = reactive_uv(world_point.xz);
+		if (reactive_inside(uv)) {
+			float d = 0.5/REACTIVE_SIDE;
+			vec2 ds = vec2(
+				reactive_sample(uv + vec2(d,0)) - reactive_sample(uv - vec2(d,0)),
+				reactive_sample(uv + vec2(0,d)) - reactive_sample(uv - vec2(0,d))
+			) / reactive_cell;
+			ds *= (1.0-smoothstep(wake_coast-1.6,wake_coast,world_point.x))
+				*(1.0-smoothstep(0.8,3.0,pixel_m/reactive_cell));
+			NORMAL = normalize(NORMAL - (VIEW_MATRIX * vec4(ds.x,0.0,ds.y,0.0)).xyz);
+		}
+	}
 	float patches = (sea_patches.y - 0.5) * 0.18 + (gust - 0.5) * 0.21;
 	ALBEDO *= 1.0 + patches;
 	ALBEDO = mix(ALBEDO, ALBEDO*vec3(0.86,1.13,0.97),gust*0.40);

@@ -305,8 +305,8 @@ impl ShipWorld {
     }
 
     /// Подключить корпусную балку (ПАКЕТ 004). `cargo` — план точечных грузов, Н.
-    /// Балка пересобирается каждый тик по текущей ватерлинии/волне и весу
-    /// (конструкция + груз + затопленная вода); повреждения накапливаются.
+    /// Эпюры обновляются каждый тик по ватерлинии и весу; сухой набор
+    /// неизменен в пределах рейса, повреждения накапливаются.
     pub fn with_structure(mut self, cargo: Vec<PointLoad>) -> Result<Self> {
         let plane = self.plane_now();
         let xs = self.hull.stations();
@@ -417,11 +417,30 @@ impl ShipWorld {
                 }
             }
         }
-        let mut beam =
+        let state = self.structure.as_ref().unwrap();
+        let mut beam = if loads.len() == state.cargo.len() {
+            // На сухом судне сечения набора и его вес не меняются. Пересчёт
+            // связей сотен деталей на каждом тике нужен только при загрузке,
+            // а не при смене ватерлинии. После откачки возвращаем сухие веса.
+            let mut beam = state.beam.clone();
+            let buoyancy = crate::hydrostatics::buoyancy_per_meter(&sections, self.rho);
+            for ((station, weight), buoy) in beam
+                .stations
+                .iter_mut()
+                .zip(&state.dry_weight_per_m)
+                .zip(buoyancy)
+            {
+                station.weight_per_m = *weight;
+                station.buoyancy_per_m = buoy;
+            }
+            beam
+        } else {
+            // С водой сохраняем прежний расчёт, включая порядок сложения.
             match BeamModel::from_sections(&self.hull, &sections, &loads, self.rho, self.rule) {
-                Ok(b) => b,
+                Ok(beam) => beam,
                 Err(_) => return,
-            };
+            }
+        };
         let t = self.clock.time();
         let mut new_ruptures: Vec<f64> = Vec::new();
         {
@@ -1823,6 +1842,44 @@ impl ShipWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cargo_steamer_dry_structure_matches_full_rebuild_after_flooding() {
+        let hull = Hull::from_json(include_str!(
+            "../../../../../shipyard-godot/blueprints/cargo_steamer.json"
+        ))
+        .unwrap();
+        let (_, mass) = crate::hydrostatics::design_float(&hull).unwrap();
+        let cargo = vec![PointLoad::from_mass(21.3, 10_000.)];
+        let rule = IntegrationRule::for_stations(&hull.stations());
+        let mut w = ShipWorld::at_equilibrium(hull, mass, crate::RHO_SEAWATER, 1. / 120., rule)
+            .unwrap()
+            .with_structure(cargo.clone())
+            .unwrap();
+
+        // Имитируем мокрый предыдущий тик: сухой шаг обязан восстановить веса.
+        for station in &mut w.structure.as_mut().unwrap().beam.stations {
+            station.weight_per_m += 1000.0;
+        }
+        for i in 0..24 {
+            w.body.position.z += 0.0007;
+            w.body.orientation *= UnitQuaternion::from_axis_angle(&Vec3::x_axis(), 0.0002);
+            let sections = w.current_sections().unwrap();
+            let mut expected =
+                BeamModel::from_sections(&w.hull, &sections, &cargo, w.rho, rule).unwrap();
+            let previous = &w.structure.as_ref().unwrap().beam.stations;
+            for (s, old) in expected.stations.iter_mut().zip(previous) {
+                s.damage = old.damage;
+            }
+            let report = expected.analyze(rule).unwrap();
+            expected.apply_damage(&report);
+            w.tick_structure();
+            let actual = w.structure.as_ref().unwrap();
+            assert_eq!(actual.beam, expected, "station values at sample {i}");
+            assert_eq!(actual.last_report.as_ref(), Some(&report), "report at sample {i}");
+        }
+    }
+
     use crate::wave::{Spectrum, SpectrumModel};
     use crate::RHO_SEAWATER;
 

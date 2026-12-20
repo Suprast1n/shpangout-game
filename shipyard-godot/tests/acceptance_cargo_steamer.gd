@@ -28,6 +28,23 @@ func run() -> void:
 	check(is_equal_approx(body.frames[-1].station-body.frames[0].station,136.4) and
 		parts.filter(func(b):return b.get("decor_profile","")=="mast").size()==4,
 		"проектная длина и четыре отдельные мачты")
+	var fitted: PackedVector3Array=editor.ship.deck_outline(design,0)
+	var moves := []
+	var frame: Array=body.frames[10].section
+	for i in frame.size():
+		moves.append([10,i,frame[i].x*0.90,frame[i].y])
+	var edited: String=editor.ship.edit_blueprint(design,
+		JSON.stringify({"kind":"section_drag","frame":10,"points":moves}))
+	var narrowed: PackedVector3Array=editor.ship.deck_outline(edited,0)
+	var middle := 0
+	for i in range(0,fitted.size(),2):
+		if absf(fitted[i].x)<absf(fitted[middle].x):
+			middle=i
+	check(fitted.size()==narrowed.size() and fitted.size()>100 and
+		absf(narrowed[middle].z-narrowed[middle+1].z)<0.93*absf(fitted[middle].z-fitted[middle+1].z),
+		"редактирование шпангоута изменяет обе кромки настила")
+	check(not parts.any(func(p):return p.name in ["Деревянный настил","Бортовой леер","Стойка леера"]),
+		"нет прямоугольных накладок и раздельных отрезков леера")
 	check(editor.save_to(SAVE) and editor.load_from(SAVE) and editor.current_json()==design,
 		"редактируемые детали и профиль декора сохраняются")
 	DirAccess.remove_absolute(SAVE)
@@ -44,13 +61,22 @@ func run() -> void:
 	check(trial.blocks.rounded.counts.get("mast",0)==4 and
 		trial.blocks.rounded.counts.get("funnel",0)==1,"мачты и дымовая труба собраны из деталей проекта")
 	trial.slipway.start.pressed.emit()
-	trial.slipway._process(trial.slipway.duration)
+	var generated_wave := 0.0
+	for i in 121:
+		var dt: float=trial.slipway.duration/120.0
+		trial.slipway._process(dt)
+		trial._process(dt)
+		generated_wave=maxf(generated_wave,trial.reactive_water._peak)
+	check(generated_wave>0.001,"сход корпуса создаёт измеримое отклонение поверхности воды")
 	var hydro: Dictionary=JSON.parse_string(trial.ship.hydro_report())
 	print("CARGO STEAMER hydro: ",hydro)
 	check(hydro.draft_m>3.0 and hydro.draft_m<8.5 and hydro.gm_fluid_m>0.25,
 		"спуск на расчётную осадку с положительной остойчивостью")
 	check(trial.onboard.deck_model.hatches.size()==1 and trial.onboard.available,
 		"люк и палуба существуют в игровом проекте")
+	var rails := trial.onboard.deck_model.get_node_or_null("Deck0/Guardrails") as MultiMeshInstance3D
+	check(rails!=null and rails.multimesh.instance_count>100 and
+		not trial.onboard.deck_model.rail_faces.is_empty(),"леера повторяют кромки и имеют контакт")
 	var drive: PackedFloat64Array=trial.ship.installed_drive_report()
 	check(drive.size()==5 and drive[1]>0.,"один винт связан с валом")
 	trial.walk_button.pressed.emit()

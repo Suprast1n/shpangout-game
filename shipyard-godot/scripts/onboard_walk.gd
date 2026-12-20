@@ -146,6 +146,11 @@ func _build() -> void:
 			panel.points=contact.points
 			_shape(body,panel)
 	if deck_model:
+		if not deck_model.rail_faces.is_empty():
+			var rail_contact := ConcavePolygonShape3D.new()
+			rail_contact.set_faces(deck_model.rail_faces)
+			rail_contact.backface_collision=true
+			_shape(fixed,rail_contact)
 		for id in deck_model.hatches:
 			var leaf: Dictionary=deck_model.hatches[id]
 			var lid: MeshInstance3D=leaf.mesh
@@ -298,14 +303,24 @@ func _spawn() -> bool:
 	for d in decks:
 		for uv in uv_points:
 			var x := lerpf(d.x[0]+RADIUS+0.03,d.x[1]-RADIUS-0.03,uv.x)
-			var z: float = (d.width-2.0*(RADIUS+0.03))*(uv.y-0.5)
 			var d_idx := profiled_decks.find(d)
+			var span := Vector2(-0.5*d.width,0.5*d.width)
+			if deck_model:
+				span=deck_model.span_at(d_idx,x,d.width)
+			var free_width := span.y-span.x-2.0*(RADIUS+0.03)
+			if free_width <= 0.0:
+				continue
+			var z: float = -(0.5*(span.x+span.y)+free_width*(0.5-float(uv.y)))
 			var key:=DeckSurface.hatch_id(d_idx)
 			if deck_model and deck_model.hatches.has(key) and deck_model.hatches[key].open:
 				var h: Dictionary=d.hatch
 				if x>h.x[0]-RADIUS and x<h.x[1]+RADIUS and -z>h.y[0]-RADIUS and -z<h.y[1]+RADIUS:
 					continue
-			var foot := Vector3(x,DeckSurface.height(d,x,-z)+0.04,z)
+			var height_at_foot := DeckSurface.height(d,x,-z)
+			if d.get("follow_hull",false):
+				var t := clampf(2.0*(-z-span.x)/(span.y-span.x)-1.0,-1.0,1.0)
+				height_at_foot=DeckSurface.edge_height(d,x)+d.camber*(1.0-t*t)
+			var foot := Vector3(x,height_at_foot+0.04,z)
 			if _try_foot(space,query,foot):
 				return true
 	# При явно выбранной палубе не высаживаем на другую незаметно.

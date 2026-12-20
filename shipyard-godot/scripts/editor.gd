@@ -997,6 +997,7 @@ func _sync_frame_ui() -> void:
 	if not free_build:
 		plan.set_hull(hull)
 	bench.load_data(hull,canonical,ship)
+	_view.deck_geometry=bench.stage.decks
 	bench.stage.handles.sync()
 	var frames: Array = hull.get("frames", [])
 	refine_points.visible=plate_button.visible

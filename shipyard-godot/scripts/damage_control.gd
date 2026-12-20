@@ -46,6 +46,7 @@ var legacy_hull_skin: Material
 var telegraph: VBoxContainer
 var passing := preload("res://scripts/passing_view.gd").new()
 var wake := preload("res://scripts/hull_wake.gd").new()
+var reactive_water := preload("res://scripts/reactive_water.gd").new()
 var bow_wave := preload("res://scripts/bow_wave.gd").new()
 var slam_spray := preload("res://scripts/slam_spray.gd").new()
 var has_loft_mask := false
@@ -139,6 +140,7 @@ func _ready() -> void:
 		_sync_sea_mask(true)
 	wake.setup(rings,Slipway.design_bounds(design,hull.mesh),sea_material,hull.global_transform)
 	bow_wave.setup(sea_material,wake)
+	reactive_water.setup(sea_material,wake.rings,Slipway.design_bounds(design,hull.mesh).size.x)
 	inside.show_outside_surface(design.get("lofted_shell",false) or design.get("block_hull",false))
 	if design.has("workbench"):
 		var spans := preload("res://scripts/bench/span_mesh.gd").new()
@@ -320,7 +322,11 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 		ocean_atlas.build(slipway.coast_x)
 		if not ship.has_coastal_atlas() and not ship.set_coastal_atlas(ocean_atlas.physics_json()):
 			push_warning("Берега материков не подключены к модели контакта.")
-		ocean.mesh=coastal_region.ocean_mesh(Vector2(sea_size,sea_size))
+		# В открытом мире дальнее море уже покрывают кольца. Мелкие
+		# ячейки оставляем возле судна: иначе на 136 м корпусе шаг
+		# поверхности достигает нескольких метров и съедает гребни.
+		var near_size:=maxf(160.0,box.size.x*2.9)
+		ocean.mesh=coastal_region.ocean_mesh(Vector2(near_size,near_size))
 		camera.far=maxf(camera.far,6200.)
 		river_camera.far=camera.far
 		slipway.walk.view.far=maxf(slipway.walk.view.far,6200.)
@@ -546,6 +552,8 @@ func _process(delta: float) -> void:
 	var sliding := slipway != null and slipway.phase==Slipway.Phase.SLIDING
 	var flow: Vector2 = ship.port_current_at(hull.global_position.x,hull.global_position.z) if harbor else Vector2.ZERO
 	wake.follow(hull.global_transform,delta,not ship.is_broken() and (ship.can_process() or sliding),
+		slipway.coast_x if slipway else INF,flow)
+	reactive_water.follow(hull.global_transform,delta,not ship.is_broken() and (ship.can_process() or sliding),
 		slipway.coast_x if slipway else INF,flow)
 	if passing.menu.visible:
 		passing.update()
@@ -1426,6 +1434,7 @@ func _build_debris_nodes() -> void:
 	# из лофта под-корпуса и трансформом из ядра. Физика фрагментов — в Rust.
 	inside.clear_view()
 	_debris_built = true
+	reactive_water.clear()
 	hull.visible = false
 	_debris_root = Node3D.new()
 	_debris_root.name = "Debris"

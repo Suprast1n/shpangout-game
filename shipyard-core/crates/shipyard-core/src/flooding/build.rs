@@ -174,14 +174,16 @@ impl FloodingNetwork {
         let mut columns: Vec<Vec<Layer>> = Vec::new();
         let top = hull.depth();
         for (i, x) in xs.windows(2).enumerate() {
+            let mid_x = (x[0] + x[1]) / 2.;
+            let deck_spans: Vec<_> = hull.decks.iter().map(|d| d.span(Some(hull), mid_x)).collect();
             for (j, y) in ys.windows(2).enumerate() {
                 let xy = [(x[0] + x[1]) / 2., (y[0] + y[1]) / 2.];
                 // Настил дискретизируем только для гидравлических ячеек.
                 // Вид и контакт игрока используют гладкую сетку Deck::mesh.
                 let mut deck_slabs = Vec::new();
                 for (id, d) in hull.decks.iter().enumerate() {
-                    if d.covers(xy[0], xy[1]) {
-                        let top = d.height(xy[0], xy[1]);
+                    if let Some(span) = deck_spans[id].filter(|&(lo, hi)| xy[1] >= lo && xy[1] <= hi) {
+                        let top = d.height_with_span(xy[0], xy[1], span);
                         deck_slabs.push((1_u16 << id, top - d.thickness, top));
                     }
                 }
@@ -301,9 +303,9 @@ impl FloodingNetwork {
                         }
                     }
                     if let Some(lower) = column.last() {
-                        let profile_hatch = hull.decks.iter().enumerate().find(|(_, d)| {
+                        let profile_hatch = hull.decks.iter().enumerate().find(|(i, d)| {
                             d.hatch.as_ref().is_some_and(|h| h.contains(xy[0], xy[1]))
-                                && d.height(xy[0], xy[1]) == z[0]
+                                && deck_spans[*i].is_some_and(|span| d.height_with_span(xy[0], xy[1], span) == z[0])
                                 && z[0] - d.thickness == lower.top
                         });
                         let floor = cover_at(z[0]);

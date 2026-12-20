@@ -2,6 +2,9 @@ extends Node3D
 ## Один меш Rust используется на верстаке, на воде и для коллизии игрока.
 var meshes: Array[Mesh] = []
 var hatches := {}
+var outlines: Array[PackedVector3Array] = []
+var rail_faces := PackedVector3Array()
+const PLANKS := preload("res://shaders/deck_planks.gdshader")
 
 static func hatch_id(index: int) -> int:
 	# Отдельный диапазон от индексов стен и штатных деталей.
@@ -65,6 +68,8 @@ static func height(d: Dictionary, x: float, y: float=0.0) -> float:
 func rebuild(design: Dictionary, json: String, ship: Node) -> void:
 	meshes.clear()
 	hatches.clear()
+	outlines.clear()
+	rail_faces.clear()
 	for child in get_children():
 		remove_child(child)
 		child.queue_free()
@@ -72,6 +77,10 @@ func rebuild(design: Dictionary, json: String, ship: Node) -> void:
 	for i in decks.size():
 		var m: Mesh = ship.deck_mesh(json,i)
 		meshes.append(m)
+		var outline := PackedVector3Array()
+		if decks[i].get("follow_hull",false) or decks[i].get("guardrails",false):
+			outline = ship.deck_outline(json, i)
+		outlines.append(outline)
 		if m==null:
 			continue
 		var node := MeshInstance3D.new()
@@ -82,17 +91,23 @@ func rebuild(design: Dictionary, json: String, ship: Node) -> void:
 		mat.metallic=0.13
 		mat.roughness=0.78
 		node.material_override=mat
+		if decks[i].get("planked",false):
+			var plank_material := ShaderMaterial.new()
+			plank_material.shader = PLANKS
+			node.material_override=plank_material
 		add_child(node)
+		if decks[i].get("guardrails",false):
+			_add_rails(node,outline)
 		if not decks[i].has("hatch"):
 			continue
 		var hatch_mesh: Mesh=ship.deck_hatch_mesh(json,i)
 		if hatch_mesh==null:
 			continue
-		var d: Dictionary=decks[i]
-		var h: Dictionary=d.hatch
-		var x: float=h.x[0]
-		var a:=Vector3(x,height(d,x,h.y[1]),-float(h.y[1]))
-		var b:=Vector3(x,height(d,x,h.y[0]),-float(h.y[0]))
+		var hinge: PackedVector3Array = ship.deck_hatch_hinge(json,i)
+		if hinge.size()!=2:
+			continue
+		var a := hinge[0]
+		var b := hinge[1]
 		var pivot:=Node3D.new()
 		pivot.name="DeckHatch%d" % i
 		add_child(pivot)
@@ -107,3 +122,62 @@ func rebuild(design: Dictionary, json: String, ship: Node) -> void:
 		finish.roughness=0.62
 		lid.material_override=finish
 		hatches[hatch_id(i)]={"pivot":pivot,"axis":(b-a).normalized(),"mesh":lid,"open":false}
+
+
+func span_at(index: int, x: float, fallback_width: float) -> Vector2:
+	if index<0 or index>=outlines.size():
+		return Vector2(-fallback_width*0.5,fallback_width*0.5)
+	var outline := outlines[index]
+	for i in range(2,outline.size(),2):
+		if outline[i].x>=x:
+			var u := clampf(inverse_lerp(outline[i-2].x,outline[i].x,x),0.0,1.0)
+			return Vector2(-lerpf(outline[i-2].z,outline[i].z,u),-lerpf(outline[i-1].z,outline[i+1].z,u))
+	return Vector2(-fallback_width*0.5,fallback_width*0.5)
+
+
+func _bar(a: Vector3,b: Vector3,diameter: float,overlap := 0.0) -> Transform3D:
+	var direction := (b-a).normalized()
+	var along := direction * ((b-a).length()+overlap)
+	var cross := direction.cross(Vector3.UP if absf(direction.y)<0.95 else Vector3.FORWARD).normalized()
+	return Transform3D(Basis(cross*diameter,along,cross.cross(direction)*diameter),(a+b)*0.5)
+
+
+func _add_rails(deck: Node3D, outline: PackedVector3Array) -> void:
+	if outline.size()<4:
+		return
+	var transforms: Array[Transform3D] = []
+	for side in range(2):
+		var last := Vector3.ZERO
+		var distance_to_post := 0.0
+		for i in range(side,outline.size(),2):
+			var point := outline[i].lerp(outline[i ^ 1],minf(0.20,0.17/outline[i].distance_to(outline[i ^ 1])))
+			if i>side:
+				for level in [0.48,1.02]:
+					transforms.append(_bar(last+Vector3.UP*level,point+Vector3.UP*level,0.046,0.052))
+				var length := point.distance_to(last)
+				while distance_to_post<=length:
+					var foot := last.lerp(point,distance_to_post/maxf(length,0.001))
+					transforms.append(_bar(foot-Vector3.UP*0.03,foot+Vector3.UP*1.04,0.055))
+					distance_to_post+=2.35
+				distance_to_post-=length
+			last=point
+		transforms.append(_bar(last-Vector3.UP*0.03,last+Vector3.UP*1.04,0.055))
+	var box := BoxMesh.new()
+	var steel := StandardMaterial3D.new()
+	steel.albedo_color=Color("929993")
+	steel.roughness=0.61
+	box.material=steel
+	var batch := MultiMesh.new()
+	batch.transform_format=MultiMesh.TRANSFORM_3D
+	batch.mesh=box
+	batch.instance_count=transforms.size()
+	var cube := box.get_faces()
+	for i in transforms.size():
+		var rail := transforms[i]
+		batch.set_instance_transform(i,rail)
+		for p in cube:
+			rail_faces.append(rail*p)
+	var rails := MultiMeshInstance3D.new()
+	rails.name="Guardrails"
+	rails.multimesh=batch
+	deck.add_child(rails)

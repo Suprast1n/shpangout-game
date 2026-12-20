@@ -52,6 +52,7 @@ var _drag_point: int = -1
 const DeckSurface := preload("res://scripts/deck_surface.gd")
 signal deck_height_dragged(index: int, point: int, height: float)
 var active_deck := -1
+var deck_geometry: Node
 var deck_tools := false
 var _deck_handle := -1
 
@@ -387,13 +388,27 @@ func _deck_handles(d: Dictionary, frames: Array) -> Array[Vector2]:
 	elif mode==Mode.BODY:
 		var x: float = frames[selected_frame].station
 		if x>=d.x[0] and x<=d.x[1]:
-			handles.append(Vector2(0.,DeckSurface.height(d,x)))
+			var center := 0.0
+			if d.get("follow_hull",false) and deck_geometry:
+				var span: Vector2 = deck_geometry.span_at(active_deck,x,d.width)
+				center=(span.x+span.y)*0.5
+			handles.append(Vector2(center,DeckSurface.height(d,x)))
 	return handles
 
 func _draw_decks(frames: Array) -> void:
-	if mode==Mode.HALF_BREADTH:
-		return
 	var decks: Array = hull.get("decks",[])
+	if mode==Mode.HALF_BREADTH:
+		if deck_geometry:
+			for i in decks.size():
+				if not decks[i].get("follow_hull",false) or i>=deck_geometry.outlines.size():
+					continue
+				var outline: PackedVector3Array = deck_geometry.outlines[i]
+				var points := PackedVector2Array()
+				for j in range(1,outline.size(),2):
+					points.append(_to_screen(Vector2(outline[j].x,-outline[j].z)))
+				if points.size()>=2:
+					draw_polyline(points,Color("22704e") if i==active_deck else Color("567d9a"),1.8,true)
+		return
 	for i in decks.size():
 		var d: Dictionary = decks[i]
 		var line := PackedVector2Array()
@@ -412,8 +427,12 @@ func _draw_decks(frames: Array) -> void:
 				var x: float = frames[selected_frame].station
 				if x<d.x[0] or x>d.x[1]:
 					break
-				var y: float = d.width*(u-0.5)
-				line.append(_to_screen(Vector2(y,DeckSurface.height(d,x,y))))
+				var span := Vector2(-0.5*d.width,0.5*d.width)
+				if d.get("follow_hull",false) and deck_geometry:
+					span=deck_geometry.span_at(i,x,d.width)
+				var y := lerpf(span.x,span.y,u)
+				var z: float = DeckSurface.edge_height(d,x)+d.camber*(1.0-pow(2.0*u-1.0,2.0))
+				line.append(_to_screen(Vector2(y,z)))
 		if line.size()<2:
 			continue
 		var tint := Color("22704e") if i==active_deck else Color("567d9a")

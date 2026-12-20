@@ -112,6 +112,11 @@ fn resample(section: &[Point2D], n: usize) -> Vec<Point2D> {
         .collect()
 }
 
+/// Канонический отсчёт для пробного сечения с несовпадающей разбивкой.
+pub(super) fn matched_section(section: &[Point2D], n: usize) -> Vec<Point2D> {
+    resample(&canonical(section), n)
+}
+
 /// Строит водонепроницаемый меш корпуса: боковая поверхность из квадов
 /// + веерные заглушки на оконечностях.
 pub fn loft(hull: &Hull, samples_per_section: usize) -> Result<LoftMesh> {
@@ -156,7 +161,7 @@ fn loft_impl(hull: &Hull, samples_per_section: usize, open_top: bool) -> Result<
             if matched {
                 f.section.clone()
             } else {
-                resample(&canonical(&f.section), n)
+                matched_section(&f.section, n)
             }
         })
         .collect();

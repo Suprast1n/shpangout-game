@@ -491,7 +491,7 @@ impl Hull {
             }
         }
         for deck in &self.decks {
-            let (extra, extra_moment) = deck.load();
+            let (extra, extra_moment) = deck.load_on(Some(self));
             mass += extra;
             for (total, m) in moment.iter_mut().zip(extra_moment) {
                 *total += m;
