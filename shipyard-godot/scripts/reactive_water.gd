@@ -83,7 +83,7 @@ func follow(pose: Transform3D, delta: float, enabled: bool, coast: float, curren
 	var motion:=pose.origin-_pose.origin
 	var planar:=Vector2(motion.x,motion.z)/dt-current
 	var moving:=planar.length_squared()>0.0144 or absf(motion.y)>0.045*dt or not pose.basis.is_equal_approx(_pose.basis)
-	var sources:=_contacts(pose,_pose,dt,planar,current) if moving else PackedVector4Array()
+	var sources:=_contacts(pose,_pose,dt,current) if moving else PackedVector4Array()
 	if sources.is_empty() and _quiet>=ALIVE_LIMIT:
 		_pose=pose
 		return
@@ -142,61 +142,86 @@ func _step() -> void:
 	_peak=peak
 
 
-func _contacts(pose: Transform3D, prior: Transform3D, dt: float, planar: Vector2, current: Vector2) -> PackedVector4Array:
+func _contacts(pose: Transform3D, prior: Transform3D, dt: float, current: Vector2) -> PackedVector4Array:
 	var result:=PackedVector4Array()
 	var fore:=Vector2(pose.basis.x.x,pose.basis.x.z).normalized()
+	if fore.length_squared()<0.5:
+		return result
 	var right:=fore.orthogonal()
-	var longitudinal:=planar.dot(fore)
-	# Крупная ячейка дольше находится под источником и охватывает больше
-	# воды; не даём медленному проходу по этой ячейке накопить пик.
-	var forcing:=0.55*STEP*0.68/spacing
-	for k in _rings.size():
-		var ring:=_rings[k]
-		if ring.is_empty():
+	var prev:=PackedVector3Array()
+	for ring in _rings:
+		var wet:=_wet_span(ring,pose,right)
+		if wet.is_empty():
+			if not prev.is_empty():
+				_edge_sources(result,prev[0],prev[1],fore,pose,prior,dt,current)
+			prev=wet
 			continue
-		var left_uv:=Vector3.ZERO
-		var right_uv:=Vector3.ZERO
-		var left:=INF
-		var starboard:=-INF
-		var prev:=ring[-1]
-		var a:=pose*prev
-		for local in ring:
-			var b:=pose*local
-			if (a.y>0.0)!=(b.y>0.0):
-				var t:=a.y/(a.y-b.y)
-				var p:=a.lerp(b,t)
-				var s:=right.dot(Vector2(p.x,p.z))
-				if s<left:
-					left=s
-					left_uv=prev.lerp(local,t)
-				if s>starboard:
-					starboard=s
-					right_uv=prev.lerp(local,t)
-			a=b
-			prev=local
-		if not is_finite(left):
-			continue
-		var u:=float(k)/maxi(1,_rings.size()-1)
-		var leading:=pow(u if longitudinal>=0.0 else 1.0-u,3)
-		for s in [-1.0,1.0]:
-			var local:=left_uv if s<0.0 else right_uv
-			var hit:=pose*local
-			var velocity:=(hit-prior*local)/dt
-			var horizontal:=Vector2(velocity.x,velocity.z)-current
-			var side_speed:=right.dot(horizontal)
-			var n:=right*float(s)
-			# Начальная скорость воды пропорциональна входу борта/днища
-			# в воду; оконечность сильнее теснит воду при продольном ходе.
-			var squeeze:=0.30*absf(longitudinal)*leading+0.75*side_speed*float(s)-0.58*velocity.y
-			var impulse:=clampf(squeeze,-3.3,4.4)*forcing
-			if absf(impulse)<0.00018:
-				continue
-			var p:=Vector2(hit.x,hit.z)
-			var near:=p+n*spacing*0.55
-			var far:=p+n*spacing*2.35
-			result.append(Vector4(near.x,near.y,impulse,0.0))
-			result.append(Vector4(far.x,far.y,-impulse*0.70,0.0))
+		if prev.is_empty():
+			_edge_sources(result,wet[0],wet[1],-fore,pose,prior,dt,current)
+		else:
+			_edge_sources(result,prev[0],wet[0],-right,pose,prior,dt,current)
+			_edge_sources(result,prev[1],wet[1],right,pose,prior,dt,current)
+		prev=wet
+	if not prev.is_empty():
+		_edge_sources(result,prev[0],prev[1],fore,pose,prior,dt,current)
 	return result
+
+
+func _wet_span(ring: PackedVector3Array, pose: Transform3D, right: Vector2) -> PackedVector3Array:
+	if ring.is_empty():
+		return PackedVector3Array()
+	var left:=INF
+	var starboard:=-INF
+	var left_uv:=Vector3.ZERO
+	var right_uv:=Vector3.ZERO
+	var prev:=ring[-1]
+	var a:=pose*prev
+	for local in ring:
+		var b:=pose*local
+		if (a.y>0.0)!=(b.y>0.0):
+			var t:=a.y/(a.y-b.y)
+			var p:=a.lerp(b,t)
+			var across:=right.dot(Vector2(p.x,p.z))
+			if across<left:
+				left=across
+				left_uv=prev.lerp(local,t)
+			if across>starboard:
+				starboard=across
+				right_uv=prev.lerp(local,t)
+		a=b
+		prev=local
+	return PackedVector3Array([left_uv,right_uv]) if is_finite(left) else PackedVector3Array()
+
+
+func _edge_sources(result: PackedVector4Array, a: Vector3, b: Vector3, outward: Vector2,
+		pose: Transform3D, prior: Transform3D, dt: float, current: Vector2) -> void:
+	var direction:=pose.basis*(b-a)
+	var edge:=Vector2(direction.x,direction.z)
+	var length:=edge.length()
+	if length<0.015:
+		return
+	var normal:=edge.orthogonal()/length
+	if normal.dot(outward)<0.0:
+		normal=-normal
+	var count:=2 if length>2.0*spacing else 1
+	# Поток поперёк кромки, а не множитель по номеру шпангоута.
+	# У отвесного транца действует вся его смоченная ширина; у острого носа
+	# работающее ребро узкое, а нормали большинства участков направлены вбок.
+	var forcing:=0.55*STEP*0.68/spacing*minf(1.7,length/spacing)/count
+	for i in count:
+		var local:=a.lerp(b,(i+0.5)/count)
+		var hit:=pose*local
+		var velocity:=(hit-prior*local)/dt
+		var horizontal:=Vector2(velocity.x,velocity.z)-current
+		var squeeze:=0.62*normal.dot(horizontal)-0.58*velocity.y
+		var impulse:=clampf(squeeze,-3.3,4.4)*forcing
+		if absf(impulse)<0.00018:
+			continue
+		var p:=Vector2(hit.x,hit.z)
+		var near:=p+normal*spacing*0.55
+		var far:=p+normal*spacing*2.35
+		result.append(Vector4(near.x,near.y,impulse,0.0))
+		result.append(Vector4(far.x,far.y,-impulse*0.70,0.0))
 
 
 func _deposit(p: Vector2, height_increment: float) -> void:
