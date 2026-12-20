@@ -65,6 +65,10 @@ static func height(d: Dictionary, x: float, y: float=0.0) -> float:
 	var side := clampf(2.0*y/d.width,-1.0,1.0)
 	return edge_height(d,x)+d.camber*(1.0-side*side)
 
+const DeckPromenade := preload("res://scripts/deck_promenade.gd")
+const PromenadeWood := preload("res://shaders/promenade_wood.gdshader")
+
+
 func rebuild(design: Dictionary, json: String, ship: Node) -> void:
 	meshes.clear()
 	hatches.clear()
@@ -78,7 +82,8 @@ func rebuild(design: Dictionary, json: String, ship: Node) -> void:
 		var m: Mesh = ship.deck_mesh(json,i)
 		meshes.append(m)
 		var outline := PackedVector3Array()
-		if decks[i].get("follow_hull",false) or decks[i].get("guardrails",false):
+		var promenade: bool=decks[i].has("promenade")
+		if decks[i].get("follow_hull",false) or decks[i].get("guardrails",false) or promenade:
 			outline = ship.deck_outline(json, i)
 		outlines.append(outline)
 		if m==null:
@@ -93,10 +98,16 @@ func rebuild(design: Dictionary, json: String, ship: Node) -> void:
 		node.material_override=mat
 		if decks[i].get("planked",false):
 			var plank_material := ShaderMaterial.new()
-			plank_material.shader = PLANKS
+			plank_material.shader = PromenadeWood if promenade else PLANKS
 			node.material_override=plank_material
 		add_child(node)
-		if decks[i].get("guardrails",false):
+		if promenade and outline.size()>=4:
+			var gallery:=DeckPromenade.new()
+			gallery.name="DeckPromenade"
+			node.add_child(gallery)
+			gallery.build(decks[i],outline)
+			rail_faces.append_array(gallery.contacts)
+		elif decks[i].get("guardrails",false):
 			_add_rails(node,outline)
 		if not decks[i].has("hatch"):
 			continue

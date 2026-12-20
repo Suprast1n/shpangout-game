@@ -439,10 +439,28 @@ func _draw_decks(frames: Array) -> void:
 		draw_polyline(line,tint,2.4 if i==active_deck else 1.5,true)
 		draw_string(ThemeDB.fallback_font,line[7]+Vector2(3,-7),d.name,
 			HORIZONTAL_ALIGNMENT_LEFT,-1,12,tint)
+		if mode==Mode.PROFILE and i==active_deck and d.has("promenade"):
+			var glazed: Array=d.promenade
+			var x0:=lerpf(d.x[0],d.x[1],float(glazed[0])*0.01)
+			var x1:=lerpf(d.x[0],d.x[1],float(glazed[1])*0.01)
+			_draw_promenade_strip(d,d.x[0],x0,Color("#897047"))
+			_draw_promenade_strip(d,x0,x1,Color("#3480a2"))
+			_draw_promenade_strip(d,x1,d.x[1],Color("#897047"))
+
 		if deck_tools and i==active_deck:
 			for point in _deck_handles(d,frames):
 				draw_circle(_to_screen(point),5.0,tint)
 				draw_circle(_to_screen(point),3.0,Color.WHITE)
+
+func _draw_promenade_strip(d: Dictionary,a: float,b: float,tint: Color) -> void:
+	if b-a<0.0001:
+		return
+	var points:=PackedVector2Array()
+	for k in 21:
+		var x:=lerpf(a,b,float(k)/20.0)
+		points.append(_to_screen(Vector2(x,DeckSurface.edge_height(d,x)+0.05))+Vector2(0,-12))
+	draw_polyline(points,tint,3.3,true)
+
 
 func set_trace(active: bool) -> void:
 	trace_active=active

@@ -14,6 +14,10 @@ var straight := CheckButton.new()
 var follow_hull := CheckButton.new()
 var railings := CheckButton.new()
 var wood_finish := CheckButton.new()
+var promenade := CheckButton.new()
+var glass_from := SpinBox.new()
+var glass_to := SpinBox.new()
+var promenade_row := HFlowContainer.new()
 const DeckSurface := preload("res://scripts/deck_surface.gd")
 var remove := Button.new()
 var fields_rows := []
@@ -109,6 +113,33 @@ func _ready() -> void:
 		hatch_row.add_child(spin)
 		LengthInput.bind(spin,1.0,true)
 		hatch_fields[spec[0]]=spin
+	promenade.name="DeckPromenade"
+	promenade.text="Бортовой променад"
+	promenade.tooltip_text="Навес и поручни вдоль обеих кромок выбранной палубы. Контур остаётся частью твоего корпуса."
+	add_child(promenade)
+	promenade.toggled.connect(func(on: bool): _promenade_controls(on))
+	add_child(promenade_row)
+	for item in [[glass_from,"Стёкла от", "GlassFrom"],[glass_to,"до", "GlassTo"]]:
+		var tag:=Label.new()
+		tag.text=item[1]
+		promenade_row.add_child(tag)
+		var field: SpinBox=item[0]
+		field.name=item[2]
+		field.min_value=0.0
+		field.max_value=100.0
+		field.step=1.0
+		field.suffix="%"
+		field.custom_minimum_size.x=96.0
+		promenade_row.add_child(field)
+	var span_label:=Label.new()
+	span_label.text="От кормы к носу · одинаковые границы — весь борт открыт"
+	promenade_row.add_child(span_label)
+	glass_from.value_changed.connect(func(lo: float):
+		if lo>glass_to.value: glass_to.set_value_no_signal(lo))
+	glass_to.value_changed.connect(func(hi: float):
+		if hi<glass_from.value: glass_from.set_value_no_signal(hi))
+	promenade_row.hide()
+
 	scuppers.name="DeckScuppers"
 	scuppers.text="Шпигаты в фальшбортах"
 	scuppers.tooltip_text="Автоматический сток через низкие крайние бортовые панели плоского настила. Обратная створка не пускает море внутрь."
@@ -148,7 +179,9 @@ func _controls() -> void:
 	name_box.editable=enabled
 	straight.disabled=not enabled
 	follow_hull.disabled=not enabled
-	railings.disabled=not enabled
+	railings.disabled=not enabled or promenade.button_pressed
+	promenade.disabled=not enabled
+	_promenade_controls(promenade.button_pressed)
 	wood_finish.disabled=not enabled
 	hatch_on.disabled=not enabled
 	_hatch_controls(hatch_on.button_pressed)
@@ -160,6 +193,13 @@ func _controls() -> void:
 	add_point.disabled=not enabled or applying_new or n>=DeckSurface.MAX_PROFILE_POINTS
 	for key in fields:
 		fields[key].editable=enabled
+
+func _promenade_controls(enabled: bool) -> void:
+	promenade_row.visible=enabled and index>=0
+	glass_from.editable=enabled and index>=0
+	glass_to.editable=enabled and index>=0
+	railings.disabled=enabled or index<0
+
 
 func _hatch_controls(on: bool) -> void:
 	for field in hatch_fields.values():
@@ -182,6 +222,10 @@ func _values(d: Dictionary) -> void:
 	follow_hull.set_pressed_no_signal(d.get("follow_hull",false))
 	railings.set_pressed_no_signal(d.get("guardrails",false))
 	wood_finish.set_pressed_no_signal(d.get("planked",false))
+	promenade.set_pressed_no_signal(d.has("promenade"))
+	var glazed: Array=d.get("promenade",[45,100])
+	glass_from.set_value_no_signal(float(glazed[0]))
+	glass_to.set_value_no_signal(float(glazed[1]))
 	for pair in [["aft",d.x[0]],["fore",d.x[1]],["width",d.width],["thickness",d.thickness],
 		["z0",d.edge_z[0]],["z1",d.edge_z[1]],["z2",d.edge_z[2]],["camber",d.camber]]:
 		fields[pair[0]].set_value_no_signal(pair[1])
@@ -226,6 +270,9 @@ func _form() -> Dictionary:
 		"edge_z":edge,"camber":fields.camber.value,"thickness":fields.thickness.value,
 		"straight":straight.button_pressed,"follow_hull":follow_hull.button_pressed,
 		"guardrails":railings.button_pressed,"planked":wood_finish.button_pressed}
+	if promenade.button_pressed:
+		d.promenade=[roundi(glass_from.value),roundi(glass_to.value)]
+
 	if hatch_on.button_pressed:
 		var x: float=hatch_fields.x.value
 		var y: float=hatch_fields.y.value

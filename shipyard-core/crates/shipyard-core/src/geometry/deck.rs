@@ -50,6 +50,10 @@ pub struct Deck {
     /// Деревянная отделка поверх несущего настила.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub planked: bool,
+    /// Променад вдоль обеих кромок; пара процентов задаёт остекление от кормы.
+    /// При равных границах весь променад открыт. Это не водонепроницаемая обшивка.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promenade: Option<[u8; 2]>,
 }
 
 impl Deck {
@@ -428,6 +432,11 @@ impl Hull {
                     "проверьте длину, ширину, высоты и наклон палубы",
                 ));
             }
+            if d.promenade.is_some_and(|[lo, hi]| lo > hi || hi > 100) {
+                return Err(CoreError::Invalid(
+                    "границы остекления должны идти от кормы к носу, от 0 до 100%",
+                ));
+            }
             let points: Vec<_> = d.controls().collect();
             if !(3..=MAX_PROFILE_POINTS).contains(&points.len())
                 || points[0][0] != 0.
@@ -612,6 +621,23 @@ mod tests {
     use crate::{flooding::FloodingNetwork, geometry::is_watertight};
 
     #[test]
+    fn promenade_roundtrips_without_altering_deck_geometry_or_loading() {
+        let json = include_str!("../../../../../shipyard-godot/blueprints/cargo_steamer.json");
+        let before = Hull::from_json(json).expect("корпус");
+        let existing = &before.decks[0];
+        let mut edited = before.clone();
+        edited.decks[0].promenade = Some([18, 43]);
+        assert!(edited.check_decks().is_ok());
+        let reload = Hull::from_json(&edited.to_json().unwrap()).expect("променад сохранён");
+        assert_eq!(reload.decks[0].promenade, Some([18, 43]));
+        assert_eq!(existing.load_on(Some(&before)), reload.decks[0].load_on(Some(&reload)));
+        assert_eq!(existing.outline(&before), reload.decks[0].outline(&reload));
+        assert_eq!(existing.hatch, reload.decks[0].hatch);
+        edited.decks[0].promenade = Some([80, 20]);
+        assert!(edited.check_decks().is_err());
+    }
+
+    #[test]
     fn deck_profile_has_independent_sheer_camber_and_mass() {
         let d = Deck {
             name: "Верхняя".into(),
@@ -626,6 +652,7 @@ mod tests {
             follow_hull: false,
             guardrails: false,
             planked: false,
+            promenade: None,
         };
         assert_eq!(d.height(-5., 2.), 1.2);
         assert_eq!(d.height(5., -2.), 1.5);
@@ -656,6 +683,7 @@ mod tests {
             follow_hull: false,
             guardrails: false,
             planked: false,
+            promenade: None,
         };
         assert!((d.edge_height(8.) - d.edge_height(7.99)) / 0.01 > 0.095);
         d.straight = true;
@@ -694,6 +722,7 @@ mod tests {
             follow_hull: true,
             guardrails: true,
             planked: true,
+            promenade: None,
         };
         h.decks.push(d);
         h.check_decks().unwrap();
@@ -767,6 +796,7 @@ mod tests {
             follow_hull: false,
             guardrails: false,
             planked: false,
+            promenade: None,
         });
         let mut n = FloodingNetwork::from_design(&h, 0.).unwrap();
         let lower: Vec<_> = n
