@@ -143,6 +143,7 @@ pub struct ShipWorld {
     pub telegraph: Option<[f64; 3]>,
     pub port_trial: Option<PortTrial>,
     pub free_quay: Option<super::FreeQuay>,
+    pub working_hold: super::WorkingHold,
     pub coastal_land: Option<super::CoastalLand>,
     pub coastal_atlas: Option<super::CoastalLand>,
     pub bar_trial: Option<super::BarTrial>,
@@ -267,6 +268,7 @@ impl ShipWorld {
             telegraph: None,
             port_trial: None,
             free_quay: None,
+            working_hold: super::WorkingHold::default(),
             coastal_land: None,
             coastal_atlas: None,
             bar_trial: None,
@@ -308,6 +310,9 @@ impl ShipWorld {
     /// Эпюры обновляются каждый тик по ватерлинии и весу; сухой набор
     /// неизменен в пределах рейса, повреждения накапливаются.
     pub fn with_structure(mut self, cargo: Vec<PointLoad>) -> Result<Self> {
+        if self.working_hold.manifest.is_some() {
+            return Err(CoreError::Invalid("сначала разгрузите трюм"));
+        }
         let plane = self.plane_now();
         let xs = self.hull.stations();
         let elevations = self
@@ -366,6 +371,7 @@ impl ShipWorld {
             telegraph: None,
             port_trial: None,
             free_quay: None,
+            working_hold: super::WorkingHold::default(),
             coastal_land: None,
             coastal_atlas: None,
             bar_trial: None,
@@ -892,7 +898,7 @@ impl ShipWorld {
         )
     }
 
-    fn current_sections(&self) -> Result<Vec<crate::hydrostatics::SubmergedSection>> {
+    pub(super) fn current_sections(&self) -> Result<Vec<crate::hydrostatics::SubmergedSection>> {
         let plane = self.plane_now();
         if let Some(field) = self
             .wave_field
@@ -1680,6 +1686,10 @@ impl ShipWorld {
                 h = h.wrapping_mul(0x100000001b3);
             });
         }
+        self.working_hold.hash_into(|v| {
+            h ^= v;
+            h = h.wrapping_mul(0x100000001b3);
+        });
         if let Some(quay) = &self.free_quay {
             quay.hash_into(|v| {
                 h ^= v;

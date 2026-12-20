@@ -26,6 +26,7 @@ const Slipway := preload("res://scripts/slipway.gd")
 const WorkbenchStage := preload("res://scripts/bench/stage.gd")
 var slipway: Slipway
 var free_sail: Node3D
+var working_hold: Node3D
 var sea_material: ShaderMaterial
 var coastal_region: Node3D
 var ocean_atlas: Node3D
@@ -314,6 +315,11 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 		coastal_region.name="CoastalRegion"
 		add_child(coastal_region)
 		coastal_region.build(slipway.coast_x,slipway.riverbank.walk_shore,free_sail.quay)
+		if ship.working_hold_report()!="{}":
+			working_hold=preload("res://scripts/working_hold.gd").new()
+			working_hold.name="WorkingHold"
+			hull.add_child(working_hold)
+			working_hold.setup(ship,onboard,_trial_column,free_sail.fender_edge,coastal_region.landmarks[2].point)
 		if not ship.has_coastal_land() and not ship.set_coastal_land(coastal_region.physics_json()):
 			push_warning("Берег района не подключён к модели контакта.")
 		ocean_atlas=preload("res://scripts/ocean_atlas.gd").new()
@@ -1045,6 +1051,8 @@ func _update_hud() -> void:
 	var gm: float = h.get("gm_fluid_m", 0.0)
 	var txt := "[color=#95D8ED][b]ИСПЫТАНИЕ СУДНА[/b][/color]\n"
 	if free_sail:
+		if working_hold:
+			working_hold.refresh(slipway.phase==Slipway.Phase.AFLOAT)
 		var p := hull.global_position
 		var r: PackedFloat64Array=ship.resistance_report()
 		var knots := r[0]*1.943844 if r.size()==3 else 0.0

@@ -52,6 +52,7 @@ pub enum ReplayInput {
     FreeQuay(Vec<[f64; 2]>),
     CoastalLand(Vec<Vec<[f64; 2]>>),
     CoastalAtlas(Vec<Vec<[f64; 2]>>),
+    WorkingHold(super::HoldOrder),
 }
 
 /// Вход, привязанный к тику (подаётся ДО шага с этим номером, 0-based).
@@ -89,6 +90,9 @@ impl ReplayInput {
                 return world.queue_order(*order, *delay_s).is_ok();
             }
             ReplayInput::ShiftCargo { weight_kg, dy_m } => {
+                if world.working_hold.manifest.is_some() {
+                    return false;
+                }
                 world.mass = world.mass.shift_cargo_transverse(*weight_kg, *dy_m);
             }
             ReplayInput::SmokeTest { cell } => {
@@ -122,6 +126,7 @@ impl ReplayInput {
             ReplayInput::FreeQuay(edge) => return world.set_free_quay(edge),
             ReplayInput::CoastalLand(shores) => return world.set_coastal_land(shores),
             ReplayInput::CoastalAtlas(shores) => return world.set_coastal_atlas(shores),
+            ReplayInput::WorkingHold(order) => return world.order_working_hold(*order),
         }
         true
     }

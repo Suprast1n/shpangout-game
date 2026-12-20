@@ -862,6 +862,62 @@ impl ShipSim {
     }
 
     #[func]
+    fn working_hold_report(&self) -> GString {
+        use shipyard_core::simulation::HoldZones;
+        let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else {
+            return "{}".into();
+        };
+        let Some(zones) = HoldZones::for_hull(&w.hull) else {
+            return "{}".into();
+        };
+        let v = w.body.velocity;
+        let hatches: Vec<_> = w.flooding.iter().flat_map(|n| n.openings.iter().enumerate())
+            .filter_map(|(i, o)| o.profile_hatch.map(|deck| serde_json::json!({
+                "index": i, "profile_hatch": deck, "open": o.open, "name": o.name,
+            }))).collect();
+        serde_json::json!({
+            "zones": zones,
+            "hatches": hatches,
+            "manifest": w.working_hold.manifest,
+            "earnings": w.working_hold.earnings,
+            "speed": v.x.hypot(v.y),
+            "flooded": w.flooding.as_ref().is_some_and(|net| net.total_water() > 0.05),
+            "draft": w.draft(),
+            "trim": w.attitude().1.to_degrees(),
+        }).to_string().as_str().into()
+    }
+
+    #[func]
+    fn order_working_hold(&mut self, action: i64, kind: i64, layout: i64) -> bool {
+        use shipyard_core::simulation::{HoldKind, HoldLayout, HoldOrder};
+        let layout = match layout {
+            0 => HoldLayout::Balanced,
+            1 => HoldLayout::Fore,
+            2 => HoldLayout::Aft,
+            _ => return false,
+        };
+        let order = match action {
+            0 => {
+                let kind = match kind {
+                    0 => HoldKind::Steel,
+                    1 => HoldKind::Coal,
+                    _ => return false,
+                };
+                HoldOrder::Load { kind, layout }
+            }
+            1 => HoldOrder::Stow(layout),
+            2 | 3 => HoldOrder::Unload { delivered: action == 3 },
+            _ => return false,
+        };
+        let Some(w) = self.world.as_mut() else { return false };
+        if !w.order_working_hold(order) {
+            return false;
+        }
+        self.record_input(ReplayInput::WorkingHold(order));
+        true
+    }
+
+    #[func]
     fn set_port_current(&mut self, east: f64, godot_z: f64) -> bool {
         let Some(w) = self.world.as_mut() else { return false; };
         let vy = -godot_z;
@@ -1128,6 +1184,9 @@ impl ShipSim {
         let Some(w) = self.world.as_mut() else {
             return;
         };
+        if w.working_hold.manifest.is_some() {
+            return;
+        }
         w.mass = w.mass.shift_cargo_transverse(weight_kg, dy_m);
         self.record_input(ReplayInput::ShiftCargo { weight_kg, dy_m });
     }

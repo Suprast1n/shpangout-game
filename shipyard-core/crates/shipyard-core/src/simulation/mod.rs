@@ -23,6 +23,7 @@ mod slamming;
 mod wave_drag;
 mod wave_side_load;
 mod windage;
+mod working_hold;
 mod world;
 
 pub use added_inertia::AddedInertia;
@@ -46,6 +47,7 @@ pub use session::{TrialSave, WorldRecipe};
 pub use slam_loads::SlamLoads;
 pub use slamming::SlamMonitor;
 pub use windage::Windage;
+pub use working_hold::{HoldKind, HoldLayout, HoldManifest, HoldOrder, HoldZones, WorkingHold};
 pub use world::{
     Controls, Damping, HullSegment, ShipWorld, StepReport, StructuralEvent, StructureState,
 };
