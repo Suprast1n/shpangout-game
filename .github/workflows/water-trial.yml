@@ -133,31 +133,65 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Render on the Windows runner with software OpenGL
-        timeout-minutes: 9
+      - name: Render trial with a software adapter on Windows
+        timeout-minutes: 15
         shell: pwsh
         run: |
-          # Local to the editor. Do not ship the software driver with the game.
+          # Install a process-local Vulkan ICD. Never package it with the game.
           $archive = Join-Path $env:RUNNER_TEMP "mesa.7z"
           $mesa = Join-Path $env:RUNNER_TEMP "mesa"
           $url = "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.2/mesa3d-26.3.2-release-msvc.7z"
           curl.exe -fL --retry 3 $url -o $archive
           if ((Get-FileHash $archive).Hash -ne "c84f03ab5732298821e9d72c9d459f5301a1f1a98ce9a195f0e5fabfc8056d08") { throw "Mesa checksum" }
           7z x $archive "-o$mesa" -y | Out-Null
-          $lib = Get-ChildItem $mesa -Recurse -Filter opengl32.dll | Where-Object { $_.Directory.Name -eq "x64" } | Select-Object -First 1
-          if (!$lib) { throw "Mesa x64 missing" }
-          Copy-Item "$($lib.DirectoryName)/*.dll" (Split-Path $env:GODOT_EXE) -Force
-          $env:GALLIUM_DRIVER="llvmpipe"
+          $loader = Join-Path $env:RUNNER_TEMP "vulkan.zip"
+          curl.exe -fL --retry 3 https://sdk.lunarg.com/sdk/download/1.4.309.0/windows/VulkanRT-1.4.309.0-Components.zip -o $loader
+          if ((Get-FileHash $loader).Hash -ne "7d969f4d7b44e387667d3148f61559497c22d50cbe3d50adc9e5409afbce2df1") { throw "Vulkan loader checksum" }
+          Expand-Archive $loader "$mesa/runtime"
+          $editorDir = Split-Path $env:GODOT_EXE
+          Copy-Item "$mesa/runtime/*/x64/vulkan-1.dll" $editorDir
+          $env:VK_DRIVER_FILES = (Get-ChildItem $mesa -Recurse -Filter lvp_icd.x86_64.json | Select-Object -First 1).FullName
+          $env:VK_ICD_FILENAMES = $env:VK_DRIVER_FILES
           $env:WATER_FRAMES = Join-Path $env:RUNNER_TEMP "water"
           New-Item -ItemType Directory -Force $env:WATER_FRAMES | Out-Null
-          $arguments = @("--path","shipyard-godot","--rendering-method","gl_compatibility","--rendering-driver","opengl3","--disable-vsync","--audio-driver","Dummy","--resolution","1280x720","res://tests/acceptance_coupled_water.tscn")
-          foreach ($trial in @("1","0")) {
-            $env:WATER_BENCH = $trial
-            $log = "$env:WATER_FRAMES/log-$trial.txt"
-            & $env:GODOT_EXE --verbose @arguments 2>&1 | Tee-Object -FilePath $log
-            if ($LASTEXITCODE -ne 0) { throw "Rendering failed" }
-            if ($trial -eq "1" -and (Select-String -Path $log -Pattern '^BENCH').Count -ne 2) { throw "Benchmarks missing" }
+          $editor = $env:GODOT_EXE.Replace('_console.exe','.exe')
+          $options = @("--path","shipyard-godot","--rendering-method","mobile","--disable-vsync","--audio-driver","Dummy","--resolution","1280x720")
+          # Without a graphics adapter Godot may open a modal window. Bound the probe.
+          $driver = $null
+          foreach ($candidate in @("vulkan","d3d12")) {
+            $log = "$env:WATER_FRAMES/driver-$candidate.txt"
+            $params = $options + @("--rendering-driver",$candidate,"--quit-after","3","--verbose","--log-file",$log,"res://scenes/wake_lab.tscn")
+            $probe = Start-Process -FilePath $editor -ArgumentList $params -PassThru
+            if (!$probe.WaitForExit(60000)) { Stop-Process -Id $probe.Id -Force }
+            if (Test-Path $log) {
+              Get-Content $log | Select-Object -Last 25
+              if ($probe.ExitCode -eq 0 -and (Select-String -Path $log -Pattern 'Using Device')) {
+                $driver = $candidate
+                break
+              }
+            }
           }
+          if (!$driver) { throw "No working adapter" }
+          "WATER_DRIVER=$driver" >> $env:GITHUB_ENV
+          "WATER_FRAMES=$env:WATER_FRAMES" >> $env:GITHUB_ENV
+
+      - name: Measure rendered frames
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          $env:WATER_BENCH = "1"
+          $log = "$env:WATER_FRAMES/times.txt"
+          & $env:GODOT_EXE --path shipyard-godot --rendering-method mobile --rendering-driver $env:WATER_DRIVER --disable-vsync --audio-driver Dummy --resolution 1280x720 res://tests/acceptance_coupled_water.tscn | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0 -or (Select-String -Path $log -Pattern '^BENCH').Count -ne 2) { throw "Benchmarks missing" }
+
+      - name: Capture the trial
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $log = "$env:WATER_FRAMES/results.txt"
+          & $env:GODOT_EXE --path shipyard-godot --rendering-method mobile --rendering-driver $env:WATER_DRIVER --disable-vsync --audio-driver Dummy --resolution 1280x720 res://tests/acceptance_coupled_water.tscn | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0 -or !(Select-String -Path $log -Pattern 'WATER PASS=true')) { throw "Trial failed" }
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
