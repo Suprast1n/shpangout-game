@@ -1310,6 +1310,64 @@ impl ShipSim {
         self.record_input(ReplayInput::Sea(SeaSurface::Calm));
     }
 
+    #[func]
+    fn coupled_water(&self) -> bool {
+        self.world.as_ref().is_some_and(|w| w.local_water.is_some())
+    }
+
+    #[func]
+    fn set_coupled_water(&mut self, on: bool) -> bool {
+        let Some(w) = self.world.as_mut() else { return false };
+        if on != w.local_water.is_some() {
+            w.switch_water(on);
+            self.record_input(ReplayInput::CoupledWater(on));
+        }
+        true
+    }
+
+    #[func]
+    fn start_wake_run(&mut self, depth: f64, speed: f64) -> bool {
+        let Some(w)=self.world.as_mut() else {return false;};
+        if !w.start_wake_run(depth,speed) { return false; }
+        self.record_input(ReplayInput::WakeRun{depth,speed});
+        true
+    }
+
+    #[func]
+    fn receiver_pose(&self) -> Transform3D {
+        self.world.as_ref().and_then(|w|w.wake_run.as_ref())
+            .map_or(Transform3D::IDENTITY,|run|Self::world_transform(&run.receiver))
+    }
+
+    #[func]
+    fn wake_observations(&self) -> PackedFloat64Array {
+        let mut out=PackedFloat64Array::new();
+        if let Some(w)=self.world.as_ref(){
+            if let Some(r)=&w.wake_run {
+                for v in [r.arrival.unwrap_or(-1.),r.max_heel.to_degrees(),r.max_height,r.elevation,
+                    r.receiver.attitude().0.to_degrees(),w.body.velocity.x.hypot(w.body.velocity.y),
+                    r.depth,r.speed,w.heading(),w.attitude().0.to_degrees()] {out.push(v);}
+            }
+        }
+        out
+    }
+
+    // Переставляем строки из +Y в +Z Godot. Начало соответствует центру текселя.
+    #[func]
+    fn local_patch(&self) -> Vector4 {
+        use shipyard_core::wave::local::{N,CELL};
+        let Some(g)=self.world.as_ref().and_then(|w|w.local_water.as_ref()) else {return Vector4::ZERO;};
+        Vector4::new(g.origin[0] as f32,-(g.origin[1]+CELL*(N-1) as f64) as f32,CELL as f32,N as f32)
+    }
+
+    #[func]
+    fn local_heights(&self) -> PackedFloat32Array {
+        use shipyard_core::wave::local::N;
+        let Some(g)=self.world.as_ref().and_then(|w|w.local_water.as_ref()) else {return PackedFloat32Array::new();};
+        let data:Vec<f32>=(0..N*N).map(|i|g.display((N-1-i/N)*N+i%N) as f32).collect();
+        PackedFloat32Array::from(data.as_slice())
+    }
+
     /// Heights at Godot world X/Z. Read-only game objects can follow the same sea.
     #[func]
     fn wave_surface_heights(&self, points: PackedVector2Array) -> PackedFloat64Array {
@@ -1322,7 +1380,10 @@ impl ShipSim {
                 || w.sea.elevation(x),
                 |waves| waves.elevation(x, y, time),
             );
-            heights.push(w.water_level + elevation);
+            let extra = if w.local_water.is_some() {
+                w.local_height(x,y)+w.traffic_wake.map_or(0.,|route|route.height(x,y,time))
+            } else {0.};
+            heights.push(w.water_level + elevation + extra);
         }
         heights
     }

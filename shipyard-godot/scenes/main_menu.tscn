@@ -112,6 +112,13 @@ layout_mode = 2
 text = "Испытательный полигон"
 alignment = 0
 
+[node name="WakeLab" type="Button" parent="Sheet/Main/Left/Menu"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 36)
+layout_mode = 2
+text = "Волны · два судна"
+alignment = 0
+
 [node name="Compare" type="Button" parent="Sheet/Main/Left/Menu"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 36)

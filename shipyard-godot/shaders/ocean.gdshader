@@ -24,10 +24,13 @@ uniform float phase = 0.0;
 uniform sampler2D reactive_heightmap : filter_linear, repeat_disable;
 uniform vec2 reactive_origin = vec2(0.0);
 uniform float reactive_cell = 0.0;
-const float REACTIVE_SIDE = 64.0;
+uniform float reactive_side = 64.0;
+uniform bool coupled_water = false;
+uniform bool show_foam = true;
+uniform bool depth_lines = false;
 
 vec2 reactive_uv(vec2 world_xz) {
-	return ((world_xz-reactive_origin)/reactive_cell + vec2(0.5)) / REACTIVE_SIDE;
+	return ((world_xz-reactive_origin)/reactive_cell + vec2(0.5)) / reactive_side;
 }
 
 bool reactive_inside(vec2 uv) {
@@ -175,8 +178,14 @@ void vertex() {
 			normal.xz -= vec2(xx,zz)*2.0;
 		}
 	}
+	if (coupled_water && reactive_cell > 0.0) {
+		vec2 uv = reactive_uv(point);
+		if (reactive_inside(uv)) {
+			h += reactive_sample(uv);
+		}
+	}
 	VERTEX.y += h;
-	if (!inspecting && reactive_cell > 0.0 && point.x < wake_coast) {
+	if (!coupled_water && !inspecting && reactive_cell > 0.0 && point.x < wake_coast) {
 		vec2 world_xz = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz;
 		vec2 uv = reactive_uv(world_xz);
 		if (reactive_inside(uv)) {
@@ -185,7 +194,7 @@ void vertex() {
 	}
 	// Узкие гребни на небольшой лодке не могут быть точно представлены
 	// грубой сеткой океана. Деталь добавляется нормалями в fragment().
-	if (!inspecting && bow_dims.w > 0.001 && bow_dims.x > 1.45 && point.x < wake_coast) {
+	if (!coupled_water && !inspecting && bow_dims.w > 0.001 && bow_dims.x > 1.45 && point.x < wake_coast) {
 		vec2 q = bow_coordinates(point);
 		if (bow_local(q)) {
 			VERTEX.y += bow_elevation(q,1.52)*smoothstep(1.45,3.3,bow_dims.x)
@@ -218,7 +227,7 @@ void fragment() {
 		vec3 point = (ship_world_to_local * vec4(world_point, 1.0)).xyz;
 		if (loft_frames > 0 ? loft_contains(point) : in_ship(point)) { discard; }
 	}
-	float a = max(wave_count > 0 ? height_scale : amplitude, traffic_clock.w > 0.0 ? 0.38 : 0.0001);
+	float a = max(wave_count > 0 ? height_scale : amplitude, coupled_water ? 0.65 : (traffic_clock.w > 0.0 ? 0.38 : 0.0001));
 	float crest = clamp(wave_height / a * 0.5 + 0.5, 0.0, 1.0);
 	ALBEDO = mix(deep_color.rgb, shallow_color.rgb, crest * 0.6);
 	float luma = dot(ALBEDO, vec3(0.2126, 0.7152, 0.0722));
@@ -238,30 +247,42 @@ void fragment() {
 	vec3 world_normal_delta = vec3(slope.x,0.0,slope.y)*choppy;
 	NORMAL = normalize(NORMAL + (VIEW_MATRIX * vec4(world_normal_delta, 0.0)).xyz);
 	// Тот же профиль высот даёт уклон даже между крупными вершинами моря.
-	if (!inspecting && reactive_cell > 0.0 && world_point.x < wake_coast) {
+	if (reactive_cell > 0.0 && (coupled_water || (!inspecting && world_point.x < wake_coast))) {
 		vec2 uv = reactive_uv(world_point.xz);
 		if (reactive_inside(uv)) {
-			float d = 0.5/REACTIVE_SIDE;
+			float d = 0.5/reactive_side;
 			vec2 ds = vec2(
 				reactive_sample(uv + vec2(d,0)) - reactive_sample(uv - vec2(d,0)),
 				reactive_sample(uv + vec2(0,d)) - reactive_sample(uv - vec2(0,d))
 			) / reactive_cell;
-			ds *= (1.0-smoothstep(wake_coast-1.6,wake_coast,world_point.x))
+			if (coupled_water && show_foam) {
+				float breaking = smoothstep(0.10,0.22,length(ds)) * smoothstep(0.48,0.78,crest);
+				ALBEDO = mix(ALBEDO, vec3(0.83,0.94,0.97), breaking*gust);
+			}
+			ds *= (coupled_water ? 1.0 : 1.0-smoothstep(wake_coast-1.6,wake_coast,world_point.x))
 				*(1.0-smoothstep(0.8,3.0,pixel_m/reactive_cell));
 			NORMAL = normalize(NORMAL - (VIEW_MATRIX * vec4(ds.x,0.0,ds.y,0.0)).xyz);
 		}
+	}
+	// Изолинии высоты на самой треугольной поверхности (через 5 см).
+	if (depth_lines) {
+		float level = abs(wave_height)*20.0;
+		float dist = abs(fract(level + 0.5) - 0.5);
+		float w = clamp(fwidth(level),0.015,0.45);
+		float ink = (1.0-smoothstep(0.0,w,dist))*smoothstep(0.10,0.45,level);
+		ALBEDO = mix(ALBEDO, wave_height > 0.0 ? vec3(0.28,0.78,0.87) : vec3(0.02,0.07,0.24),ink*0.68);
 	}
 	float patches = (sea_patches.y - 0.5) * 0.18 + (gust - 0.5) * 0.21;
 	ALBEDO *= 1.0 + patches;
 	ALBEDO = mix(ALBEDO, ALBEDO*vec3(0.86,1.13,0.97),gust*0.40);
 	ROUGHNESS = (yard_ripple ? 0.29 : 0.22) + gust*0.15;
 	SPECULAR = yard_ripple ? 0.31 : mix(0.50,0.34,gust);
-	if (!inspecting && wave_count > 0 && wind_chop > 0.1) {
+	if (show_foam && !inspecting && wave_count > 0 && wind_chop > 0.1) {
 		float white = rough_crest_foam(flow,crest,sea_patches.z,gust,pixel_m);
 		ALBEDO = mix(ALBEDO,vec3(0.70,0.79,0.77), min(0.52,white*0.85));
 		ROUGHNESS = mix(ROUGHNESS,0.62,white);
 	}
-	if (!inspecting && bow_dims.w > 0.001 && world_point.x < wake_coast) {
+	if (!coupled_water && show_foam && !inspecting && bow_dims.w > 0.001 && world_point.x < wake_coast) {
 		vec2 q = bow_coordinates(world_point.xz);
 		if (bow_local(q)) {
 			float w = bow_dims.x;
@@ -286,19 +307,19 @@ void fragment() {
 			SPECULAR *= 1.0-0.58*churn;
 		}
 	}
-	if (!inspecting && wake_strength > 0.001 && world_point.x < wake_coast) {
+	if (show_foam && !inspecting && wake_strength > 0.001 && world_point.x < wake_coast) {
 		vec2 trail = hull_wake(world_point.xz);
 		trail *= 1.0-smoothstep(wake_coast-1.6,wake_coast,world_point.x);
 		ALBEDO = mix(ALBEDO, vec3(0.52,0.73,0.74), clamp(trail.x+trail.y*0.28,0.0,0.8));
 		ROUGHNESS = mix(ROUGHNESS,0.61,clamp(trail.x*1.1,0.0,1.0));
 		SPECULAR *= 1.0-clamp(trail.x*0.60,0.0,0.48);
 	}
-	if (!inspecting && prop_strength > 0.001 && world_point.x < wake_coast) {
+	if (show_foam && !inspecting && prop_strength > 0.001 && world_point.x < wake_coast) {
 		float froth = prop_foam(world_point.xz) * (1.0-smoothstep(wake_coast-1.6,wake_coast,world_point.x));
 		ALBEDO = mix(ALBEDO,vec3(0.52,0.73,0.74),min(0.76,froth));
 		ROUGHNESS = mix(ROUGHNESS,0.64,froth);
 	}
-	if (!inspecting && slam_foam_count > 0) {
+	if (show_foam && !inspecting && slam_foam_count > 0) {
 		float churn = impact_foam(world_point.xz, pixel_m);
 		ALBEDO = mix(ALBEDO, vec3(0.69, 0.77, 0.76), churn);
 		ROUGHNESS = mix(ROUGHNESS, 0.68, churn);

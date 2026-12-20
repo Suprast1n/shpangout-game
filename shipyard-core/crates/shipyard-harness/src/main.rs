@@ -72,6 +72,10 @@ fn main() {
         });
     };
 
+    // Линейная теория волн Эри, длина 40 м, глубина 8 м.
+    add("Вода", "Частота на конечной глубине", "рад/с",
+        shipyard_core::wave::local::dispersion(std::f64::consts::TAU / 40., 8.),
+        1.1443636435891398, 1e-10);
     {
         use shipyard_core::hydrostatics::Vec3;
         let mut w = ShipWorld::at_equilibrium(

@@ -31,6 +31,8 @@ mod wave_drag;
 mod wave_side_load;
 mod windage;
 mod working_hold;
+mod water;
+pub use water::WakeRun;
 mod world;
 
 pub use added_inertia::AddedInertia;

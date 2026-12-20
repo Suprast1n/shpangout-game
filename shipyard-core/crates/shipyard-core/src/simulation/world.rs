@@ -133,6 +133,8 @@ pub struct ShipWorld {
     /// физика берёт η на станциях через `profile_along_hull` в текущий момент времени.
     /// `sea` остаётся упрощением (Calm/Sine) для обратной совместимости.
     pub wave_field: Option<WaveField>,
+    pub local_water: Option<crate::wave::local::LocalWater>,
+    pub wake_run: Option<Box<super::WakeRun>>,
     pub damping: Damping,
     pub hull_resistance: Option<HullResistance>,
     pub wave_drag: Option<WaveDrag>,
@@ -264,6 +266,8 @@ impl ShipWorld {
             water_level: 0.0,
             sea: SeaSurface::Calm,
             wave_field: None,
+            local_water: None,
+            wake_run: None,
             damping: Damping::default(),
             hull_resistance: None,
             wave_drag: None,
@@ -373,6 +377,8 @@ impl ShipWorld {
             water_level: 0.0,
             sea: SeaSurface::Calm,
             wave_field: None,
+            local_water: None,
+            wake_run: None,
             damping: Damping::default(),
             hull_resistance: None,
             wave_drag: None,
@@ -850,6 +856,7 @@ impl ShipWorld {
                     let base = self.wave_field
                         .as_ref()
                         .map_or_else(|| self.sea.elevation(p.x), |f| f.elevation(pos.x, pos.y, t));
+                    let base = if let Some(g)=&self.local_water {base+g.sample(pos.x,pos.y)} else {base};
                     if let Some(route) = traffic {
                         base + route.height(pos.x, pos.y, t)
                     } else {
@@ -926,9 +933,9 @@ impl ShipWorld {
         let plane = self.plane_now();
         let wake = self.near_traffic_wake();
         let field = self.wave_field.as_ref().filter(|_| {
-            wake.is_some() || self.flooding.as_ref().is_some_and(|n| n.spatial)
+            self.local_water.is_some() || wake.is_some() || self.flooding.as_ref().is_some_and(|n| n.spatial)
         });
-        if field.is_some() || wake.is_some() {
+        if self.local_water.is_some() || field.is_some() || wake.is_some() {
             let origin = self.origin_world();
             let z = self.draft().clamp(self.hull.min_y(), self.hull.depth());
             let mut offsets = Vec::with_capacity(self.hull.frames.len());
@@ -946,6 +953,7 @@ impl ShipWorld {
                         || self.sea.elevation(frame.station),
                         |f| f.elevation(p.x, p.y, t),
                     );
+                    let base=if self.local_water.is_some(){base+self.local_height(p.x,p.y)}else{base};
                     if let Some(route) = wake { base + route.height(p.x, p.y, t) } else { base }
                 };
                 let left = eta(b.min.x);
@@ -972,7 +980,7 @@ impl ShipWorld {
 
     pub fn hydrostatics_now(&self) -> Hydrostatics {
         if (self.wave_field.is_some() && self.flooding.as_ref().is_some_and(|n| n.spatial))
-            || self.near_traffic_wake().is_some()
+            || self.near_traffic_wake().is_some() || self.local_water.is_some()
         {
             return self
                 .current_sections()
@@ -1045,7 +1053,10 @@ impl ShipWorld {
             monitor.reset_contact();
         }
         self.wind_world = Vec3::zeros();
-        self.wave_field = Some(field);
+        self.wave_field = Some(if let Some(grid)=&mut self.local_water {
+            grid.original=Some(field.clone());
+            super::water::offshore(field)
+        } else {field});
         self.last_hydro = self.hydrostatics_now();
     }
 
@@ -1055,6 +1066,7 @@ impl ShipWorld {
             monitor.reset_contact();
         }
         self.wind_world = Vec3::zeros();
+        if let Some(grid)=&mut self.local_water {grid.original=None;}
         self.wave_field = None;
         self.last_hydro = self.hydrostatics_now();
     }
@@ -1451,6 +1463,11 @@ impl ShipWorld {
 
     /// Один фиксированный тик.
     pub fn step(&mut self) -> StepReport {
+        if self.debris.is_none(){self.prepare_water();}
+        self.step_body()
+    }
+
+    pub(super) fn step_body(&mut self) -> StepReport {
         let dt = self.clock.dt;
         // После разлома (ПАКЕТ 005) шагаем только обломки.
         if self.debris.is_some() {
@@ -1701,16 +1718,21 @@ impl ShipWorld {
             let origin = self.origin_world();
             let time = self.clock.time() + dt;
             let orientation = self.body.orientation;
-            if let (Some(monitor), Some(waves)) = (&mut self.slam_monitor, &self.wave_field) {
+            let grid=&self.local_water;
+            let surface=|p:Vec3,t:f64|{
+                let base=self.wave_field.as_ref().map_or_else(||self.sea.elevation(p.x),|w|w.elevation(p.x,p.y,t));
+                if let Some(g)=grid {base+g.sample(p.x,p.y)+self.traffic_wake.map_or(0.,|r|r.height(p.x,p.y,t))}else{base}
+            };
+            if let Some(monitor) = self.slam_monitor.as_mut().filter(|_| self.wave_field.is_some() || grid.is_some()) {
                 let groups = monitor.count;
                 let hit = monitor.sample(time, dt, self.rho, |p| {
                     let p = origin + orientation.transform_vector(&p);
-                    p.z - waves.elevation(p.x, p.y, time)
+                    p.z - surface(p,time)
                 });
                 if let Some(hit) = hit {
                     if monitor.count != groups {
                         let p = origin + orientation.transform_vector(&hit.point);
-                        let sea_z = waves.elevation(p.x, p.y, hit.time_s);
+                        let sea_z = surface(p,hit.time_s);
                         monitor.note_visual(
                             hit,
                             Vec3::new(p.x, p.y, sea_z),
@@ -1775,6 +1797,8 @@ impl ShipWorld {
     /// Хеш полного состояния — для тестов детерминизма и replay.
     pub fn state_hash(&self) -> u64 {
         let mut h = self.body.state_hash();
+        if let Some(grid)=&self.local_water {h^=grid.fingerprint^0x5741544552;}
+        if let Some(run)=&self.wake_run {h^=run.receiver.body.state_hash().rotate_left(7)^run.depth.to_bits()^run.speed.to_bits();}
         for b in self.clock.tick.to_le_bytes() {
             h ^= b as u64;
             h = h.wrapping_mul(0x100000001b3);

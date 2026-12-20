@@ -270,3 +270,4 @@ pub struct WaveUniforms {
 
 #[cfg(test)]
 mod tests;
+pub mod local;

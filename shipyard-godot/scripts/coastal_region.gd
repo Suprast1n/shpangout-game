@@ -284,16 +284,16 @@ func _make_port(ring: PackedVector2Array,h: float,coal := false) -> void:
 				_box(_point(pad+Vector2((j-1)*15.,0.),h+2.6),Vector3(13.,5.2,19.),"#302a27")
 
 
-func ocean_mesh(window: Vector2) -> ArrayMesh:
+func ocean_mesh(window: Vector2, divisions := GRID) -> ArrayMesh:
 	# Такая же плотная сетка под судном, крупнее ячейки только вдали.
 	near_window=window
 	var axis := PackedFloat32Array()
-	var cell := window.x/float(GRID)
+	var cell := window.x/float(divisions)
 	var extra := [cell*2.,cell*6.,cell*14.,cell*30.,cell*62.,cell*126.,cell*254.]
 	for i in range(extra.size()-1,-1,-1):
 		axis.append(-window.x*0.5-extra[i])
 	axis.insert(0,minf(-FIELD,axis[0]-cell))
-	for i in GRID+1:
+	for i in divisions+1:
 		axis.append(-window.x*0.5+i*cell)
 	for extension in extra:
 		axis.append(window.x*0.5+extension)
