@@ -49,6 +49,25 @@ func run() -> void:
 	check(trial.nautical_chart.visible and trial.ship.has_coastal_land(),"chart and district use the same free scene")
 	var chart = trial.nautical_chart
 	var region = trial.coastal_region
+	var atlas = trial.ocean_atlas
+	check(trial.ship.has_coastal_atlas() and atlas.polygons.size()==2 and atlas.ports.size()==4,
+		"the district connects to two physical continents and four ocean ports")
+	var initial_zoom: float=chart.zoom
+	chart.chart_button.pressed.emit()
+	check(chart.world_view and chart.zoom<0.03 and atlas.routes.size()==2,
+		"the same map opens the basin overview with two shipping lanes")
+	check(atlas.routes[0].kind=="passenger" and atlas.routes[1].kind=="cargo"
+		and atlas.routes[0].length>60000.0 and atlas.routes[1].length>60000.0,
+		"passenger and cargo corridors have separate ports and distances")
+	var harbor_click := InputEventMouseButton.new()
+	harbor_click.position=chart.project(atlas.ports[0].point)
+	harbor_click.button_index=MOUSE_BUTTON_LEFT
+	harbor_click.pressed=true
+	chart._gui_input(harbor_click)
+	check(chart.marker.is_equal_approx(atlas.ports[0].channel) and not trial.ship.can_process(),
+		"port clicks mark approach water, not the terminal itself")
+	chart.chart_button.pressed.emit()
+	check(not chart.world_view and is_equal_approx(chart.zoom,initial_zoom),"can return to the detailed region without resuming the sim")
 	var far_port: Vector2=region.landmarks[2].point
 	check(region.polygons[1][0].y==far_port.y and
 		chart.unproject(chart.project(far_port)).is_equal_approx(far_port),
@@ -117,7 +136,7 @@ func run() -> void:
 	check(trial.free_sail!=null and trial.slipway.phase==2 and not trial.ship.can_process(),
 		"reload paused and afloat, not back on the launch ramp")
 	if trial.free_sail:
-		check(trial.ship.has_coastal_land() and trial.coastal_region.landmarks[2].point.is_equal_approx(far_port),
+		check(trial.ship.has_coastal_land() and trial.ship.has_coastal_atlas() and trial.coastal_region.landmarks[2].point.is_equal_approx(far_port),
 			"reloaded voyage retains the same district and chart location")
 		check(trial.ship.state_hash()==hash_before and trial.hull.global_position.is_equal_approx(pos)
 			and trial.free_sail.quay.is_equal_approx(berth) and is_equal_approx(trial.slipway.coast_x,coast),

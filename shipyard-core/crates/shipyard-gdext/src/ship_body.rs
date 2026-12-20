@@ -792,6 +792,27 @@ impl ShipSim {
         self.world.as_ref().is_some_and(|w| w.coastal_land.is_some())
     }
 
+    /// Контуры X/Z переданы исходной геометрией океанского мира, не слоем карты.
+    #[func]
+    fn set_coastal_atlas(&mut self, polygons: GString) -> bool {
+        if polygons.len()>16384 { return false; }
+        let Ok(mut shores) = serde_json::from_str::<Vec<Vec<[f64; 2]>>>(&polygons.to_string()) else {
+            return false;
+        };
+        for point in shores.iter_mut().flatten() {
+            point[1] = -point[1];
+        }
+        let Some(world) = self.world.as_mut() else { return false; };
+        if !world.set_coastal_atlas(&shores) { return false; }
+        self.record_input(ReplayInput::CoastalAtlas(shores));
+        true
+    }
+
+    #[func]
+    fn has_coastal_atlas(&self) -> bool {
+        self.world.as_ref().is_some_and(|w| w.coastal_atlas.is_some())
+    }
+
     /// Края кранцев в мировых осях Godot X/Z. В записи используются оси ядра X/Y.
     #[func]
     fn set_free_quay(&mut self, points: PackedVector2Array) -> bool {

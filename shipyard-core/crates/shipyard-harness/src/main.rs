@@ -76,6 +76,22 @@ fn main() {
         let w = ShipWorld::at_equilibrium(
             barge(), MassProperties::new(mass(), KG), RHO_SEAWATER, 1. / 120., RULE,
         ).expect("равновесие баржи");
+        let land = shipyard_core::simulation::CoastalLand::new_atlas(&w.hull,&[vec![
+            [10.,-50.],[100.,-50.],[100.,50.],[10.,50.],
+            [10.,15.],[45.,15.],[45.,-15.],[10.,-15.]
+        ]]).expect("бухта");
+        let o=w.origin_world();
+        add("Бухта", "Вода внутри вогнутого контура", "Н",
+            land.contact(&w.body,o+hydrostatics::Vec3::x()*20.).force.norm(),0.,1e-12);
+        // Нос на x=44,75 м. До дальней стенки остаётся 25 см.
+        add("Бухта", "Сжатие кранца у дальнего берега", "Н",
+            -land.contact(&w.body,o+hydrostatics::Vec3::x()*34.75).force.x,184_500.,1e-6);
+    }
+
+    {
+        let w = ShipWorld::at_equilibrium(
+            barge(), MassProperties::new(mass(), KG), RHO_SEAWATER, 1. / 120., RULE,
+        ).expect("равновесие баржи");
         let land = shipyard_core::simulation::CoastalLand::new(
             &w.hull, &[vec![[10.25,-8.],[20.25,-8.],[20.25,8.],[10.25,8.]]],
         ).expect("район");

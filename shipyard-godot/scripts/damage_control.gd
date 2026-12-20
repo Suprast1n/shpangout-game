@@ -28,6 +28,7 @@ var slipway: Slipway
 var free_sail: Node3D
 var sea_material: ShaderMaterial
 var coastal_region: Node3D
+var ocean_atlas: Node3D
 var nautical_chart: Control
 var chart_previous_mouse := Input.MOUSE_MODE_VISIBLE
 var harbor: Node3D
@@ -313,6 +314,12 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 		coastal_region.build(slipway.coast_x,slipway.riverbank.walk_shore,free_sail.quay)
 		if not ship.has_coastal_land() and not ship.set_coastal_land(coastal_region.physics_json()):
 			push_warning("Берег района не подключён к модели контакта.")
+		ocean_atlas=preload("res://scripts/ocean_atlas.gd").new()
+		ocean_atlas.name="OceanAtlas"
+		add_child(ocean_atlas)
+		ocean_atlas.build(slipway.coast_x)
+		if not ship.has_coastal_atlas() and not ship.set_coastal_atlas(ocean_atlas.physics_json()):
+			push_warning("Берега материков не подключены к модели контакта.")
 		ocean.mesh=coastal_region.ocean_mesh(Vector2(sea_size,sea_size))
 		camera.far=maxf(camera.far,6200.)
 		river_camera.far=camera.far
@@ -324,7 +331,7 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 		nautical_chart=preload("res://scripts/coastal_chart.gd").new()
 		nautical_chart.name="NauticalChart"
 		layer.add_child(nautical_chart)
-		nautical_chart.setup(coastal_region)
+		nautical_chart.setup(coastal_region,ocean_atlas)
 		nautical_chart.close_requested.connect(_toggle_chart.bind(false))
 		var chart_button := Button.new()
 		chart_button.text="Морская карта · M"

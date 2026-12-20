@@ -7,14 +7,17 @@ use crate::hydrostatics::Vec3;
 struct Shore {
     vertices: Vec<[f64; 2]>,
     edges: Vec<(Vec3, Vec3)>,
+    convex: bool,
     min: Vec3,
     max: Vec3,
 }
 
 impl Shore {
-    fn new(vertices: &[[f64; 2]]) -> Option<Self> {
-        if !(3..=24).contains(&vertices.len())
-            || vertices.iter().flatten().any(|v| !v.is_finite() || v.abs() > 100_000.)
+    fn new(vertices: &[[f64; 2]], allow_bays: bool) -> Option<Self> {
+        let max_vertices = if allow_bays { 96 } else { 24 };
+        let max_coordinate = if allow_bays { 250_000. } else { 100_000. };
+        if !(3..=max_vertices).contains(&vertices.len())
+            || vertices.iter().flatten().any(|v| !v.is_finite() || v.abs() > max_coordinate)
         {
             return None;
         }
@@ -24,6 +27,10 @@ impl Shore {
         if area.abs() < 1. {
             return None;
         }
+        if allow_bays && !Self::simple(&points) {
+            return None;
+        }
+        let mut convex = true;
         let mut edges = Vec::new();
         for (a,b) in pairs {
             let d = b-a;
@@ -32,13 +39,65 @@ impl Shore {
             }
             let n = Vec3::new(d.y,-d.x,0.).normalize()*area.signum();
             if points.iter().any(|v| (v-a).dot(&n)>1e-7) {
-                return None;
+                if !allow_bays { return None; }
+                convex = false;
             }
             edges.push((*a,n));
         }
         let min=points.iter().fold(points[0],|a,p| a.zip_map(p, f64::min));
         let max=points.iter().fold(points[0],|a,p| a.zip_map(p, f64::max));
-        Some(Self { vertices: vertices.to_vec(), edges, min, max })
+        Some(Self { vertices: vertices.to_vec(), edges, convex, min, max })
+    }
+    fn simple(points: &[Vec3]) -> bool {
+        let n=points.len();
+        for i in 0..n {
+            let a=points[i];
+            let b=points[(i+1)%n];
+            for j in i+2..n {
+                if i==0 && j==n-1 { continue; }
+                let c=points[j];
+                let d=points[(j+1)%n];
+                let separated=(0..2).any(|k|
+                    a[k].max(b[k])<c[k].min(d[k]) || c[k].max(d[k])<a[k].min(b[k]));
+                if separated { continue; }
+                let turn=|p: Vec3,q: Vec3,r: Vec3| (q-p).cross(&(r-p)).z;
+                if turn(a,b,c)*turn(a,b,d)<=0. && turn(c,d,a)*turn(c,d,b)<=0. {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn gap_at(&self, p: Vec3) -> (f64, Vec3) {
+        if self.convex {
+            let mut gap=f64::NEG_INFINITY;
+            let mut outward=Vec3::zeros();
+            for (a,n) in &self.edges {
+                let dist=(p-a).dot(n);
+                if dist>gap { gap=dist; outward=*n; }
+            }
+            return (gap,outward);
+        }
+        let p=Vec3::new(p.x,p.y,0.);
+        let mut inside=false;
+        let mut closest=Vec3::zeros();
+        let mut gap2=f64::INFINITY;
+        let mut normal=Vec3::zeros();
+        for (i,(a,n)) in self.edges.iter().enumerate() {
+            let b=self.edges[(i+1)%self.edges.len()].0;
+            let d=b-a;
+            if (a.y>p.y)!=(b.y>p.y) && p.x<a.x+(p.y-a.y)*d.x/d.y {
+                inside=!inside;
+            }
+            let t=((p-a).dot(&d)/d.norm_squared()).clamp(0.,1.);
+            let q=a+d*t;
+            let square=(p-q).norm_squared();
+            if square<gap2 { gap2=square; closest=q; normal=*n; }
+        }
+        if gap2<1e-16 { return (0.,normal); }
+        let signed=gap2.sqrt()*if inside { -1. } else { 1. };
+        (signed,(p-closest)/signed)
     }
 }
 
@@ -51,10 +110,18 @@ pub struct CoastalLand {
 
 impl CoastalLand {
     pub fn new(hull: &Hull, shapes: &[Vec<[f64; 2]>]) -> Option<Self> {
+        Self::build(hull,shapes,false)
+    }
+
+    pub fn new_atlas(hull: &Hull, shapes: &[Vec<[f64; 2]>]) -> Option<Self> {
+        Self::build(hull,shapes,true)
+    }
+
+    fn build(hull: &Hull, shapes: &[Vec<[f64; 2]>], allow_bays: bool) -> Option<Self> {
         if !(1..=4).contains(&shapes.len()) {
             return None;
         }
-        let shores = shapes.iter().map(|p| Shore::new(p)).collect::<Option<Vec<_>>>()?;
+        let shores = shapes.iter().map(|p| Shore::new(p,allow_bays)).collect::<Option<Vec<_>>>()?;
         let outline=FreeQuay::hull_outline(hull);
         let radius=outline.iter().map(Vec3::norm).fold(0.,f64::max)+FENDER_DEPTH;
         Some(Self { shores, outline, radius })
@@ -69,12 +136,7 @@ impl CoastalLand {
             }
             let edge_at = |local: &Vec3| {
                 let p=origin+body.orientation.transform_vector(local);
-                let mut gap=f64::NEG_INFINITY;
-                let mut outward=Vec3::zeros();
-                for (a,n) in &coast.edges {
-                    let dist=(p-a).dot(n);
-                    if dist>gap { gap=dist; outward=*n; }
-                }
+                let (gap,outward)=coast.gap_at(p);
                 (p,gap,outward)
             };
             let nearest=self.outline.iter().map(edge_at).min_by(|a,b| a.1.total_cmp(&b.1));
@@ -141,4 +203,18 @@ mod tests {
         let log=record(&mut w,240,&[replay_input]);
         assert!(replay(|| { let mut w=world(); w.body.velocity.x=0.4; w },&log).ok);
     }
+    #[test]
+    fn bay_is_water_and_atlas_replays() {
+        let bay=vec![[10.,-50.],[100.,-50.],[100.,50.],[10.,50.],
+            [10.,15.],[45.,15.],[45.,-15.],[10.,-15.]];
+        let shore=Shore::new(&bay,true).unwrap();
+        assert_eq!(shore.gap_at(Vec3::new(30.,0.,0.)).0,15.);
+        assert_eq!(shore.gap_at(Vec3::new(50.,0.,0.)).0,-5.);
+        assert!(Shore::new(&[[0.,0.],[8.,8.],[0.,8.],[9.,0.]],true).is_none());
+        let mut w=world();
+        let i=ScheduledInput {tick:120,input:ReplayInput::CoastalAtlas(vec![bay])};
+        let log=record(&mut w,240,&[i]);
+        assert!(replay(world,&log).ok);
+    }
+
 }
