@@ -49,6 +49,8 @@ fn transform(a: &mut [C], roots: &[C]) {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LocalWater {
     pub origin: [f64; 2],
+    pub cell: f64,
+    pub detail: Option<Box<Self>>,
     height: Vec<f64>,
     previous: Vec<f64>,
     pub blend: f64,
@@ -63,8 +65,14 @@ pub struct LocalWater {
 
 impl LocalWater {
     pub fn new(x: f64, y: f64) -> Self {
+        Self::with_cell(x, y, CELL)
+    }
+
+    fn with_cell(x: f64, y: f64, cell: f64) -> Self {
         Self {
-            origin: [x, y].map(|v| CELL * ((v / CELL).round() - N as f64 / 2.)),
+            origin: [x, y].map(|v| cell * ((v / cell).round() - N as f64 / 2.)),
+            cell,
+            detail: None,
             height: vec![0.; LEN],
             previous: vec![0.; LEN],
             blend: 1.,
@@ -80,13 +88,40 @@ impl LocalWater {
         }
     }
 
+    pub fn blend_to(&mut self, blend: f64) {
+        self.blend = blend;
+        if let Some(fine) = &mut self.detail {
+            fine.blend = blend;
+        }
+    }
+
     pub fn display(&self, i: usize) -> f64 {
         self.previous[i] + self.blend * (self.height[i] - self.previous[i])
     }
 
+    pub fn set_detail(&mut self, active: bool, ship: &ShipWorld) {
+        if active && self.detail.is_none() {
+            let at = ship.origin_world();
+            // The centre 88 cells should cover the waterline including its ends.
+            let cell = ((ship.hull.length() + 16.) / 88.).max(1.6);
+            self.detail = Some(Box::new(Self::with_cell(at.x, at.y, cell)));
+        } else if !active {
+            self.detail = None;
+        }
+    }
+
     pub fn sample(&self, x: f64, y: f64) -> f64 {
-        let u = (x - self.origin[0]) / CELL;
-        let v = (y - self.origin[1]) / CELL;
+        let level = self.sample_single(x, y);
+        if let Some(detail) = &self.detail {
+            level + detail.sample_single(x, y)
+        } else {
+            level
+        }
+    }
+
+    fn sample_single(&self, x: f64, y: f64) -> f64 {
+        let u = (x - self.origin[0]) / self.cell;
+        let v = (y - self.origin[1]) / self.cell;
         let valid = 0.0..(N - 1) as f64;
         if !valid.contains(&u) || !valid.contains(&v) {
             return 0.;
@@ -99,13 +134,13 @@ impl LocalWater {
     // Перенос на целые ячейки. Никакого вращения за корпусом.
     fn center(&mut self, focus: [f64; 2]) {
         let shift: [isize; 2] = std::array::from_fn(|i| {
-            ((focus[i] - self.origin[i]) / CELL).round() as isize - (N / 2) as isize
+            ((focus[i] - self.origin[i]) / self.cell).round() as isize - (N / 2) as isize
         });
         if shift.iter().all(|v| v.abs() < 6) {
             return;
         }
         for (o, s) in self.origin.iter_mut().zip(shift) {
-            *o += s as f64 * CELL;
+            *o += s as f64 * self.cell;
         }
         for field in [&mut self.height, &mut self.velocity] {
             let old = field.clone();
@@ -184,11 +219,114 @@ impl LocalWater {
             self.source(w);
         }
         self.propagate(dt);
+        if let Some(fine) = &mut self.detail {
+            fine.advance_detail(ship, other, depth, dt);
+        }
+    }
+
+    // Local pressure correction at the immersed waterline, not a second copies
+    // of the coarse source. Each narrow pressure lobe has a broad return lobe
+    // of equal discrete integral; the existing long wake is not duplicated.
+    fn waterline_source(&mut self, ship: &ShipWorld) {
+        use crate::hydrostatics::Vec3;
+        let o = ship.origin_world();
+        let plane = ship.plane_now();
+        let rot = &ship.body.orientation;
+        let outline = |f: &crate::Frame| {
+            let mut limits = [f64::INFINITY, f64::NEG_INFINITY];
+            for (a, b) in f.section.iter().zip(f.section.iter().cycle().skip(1)) {
+                let d = |p: &crate::geometry::Point2D|
+                    plane.normal.x * f.station + plane.normal.y * p.x + plane.normal.z * p.y - plane.offset;
+                let (da, db) = (d(a), d(b));
+                if (da <= 0.) != (db <= 0.) {
+                    let y = a.x + (b.x - a.x) * da / (da - db);
+                    limits[0] = limits[0].min(y);
+                    limits[1] = limits[1].max(y);
+                }
+            }
+            limits[0].is_finite().then_some(limits)
+        };
+        if plane.normal.z < 0.3 {
+            return;
+        }
+        let rel = ship.body.velocity - ship.current_at(o);
+        if rel.x.hypot(rel.y) < 0.02 && ship.body.angular_velocity.z.abs() < 0.001 {
+            return;
+        }
+        let edges: Vec<_> = ship.hull.frames.iter().map(outline).collect();
+        for (pair, edge) in ship.hull.frames.windows(2).zip(edges.windows(2)) {
+            let (Some(a), Some(b)) = (edge[0], edge[1]) else { continue; };
+            let length = pair[1].station - pair[0].station;
+            let n = (length / self.cell).ceil().max(1.) as usize;
+            for side in 0..2 {
+                let sign = if side == 0 { -1. } else { 1. };
+                let slope = ((b[side] - a[side]) / length).clamp(-5., 5.);
+                let normal = rot.transform_vector(&Vec3::new(-sign * slope, sign, 0.));
+                let norm = normal.x.hypot(normal.y).max(0.001);
+                for i in 0..n {
+                    let f = (i as f64 + 0.5) / n as f64;
+                    let x = pair[0].station + f * length;
+                    let y = a[side] + f * (b[side] - a[side]);
+                    let z = (plane.offset - x * plane.normal.x - y * plane.normal.y) / plane.normal.z;
+                    let p = o + rot.transform_vector(&Vec3::new(x, y, z));
+                    let v = ship.body.velocity + ship.body.angular_velocity.cross(&(p - ship.body.position))
+                        - ship.current_at(p);
+                    let u = ((v.x * normal.x + v.y * normal.y) / norm).clamp(-8.,8.);
+                    let head = 0.85 * u * u.abs() / (2. * GRAVITY);
+                    if head.abs() < 1e-5 {
+                        continue;
+                    }
+                    let nx = normal.x / norm;
+                    let ny = normal.y / norm;
+                    self.pressure_pair([p.x + nx * self.cell * 0.55, p.y + ny * self.cell * 0.55],
+                        head * length / (n as f64 * self.cell));
+                }
+            }
+        }
+    }
+
+    fn pressure_pair(&mut self, at: [f64; 2], head: f64) {
+        let x = (at[0] - self.origin[0]) / self.cell;
+        let y = (at[1] - self.origin[1]) / self.cell;
+        let cx = x.round() as isize;
+        let cy = y.round() as isize;
+        // Don't inject forcing into the absorbing strip or outside the patch.
+        if cx < 10 || cy < 10 || cx >= N as isize - 10 || cy >= N as isize - 10 { return; }
+        let mut weights = [0.; 2];
+        let mut table = [[0.; 2]; 121];
+        for (i, w) in table.iter_mut().enumerate() {
+            let dx = (cx + i as isize % 11 - 5) as f64 - x;
+            let dy = (cy + i as isize / 11 - 5) as f64 - y;
+            let q = -0.5 * (dx * dx + dy * dy);
+            *w = [q.exp(), (q / 4.).exp()];
+            weights[0] += w[0];
+            weights[1] += w[1];
+        }
+        for (i, w) in table.iter().enumerate() {
+            let ix = (cx + i as isize % 11 - 5) as usize;
+            let iy = (cy + i as isize / 11 - 5) as usize;
+            self.work[iy * N + ix].re += head * (w[0] - w[1] * (weights[0] / weights[1]));
+        }
+    }
+
+    fn advance_detail(&mut self, ship: &ShipWorld, other: Option<&ShipWorld>, depth: f64, dt: f64) {
+        let o = ship.origin_world();
+        self.center([o.x, o.y]);
+        self.previous.copy_from_slice(&self.height);
+        self.depth = depth;
+        for (z, h) in self.work.iter_mut().zip(&self.height) {
+            *z = C::new(*h, 0.);
+        }
+        self.waterline_source(ship);
+        if let Some(other) = other {
+            self.waterline_source(other);
+        }
+        self.propagate(dt);
     }
 
     fn propagate(&mut self, dt: f64) {
         transform(&mut self.work, &self.roots);
-        let dk = TAU / (N as f64 * CELL);
+        let dk = TAU / (N as f64 * self.cell);
         for (i, z) in self.work.iter_mut().enumerate() {
             let k = |j: usize| j.min(N - j) as f64 * dk;
             let omega = dispersion(k(i % N).hypot(k(i / N)), self.depth);
@@ -222,6 +360,27 @@ impl LocalWater {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn short_pressure_has_no_constant_component_and_does_not_replace_coarse_surface() {
+        let mut coarse = LocalWater::new(0., 0.);
+        let mut fine = LocalWater::with_cell(0., 0., 1.6);
+        fine.pressure_pair([1.13, -2.04], 0.41);
+        assert!(fine.work.iter().map(|p| p.re).sum::<f64>().abs() < 1e-12);
+        assert!(fine.work.iter().any(|p| p.re > 0.1));
+        assert!(fine.work.iter().any(|p| p.re < -0.01));
+        let dt = 1. / 15.;
+        fine.propagate(dt);
+        let x = 1.13;
+        let y = -2.04;
+        let target = fine.sample_single(x, y);
+        assert!(target.abs() > 0.0001);
+        fine.center([14.4, -17.6]);
+        assert!((target - fine.sample_single(x, y)).abs() < 1e-12);
+        coarse.detail = Some(Box::new(fine));
+        assert!((coarse.sample(x, y) - target).abs() < 1e-12);
+        assert_eq!(coarse.sample(110., 50.), 0.);
+    }
+
     #[test]
     fn current_and_draft_control_the_source() {
         use crate::{

@@ -89,9 +89,9 @@ func _controls() -> void:
 	var bottom := HBoxContainer.new()
 	layout.add_child(top)
 	layout.add_child(bottom)
-	_choices(mode,["Новая вода","Старая вода"])
+	_choices(mode,["Новая вода","Старая вода","Детальная вода · проба"])
 	_choices(depth,["Глубина 200 м","Мелководье 8 м"])
-	_choices(speed,["Ход 6 → 10 м/с","Ход 6 м/с","Ход 10 м/с"])
+	_choices(speed,["Ход 6 → 10 м/с","Ход 6 м/с","Ход 10 м/с","Ход 3 уз","Ход 6 уз"])
 	view.add_item("Оба судна")
 	view.add_item("За пароходом")
 	view.add_item("У баржи")
@@ -136,8 +136,11 @@ func restart() -> void:
 	if not ship.load_design(design_json):
 		push_error(ship.last_error())
 		return
-	ship.set_coupled_water(mode.selected == 0)
-	if not ship.start_wake_run([200.0,8.0][depth.selected],[0.0,6.0,10.0][speed.selected]):
+	if mode.selected == 2:
+		ship.set_detailed_water(true)
+	else:
+		ship.set_coupled_water(mode.selected == 0)
+	if not ship.start_wake_run([200.0,8.0][depth.selected],[0.0,6.0,10.0,3.0*1852.0/3600.0,6.0*1852.0/3600.0][speed.selected]):
 		push_error("Не удалось запустить проход")
 		return
 	if storm.button_pressed:

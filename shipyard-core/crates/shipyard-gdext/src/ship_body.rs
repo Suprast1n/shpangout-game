@@ -1329,6 +1329,37 @@ impl ShipSim {
     }
 
     #[func]
+    fn detailed_water(&self) -> bool {
+        self.world.as_ref().and_then(|w| w.local_water.as_ref()).is_some_and(|g| g.detail.is_some())
+    }
+
+    #[func]
+    fn set_detailed_water(&mut self, on: bool) -> bool {
+        let changed = on != self.detailed_water();
+        let Some(w) = self.world.as_mut() else { return false; };
+        if changed {
+            w.switch_detailed_water(on);
+            self.record_input(ReplayInput::DetailedWater(on));
+        }
+        true
+    }
+
+    #[func]
+    fn detail_patch(&self) -> Vector4 {
+        use shipyard_core::wave::local::N;
+        let Some(g)=self.world.as_ref().and_then(|w|w.local_water.as_ref()).and_then(|g|g.detail.as_ref()) else {return Vector4::ZERO;};
+        Vector4::new(g.origin[0] as f32,-(g.origin[1]+g.cell*(N-1) as f64) as f32,g.cell as f32,N as f32)
+    }
+
+    #[func]
+    fn detail_heights(&self) -> PackedFloat32Array {
+        use shipyard_core::wave::local::N;
+        let Some(g)=self.world.as_ref().and_then(|w|w.local_water.as_ref()).and_then(|g|g.detail.as_ref()) else {return PackedFloat32Array::new();};
+        let data:Vec<f32>=(0..N*N).map(|i|g.display((N-1-i/N)*N+i%N) as f32).collect();
+        PackedFloat32Array::from(data.as_slice())
+    }
+
+    #[func]
     fn start_wake_run(&mut self, depth: f64, speed: f64) -> bool {
         let Some(w)=self.world.as_mut() else {return false;};
         if !w.start_wake_run(depth,speed) { return false; }

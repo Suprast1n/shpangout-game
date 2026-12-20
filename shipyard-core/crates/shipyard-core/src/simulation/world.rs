@@ -1810,7 +1810,10 @@ impl ShipWorld {
     /// Хеш полного состояния — для тестов детерминизма и replay.
     pub fn state_hash(&self) -> u64 {
         let mut h = self.body.state_hash();
-        if let Some(grid)=&self.local_water {h^=grid.fingerprint^0x5741544552;}
+        if let Some(grid)=&self.local_water {
+            h^=grid.fingerprint^0x5741544552;
+            if let Some(fine)=&grid.detail { h ^= fine.fingerprint.rotate_left(31)^0x46494e45; }
+        }
         if let Some(traffic)=&self.water_traffic {h^=traffic.body.state_hash().rotate_left(21);}
         if let Some(run)=&self.wake_run {h^=run.receiver.body.state_hash().rotate_left(7)^run.depth.to_bits()^run.speed.to_bits();}
         for b in self.clock.tick.to_le_bytes() {

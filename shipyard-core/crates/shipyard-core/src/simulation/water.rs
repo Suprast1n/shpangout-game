@@ -93,6 +93,16 @@ impl ShipWorld {
         }
     }
 
+    pub fn switch_detailed_water(&mut self, active: bool) {
+        if active {
+            self.switch_water(true);
+        }
+        if let Some(mut grid) = self.local_water.take() {
+            grid.set_detail(active, self);
+            self.local_water = Some(grid);
+        }
+    }
+
     pub fn start_wake_run(&mut self, depth: f64, speed: f64) -> bool {
         if self.clock.tick != 0
             || self.wake_run.is_some()
@@ -147,7 +157,7 @@ impl ShipWorld {
     pub(super) fn finish_water_tick(&mut self) {
         if let Some(g) = &mut self.local_water {
             let stride = (1. / (15. * self.clock.dt)).round().max(1.) as u64;
-            g.blend = ((self.clock.tick % stride) + 1) as f64 / stride as f64;
+            g.blend_to(((self.clock.tick % stride) + 1) as f64 / stride as f64);
         }
     }
 
@@ -237,8 +247,8 @@ impl ShipWorld {
         }
         if let Some(mut grid) = self.local_water.take() {
             let stride = (1. / (15. * self.clock.dt)).round().max(1.) as u64;
-            grid.blend = (self.clock.tick % stride) as f64 / stride as f64;
-            if self.clock.tick.is_multiple_of(stride) {
+            grid.blend_to((self.clock.tick % stride) as f64 / stride as f64);
+            if self.clock.tick % stride == 0 {
                 let p = self.origin_world();
                 let depth = self.wake_run.as_ref().map_or_else(
                     || {
@@ -283,7 +293,7 @@ impl ShipWorld {
                 run.max_heel = run.max_heel.max(run.receiver.attitude().0.abs());
             }
             if let Some(g) = &mut self.local_water {
-                g.blend = blend;
+                g.blend_to(blend);
             }
         }
     }

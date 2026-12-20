@@ -445,8 +445,9 @@ func _water_controls() -> void:
 	water_choice = OptionButton.new()
 	water_choice.add_item("Старая вода")
 	water_choice.add_item("Новая вода")
+	water_choice.add_item("Детальная вода · проба")
 	water_choice.focus_mode = Control.FOCUS_NONE
-	water_choice.tooltip_text = "Новая вода · общий след и качка. При смене режима след начинается заново."
+	water_choice.tooltip_text = "Новая вода: общий след. Детальная вода: дополнительная волна у борта; дальний след сохраняется."
 	row.add_child(water_choice)
 	water_foam = CheckButton.new()
 	water_foam.text = "Пена"
@@ -454,15 +455,19 @@ func _water_controls() -> void:
 	water_foam.button_pressed = true
 	row.add_child(water_foam)
 	water_foam.toggled.connect(func(on): sea_material.set_shader_parameter("show_foam",on))
-	water_choice.select(int(ship.coupled_water()))
+	water_choice.select(2 if ship.detailed_water() else int(ship.coupled_water()))
 	water_choice.item_selected.connect(_change_water)
 	if ship.coupled_water():
-		_change_water(1)
+		_change_water(water_choice.selected)
 
 
 func _change_water(index: int) -> void:
-	var enabled := index==1
-	ship.set_coupled_water(enabled)
+	var enabled := index != 0
+	if index == 2:
+		ship.set_detailed_water(true)
+	else:
+		ship.set_detailed_water(false)
+		ship.set_coupled_water(enabled)
 	shared_water.clear(sea_material)
 	reactive_water.clear()
 	wake.follow(hull.global_transform,0.0,false)

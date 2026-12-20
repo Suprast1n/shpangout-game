@@ -41,6 +41,21 @@ float reactive_sample(vec2 uv) {
 	return textureLod(reactive_heightmap,uv,0.0).r;
 }
 
+// Высокое разрешение используется только возле судна. Та же карта
+// участвует в плавучести в Rust; при выключенной пене геометрия не меняется.
+uniform sampler2D detail_heightmap : filter_linear, repeat_disable;
+uniform vec2 detail_origin = vec2(0.0);
+uniform float detail_cell = 0.0;
+uniform float detail_side = 128.0;
+
+float detail_surface(vec2 at) {
+	vec2 grid = (at - detail_origin) / detail_cell;
+	if (any(lessThan(grid, vec2(0.0))) || any(greaterThanEqual(grid, vec2(detail_side-1.0)))) {
+		return 0.0;
+	}
+	return textureLod(detail_heightmap, (grid + vec2(0.5)) / detail_side, 0.0).r;
+}
+
 uniform vec4 deep_color : source_color = vec4(0.02, 0.10, 0.18, 1.0);
 uniform vec4 shallow_color : source_color = vec4(0.10, 0.30, 0.42, 1.0);
 
@@ -184,6 +199,9 @@ void vertex() {
 			h += reactive_sample(uv);
 		}
 	}
+	if (coupled_water && detail_cell > 0.0) {
+		h += detail_surface(point);
+	}
 	VERTEX.y += h;
 	if (!coupled_water && !inspecting && reactive_cell > 0.0 && point.x < wake_coast) {
 		vec2 world_xz = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz;
@@ -280,6 +298,15 @@ void fragment() {
 				*(1.0-smoothstep(0.8,3.0,pixel_m/reactive_cell));
 			NORMAL = normalize(NORMAL - (VIEW_MATRIX * vec4(ds.x,0.0,ds.y,0.0)).xyz);
 		}
+	}
+	if (coupled_water && detail_cell > 0.0) {
+		float d = 0.5 * detail_cell;
+		vec2 at = world_point.xz;
+		vec2 gradient = vec2(
+			detail_surface(at + vec2(d, 0.0)) - detail_surface(at - vec2(d, 0.0)),
+			detail_surface(at + vec2(0.0, d)) - detail_surface(at - vec2(0.0, d))
+		) * (1.0 - smoothstep(0.8, 3.0, pixel_m / detail_cell)) / detail_cell;
+		NORMAL = normalize(NORMAL - (VIEW_MATRIX * vec4(gradient.x, 0.0, gradient.y, 0.0)).xyz);
 	}
 	// Изолинии высоты на самой треугольной поверхности (через 5 см).
 	if (depth_lines) {
