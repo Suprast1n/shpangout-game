@@ -143,6 +143,7 @@ pub struct ShipWorld {
     pub telegraph: Option<[f64; 3]>,
     pub port_trial: Option<PortTrial>,
     pub free_quay: Option<super::FreeQuay>,
+    pub coastal_land: Option<super::CoastalLand>,
     pub bar_trial: Option<super::BarTrial>,
     pub slam_monitor: Option<super::SlamMonitor>,
     pub slam_loads: Option<super::SlamLoads>,
@@ -265,6 +266,7 @@ impl ShipWorld {
             telegraph: None,
             port_trial: None,
             free_quay: None,
+            coastal_land: None,
             bar_trial: None,
             slam_monitor: None,
             slam_loads: None,
@@ -362,6 +364,7 @@ impl ShipWorld {
             telegraph: None,
             port_trial: None,
             free_quay: None,
+            coastal_land: None,
             bar_trial: None,
             slam_monitor: None,
             slam_loads: None,
@@ -1218,6 +1221,14 @@ impl ShipWorld {
         })
     }
 
+    pub fn set_coastal_land(&mut self, shores: &[Vec<[f64; 2]>]) -> bool {
+        if self.coastal_land.is_some() || self.port_trial.is_some() {
+            return false;
+        }
+        self.coastal_land = super::CoastalLand::new(&self.hull, shores);
+        self.coastal_land.is_some()
+    }
+
     pub fn set_free_quay(&mut self, edge: &[[f64; 2]]) -> bool {
         if self.free_quay.is_some() || self.port_trial.is_some() {
             return false;
@@ -1452,6 +1463,11 @@ impl ShipWorld {
             force += f;
             torque += m;
         }
+        if let Some(land) = &self.coastal_land {
+            let c = land.contact(&self.body, self.origin_world());
+            force += c.force;
+            torque.z += c.yaw;
+        }
         if let Some(quay) = &self.free_quay {
             let c = quay.contact(&self.body, self.origin_world());
             force += c.force;
@@ -1611,6 +1627,12 @@ impl ShipWorld {
         }
         if let Some(loads) = &self.slam_loads {
             loads.hash_into(|v| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            });
+        }
+        if let Some(land) = &self.coastal_land {
+            land.hash_into(|v| {
                 h ^= v;
                 h = h.wrapping_mul(0x100000001b3);
             });

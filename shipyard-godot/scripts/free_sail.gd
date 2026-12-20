@@ -90,16 +90,15 @@ func update_area(ship_position: Vector3,length: float,coast: float) -> void:
 	open_water=ship_position.x<coast-maxf(45.0,length*1.1)
 
 
-func follow_ocean(ocean: MeshInstance3D, focus: Vector3) -> void:
+func follow_ocean(ocean: MeshInstance3D, focus: Vector3, near_window: Vector2) -> void:
 	# Сетка держится вокруг камеры/судна без края моря посреди курса.
 	# Сдвиг всегда на целое число ячеек; фаза считается в мировых осях.
-	var plane := ocean.mesh as PlaneMesh
-	var size := plane.size
+	var size := near_window
 	var center := Vector2(ocean.position.x,ocean.position.z)
 	var at := Vector2(focus.x,focus.z)
 	if (at-center).abs().x<size.x*0.21 and (at-center).abs().y<size.y*0.21:
 		return
-	var cell := size/Vector2(plane.subdivide_width+1,plane.subdivide_depth+1)
+	var cell := size/200.0
 	var step := cell*16.0
 	var next := at.snapped(step)
 	ocean.position=Vector3(next.x,ocean.position.y,next.y)

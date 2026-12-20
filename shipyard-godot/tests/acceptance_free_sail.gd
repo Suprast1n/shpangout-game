@@ -45,6 +45,31 @@ func run() -> void:
 	check(TrialSession.blueprint==design and not trial.ship.can_process(),"own hull waits on the slipway")
 	check(trial.harbor==null and trial.bar_trial==null and trial.ship.port_trial_report()=="{}",
 		"no scored route or harbor boundaries from the port trial")
+	key(trial,KEY_M)
+	check(trial.nautical_chart.visible and trial.ship.has_coastal_land(),"chart and district use the same free scene")
+	var chart = trial.nautical_chart
+	var region = trial.coastal_region
+	var far_port: Vector2=region.landmarks[2].point
+	check(region.polygons[1][0].y==far_port.y and
+		chart.unproject(chart.project(far_port)).is_equal_approx(far_port),
+		"map pin, rendered shore and simulation use the same coast coordinates")
+	var place := InputEventMouseButton.new()
+	place.position=chart.project(far_port)
+	place.button_index=MOUSE_BUTTON_LEFT
+	place.pressed=true
+	chart._gui_input(place)
+	check(chart.marker.is_equal_approx(far_port) and not trial.ship.can_process(),
+		"a click places an optional point without starting the ship or recording an order")
+	var cursor := Vector2(510,290)
+	var world_cursor: Vector2=chart.unproject(cursor)
+	var wheel := InputEventMouseButton.new()
+	wheel.button_index=MOUSE_BUTTON_WHEEL_UP
+	wheel.pressed=true
+	wheel.position=cursor
+	chart._gui_input(wheel)
+	check(chart.unproject(cursor).is_equal_approx(world_cursor),"chart zoom keeps the same point under the cursor")
+	key(trial,KEY_ESCAPE)
+	check(not chart.visible and trial.slipway.phase==0,"closing map does not start the launch")
 	var slip=trial.slipway
 	var berth: Vector3=trial.free_sail.quay
 	var coast: float=slip.coast_x
@@ -92,14 +117,17 @@ func run() -> void:
 	check(trial.free_sail!=null and trial.slipway.phase==2 and not trial.ship.can_process(),
 		"reload paused and afloat, not back on the launch ramp")
 	if trial.free_sail:
+		check(trial.ship.has_coastal_land() and trial.coastal_region.landmarks[2].point.is_equal_approx(far_port),
+			"reloaded voyage retains the same district and chart location")
 		check(trial.ship.state_hash()==hash_before and trial.hull.global_position.is_equal_approx(pos)
 			and trial.free_sail.quay.is_equal_approx(berth) and is_equal_approx(trial.slipway.coast_x,coast),
 			"position, exact physics state and original shore survive reload")
 		var water: MeshInstance3D=trial.ocean
 		var far := Vector3(pos.x-3000.0,0,pos.z+2000.0)
-		trial.free_sail.follow_ocean(water,far)
-		check(absf(water.position.x-far.x)<water.mesh.size.x*0.15 and
-			absf(water.position.z-far.z)<water.mesh.size.y*0.15,"the water surface follows a distant position")
+		var window: Vector2=trial.coastal_region.near_window
+		trial.free_sail.follow_ocean(water,far,window)
+		check(absf(water.position.x-far.x)<window.x*0.15 and
+			absf(water.position.z-far.z)<window.y*0.15,"the water surface follows a distant position")
 	key(trial,KEY_F11)
 	await tree.scene_changed
 	check(tree.current_scene.scene_file_path==TrialSession.EDITOR,"F11 returns to the editor")

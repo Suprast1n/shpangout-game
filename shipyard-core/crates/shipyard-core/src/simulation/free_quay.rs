@@ -34,6 +34,12 @@ impl FreeQuay {
         }) {
             return None;
         }
+        let outline = Self::hull_outline(hull);
+        let radius = outline.iter().map(Vec3::norm).fold(0., f64::max);
+        Some(Self { edge, outline, radius })
+    }
+
+    pub(super) fn hull_outline(hull: &Hull) -> Vec<Vec3> {
         let mut outline = Vec::new();
         let stride = hull.frames.len().div_ceil(48).max(1);
         let mut previous: Option<[Vec3; 2]> = None;
@@ -53,8 +59,7 @@ impl FreeQuay {
             outline.extend(section);
             previous = Some(section);
         }
-        let radius = outline.iter().map(Vec3::norm).fold(0., f64::max);
-        Some(Self { edge, outline, radius })
+        outline
     }
 
     pub fn contact(&self, body: &RigidBody6, origin: Vec3) -> QuayContact {

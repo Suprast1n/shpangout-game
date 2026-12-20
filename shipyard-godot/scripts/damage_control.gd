@@ -26,6 +26,10 @@ const Slipway := preload("res://scripts/slipway.gd")
 const WorkbenchStage := preload("res://scripts/bench/stage.gd")
 var slipway: Slipway
 var free_sail: Node3D
+var sea_material: ShaderMaterial
+var coastal_region: Node3D
+var nautical_chart: Control
+var chart_previous_mouse := Input.MOUSE_MODE_VISIBLE
 var harbor: Node3D
 var bar_trial: Node3D
 var _storm_bar := false
@@ -90,9 +94,11 @@ func _ready() -> void:
 	_trial_thrust=ship.trial_thrust_limit()
 	# Настройки моря и глубины принадлежат только этому запуску.
 	ocean.mesh = ocean.mesh.duplicate()
-	ocean.mesh.material = ocean.mesh.material.duplicate()
+	sea_material = ocean.mesh.material.duplicate()
+	ocean.mesh.material=sea_material
+	ocean.material_override=sea_material
 	add_child(slam_spray)
-	slam_spray.setup(ocean.mesh.material)
+	slam_spray.setup(sea_material)
 	hull.add_child(blocks)
 	hull.add_child(fittings)
 	legacy_hull_skin=hull.material_override
@@ -123,15 +129,15 @@ func _ready() -> void:
 	inside.setup(self,flood_plan.panels)
 	var rings := LoftVolume.rings_for(design,hull.mesh,MESH_SAMPLES)
 	has_loft_mask=not rings.is_empty()
-	var materials: Array[ShaderMaterial] = [ocean.mesh.material,inside.water]
+	var materials: Array[ShaderMaterial] = [sea_material,inside.water]
 	LoftVolume.bind(rings,materials)
 	if not design.is_empty():
 		# Запасной вариант только для блочного корпуса, у которого нет лофта.
 		if not has_loft_mask:
 			sea_mask.build(ship.flood_render_boxes())
 		_sync_sea_mask(true)
-	wake.setup(rings,Slipway.design_bounds(design,hull.mesh),ocean.mesh.material,hull.global_transform)
-	bow_wave.setup(ocean.mesh.material,wake)
+	wake.setup(rings,Slipway.design_bounds(design,hull.mesh),sea_material,hull.global_transform)
+	bow_wave.setup(sea_material,wake)
 	inside.show_outside_surface(design.get("lofted_shell",false) or design.get("block_hull",false))
 	if design.has("workbench"):
 		var spans := preload("res://scripts/bench/span_mesh.gd").new()
@@ -236,9 +242,9 @@ func _setup_harbor(report: Dictionary) -> void:
 	camera.pitch=0.56
 	var size:=maxf(512.0,10.5*length+120.0)
 	ocean.mesh.size=Vector2(size,size)
-	ocean.mesh.material.set_shader_parameter("yard_ripple",true)
-	ocean.mesh.material.set_shader_parameter("deep_color",Color(0.026,0.091,0.131))
-	ocean.mesh.material.set_shader_parameter("shallow_color",Color(0.07,0.20,0.22))
+	sea_material.set_shader_parameter("yard_ripple",true)
+	sea_material.set_shader_parameter("deep_color",Color(0.026,0.091,0.131))
+	sea_material.set_shader_parameter("shallow_color",Color(0.07,0.20,0.22))
 	_update_hud()
 
 
@@ -293,13 +299,39 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 	camera.pitch=0.39
 	var sea_size := maxf(512.0,2.4*(slipway.travel_m+camera.max_distance+box.size.x))
 	ocean.mesh.size=Vector2(sea_size,sea_size)
-	ocean.mesh.material.set_shader_parameter("yard_ripple",true)
-	ocean.mesh.material.set_shader_parameter("wake_coast",slipway.coast_x)
-	ocean.mesh.material.set_shader_parameter("deep_color",Color(0.035,0.105,0.11))
-	ocean.mesh.material.set_shader_parameter("shallow_color",Color(0.085,0.18,0.18))
+	sea_material.set_shader_parameter("yard_ripple",true)
+	sea_material.set_shader_parameter("wake_coast",slipway.coast_x)
+	sea_material.set_shader_parameter("deep_color",Color(0.035,0.105,0.11))
+	sea_material.set_shader_parameter("shallow_color",Color(0.085,0.18,0.18))
 	river_camera=Camera3D.new()
 	river_camera.name="RiverCamera"
 	river_camera.far=camera.far
+	if free_sail:
+		coastal_region=preload("res://scripts/coastal_region.gd").new()
+		coastal_region.name="CoastalRegion"
+		add_child(coastal_region)
+		coastal_region.build(slipway.coast_x,slipway.riverbank.walk_shore,free_sail.quay)
+		if not ship.has_coastal_land() and not ship.set_coastal_land(coastal_region.physics_json()):
+			push_warning("Берег района не подключён к модели контакта.")
+		ocean.mesh=coastal_region.ocean_mesh(Vector2(sea_size,sea_size))
+		camera.far=maxf(camera.far,6200.)
+		river_camera.far=camera.far
+		slipway.walk.view.far=maxf(slipway.walk.view.far,6200.)
+		onboard.view.far=maxf(onboard.view.far,6200.)
+		var layer := CanvasLayer.new()
+		layer.layer=6
+		add_child(layer)
+		nautical_chart=preload("res://scripts/coastal_chart.gd").new()
+		nautical_chart.name="NauticalChart"
+		layer.add_child(nautical_chart)
+		nautical_chart.setup(coastal_region)
+		nautical_chart.close_requested.connect(_toggle_chart.bind(false))
+		var chart_button := Button.new()
+		chart_button.text="Морская карта · M"
+		chart_button.focus_mode=Control.FOCUS_NONE
+		chart_button.pressed.connect(_toggle_chart.bind(true))
+		_trial_column.add_child(chart_button)
+		slipway.status.text+=" · M — карта"
 	add_child(river_camera)
 	var length := maxf(box.size.x,4.0)
 	var base := slipway.rest_world.origin
@@ -317,7 +349,20 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 	_sync_sea_mask()
 	if resuming:
 		_hand_off_slipway()
-		free_sail.follow_ocean(ocean,hull.global_position)
+		free_sail.follow_ocean(ocean,hull.global_position,coastal_region.near_window)
+
+
+func _toggle_chart(open: bool) -> void:
+	if not nautical_chart or nautical_chart.visible==open:
+		return
+	if open:
+		chart_previous_mouse=Input.mouse_mode
+		Input.mouse_mode=Input.MOUSE_MODE_VISIBLE
+		nautical_chart.track(hull.global_transform)
+	else:
+		Input.mouse_mode=chart_previous_mouse
+		nautical_chart.drag=false
+	nautical_chart.visible=open
 
 
 func _free_sail_instruments(detailed: bool) -> void:
@@ -432,7 +477,7 @@ func _start_new() -> bool:
 	return true
 
 func _sync_sea_mask(bind: bool = false) -> void:
-	var mat := ocean.mesh.material as ShaderMaterial
+	var mat := sea_material as ShaderMaterial
 	if ship.is_broken():
 		mat.set_shader_parameter("loft_frames",0)
 	if bind and sea_mask.count > 0:
@@ -469,7 +514,7 @@ func _sync_bow_wave() -> void:
 
 
 func _sync_prop_foam() -> void:
-	var mat := ocean.mesh.material as ShaderMaterial
+	var mat := sea_material as ShaderMaterial
 	var prop: PackedFloat64Array=ship.propeller_report()
 	if prop.size()<10 or prop[5]<0.008:
 		if _prop_visual:
@@ -502,6 +547,8 @@ func _process(delta: float) -> void:
 		blocks.spin_drives(ship.installed_drive_report(),delta)
 	if river_camera and river_camera.current:
 		_aim_river_camera()
+	if nautical_chart and nautical_chart.visible:
+		nautical_chart.track(hull.global_transform)
 	if slipway and slipway.phase!=Slipway.Phase.AFLOAT:
 		if has_loft_mask or sea_mask.count > 0:
 			_sync_sea_mask()
@@ -526,9 +573,9 @@ func _process(delta: float) -> void:
 		var visual_focus := hull.global_position
 		if slipway.walk.active or river_camera.current:
 			visual_focus=get_viewport().get_camera_3d().global_position
-		free_sail.follow_ocean(ocean,visual_focus)
+		free_sail.follow_ocean(ocean,visual_focus,coastal_region.near_window)
 	var visual_time: float = ship.simulation_time()
-	ocean.mesh.material.set_shader_parameter("sim_time", visual_time)
+	sea_material.set_shader_parameter("sim_time", visual_time)
 	slam_spray.sync(ship.slam_visual_events(),visual_time,inside.button.button_pressed or ship.is_broken())
 	inside.refresh()
 	_hud_accum += delta
@@ -540,8 +587,9 @@ func _process(delta: float) -> void:
 func _physics_process(_delta: float) -> void:
 	if not ship.can_process():
 		return
-	var helm_keys := not onboard.active and not (slipway and slipway.walk.active)
-	var roam_helm := free_sail!=null and not slipway.walk.active
+	var chart_open := nautical_chart!=null and nautical_chart.visible
+	var helm_keys := not chart_open and not onboard.active and not (slipway and slipway.walk.active)
+	var roam_helm := not chart_open and free_sail!=null and not slipway.walk.active
 	var thrust := float(free_sail.order())*_trial_thrust if free_sail else 0.0
 	if helm_keys and Input.is_physical_key_pressed(KEY_W):
 		thrust = _trial_thrust
@@ -574,6 +622,15 @@ func _walk_toggle() -> void:
 		onboard.request_start()
 
 func _unhandled_input(event: InputEvent) -> void:
+	if nautical_chart:
+		if event is InputEventKey and event.pressed and not event.echo:
+			if event.physical_keycode==KEY_M or event.keycode==KEY_M or (
+				nautical_chart.visible and event.keycode==KEY_ESCAPE):
+				_toggle_chart(not nautical_chart.visible)
+				get_viewport().set_input_as_handled()
+				return
+		if nautical_chart.visible:
+			return
 	if slipway:
 		if event is InputEventKey and event.pressed and not event.echo:
 			if event.physical_keycode==KEY_G or event.keycode==KEY_G:
@@ -837,7 +894,7 @@ func _uniforms(values: PackedFloat32Array) -> PackedVector4Array:
 
 func _sync_ocean() -> void:
 	var p: PackedFloat64Array = ship.wave_params()
-	var mat := ocean.mesh.material as ShaderMaterial
+	var mat := sea_material as ShaderMaterial
 	var count: int = ship.wave_count()
 	_spectral = count > 0
 	var settings: Dictionary=JSON.parse_string(ship.active_weather())
@@ -1434,13 +1491,13 @@ func _load_weak_demo() -> void:
 	inside.original=legacy_hull_skin
 	skin_steel=null
 	has_loft_mask=false
-	ocean.mesh.material.set_shader_parameter("loft_frames",0)
+	sea_material.set_shader_parameter("loft_frames",0)
 	inside.water.set_shader_parameter("loft_frames",0)
 	sea_mask.build(PackedVector3Array())
 	_sync_sea_mask()
 	_sync_ocean()
 	hull.mesh = ship.build_mesh(MESH_SAMPLES)
-	wake.setup([],hull.get_aabb(),ocean.mesh.material,hull.global_transform)
+	wake.setup([],hull.get_aabb(),sea_material,hull.global_transform)
 	hull.visible = true
 	_clear_debris()
 	_open_count = -1

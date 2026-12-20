@@ -50,6 +50,7 @@ pub enum ReplayInput {
     PortCurrent { vx: f64, vy: f64 },
     PortMooring { end: usize, secure: bool },
     FreeQuay(Vec<[f64; 2]>),
+    CoastalLand(Vec<Vec<[f64; 2]>>),
 }
 
 /// Вход, привязанный к тику (подаётся ДО шага с этим номером, 0-based).
@@ -118,6 +119,7 @@ impl ReplayInput {
             ReplayInput::PortCurrent { vx, vy } => return world.set_port_current(*vx, *vy),
             ReplayInput::PortMooring { end, secure } => return world.set_port_mooring(*end, *secure),
             ReplayInput::FreeQuay(edge) => return world.set_free_quay(edge),
+            ReplayInput::CoastalLand(shores) => return world.set_coastal_land(shores),
         }
         true
     }

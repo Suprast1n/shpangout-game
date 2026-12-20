@@ -73,6 +73,21 @@ fn main() {
     };
 
     {
+        let w = ShipWorld::at_equilibrium(
+            barge(), MassProperties::new(mass(), KG), RHO_SEAWATER, 1. / 120., RULE,
+        ).expect("равновесие баржи");
+        let land = shipyard_core::simulation::CoastalLand::new(
+            &w.hull, &[vec![[10.25,-8.],[20.25,-8.],[20.25,8.],[10.25,8.]]],
+        ).expect("район");
+        // До западной грани 25 см от носа; восточная грань действует в другую сторону.
+        let origin=w.origin_world();
+        add("Берег", "Сжатие на 20 см у западной грани", "Н",
+            -land.contact(&w.body,origin).force.x,184_500.,1e-6);
+        add("Берег", "Сжатие на 20 см у восточной грани", "Н",
+            land.contact(&w.body,origin+hydrostatics::Vec3::x()*30.50).force.x,184_500.,1e-6);
+    }
+
+    {
         use shipyard_core::hydrostatics::Vec3;
         let mut w = ShipWorld::at_equilibrium(
             barge(), MassProperties::new(mass(), KG), RHO_SEAWATER, 1. / 120., RULE,
