@@ -45,7 +45,7 @@ func run() -> void:
 	lab.foam.set_pressed_no_signal(false)
 	for speed_id in [3,4]:
 		for mode_id in [0,2]:
-			lab.mode.select(mode_id)
+			lab.mode.select(int(mode_id==2))
 			lab.speed.select(speed_id)
 			lab.restart()
 			check(ship.detailed_water() == (mode_id == 2), "Режим")

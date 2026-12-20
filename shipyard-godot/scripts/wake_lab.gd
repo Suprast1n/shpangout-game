@@ -1,5 +1,5 @@
 extends Node3D
-## Одинаковая буксировочная программа для обоих вариантов воды.
+## Одна буксировочная программа для двух разрешений общей воды.
 const SeaOptics := preload("res://scripts/sea_optics.gd")
 const Volume := preload("res://scripts/loft_volume.gd")
 const DESIGN := "res://blueprints/cargo_steamer.json"
@@ -7,9 +7,6 @@ const DESIGN := "res://blueprints/cargo_steamer.json"
 @onready var mat: ShaderMaterial = $Ocean.mesh.material
 @onready var camera: Camera3D = $Camera
 var patch := preload("res://scripts/coupled_water.gd").new()
-var wake := preload("res://scripts/hull_wake.gd").new()
-var bow := preload("res://scripts/bow_wave.gd").new()
-var old := preload("res://scripts/reactive_water.gd").new()
 var spray := preload("res://scripts/slam_spray.gd").new()
 var mode := OptionButton.new()
 var depth := OptionButton.new()
@@ -94,7 +91,7 @@ func _controls() -> void:
 	var bottom := HBoxContainer.new()
 	layout.add_child(top)
 	layout.add_child(bottom)
-	_choices(mode,["Новая вода","Старая вода","Детальная вода · проба"])
+	_choices(mode,["Общая вода","Мелкая сетка у борта"])
 	_choices(depth,["Глубина 200 м","Мелководье 8 м"])
 	_choices(speed,["Ход 6 → 10 м/с","Ход 6 м/с","Ход 10 м/с","Ход 3 уз","Ход 6 уз"])
 	view.add_item("Оба судна")
@@ -141,10 +138,8 @@ func restart() -> void:
 	if not ship.load_design(design_json):
 		push_error(ship.last_error())
 		return
-	if mode.selected == 2:
-		ship.set_detailed_water(true)
-	else:
-		ship.set_coupled_water(mode.selected == 0)
+	ship.set_coupled_water(true)
+	ship.set_detailed_water(mode.selected == 1)
 	if not ship.start_wake_run([200.0,8.0][depth.selected],[0.0,6.0,10.0,3.0*1852.0/3600.0,6.0*1852.0/3600.0][speed.selected]):
 		push_error("Не удалось запустить проход")
 		return
@@ -160,10 +155,6 @@ func restart() -> void:
 	mat.set_shader_parameter("water_turbidity",0.22 if depth.selected == 1 else 0.0)
 	mat.set_shader_parameter("wind_chop",0.76 if storm.button_pressed else 0.0)
 	mat.set_shader_parameter("wave_count",ship.wave_count())
-	wake.setup(rings,$Ship/Hull.get_aabb(),mat,ship.global_transform)
-	bow.setup(mat,wake)
-	old = preload("res://scripts/reactive_water.gd").new()
-	old.setup(mat,wake.rings,136.4)
 	sync_view(0.0)
 
 func _process(delta: float) -> void:
@@ -176,7 +167,7 @@ func _process(delta: float) -> void:
 		remainder -= ticks
 		sync_view(ticks/120.0)
 
-func sync_view(dt: float) -> void:
+func sync_view(_dt: float) -> void:
 	var time: float = ship.simulation_time()
 	var v: PackedFloat64Array = ship.wake_observations()
 	$Barge.transform = ship.receiver_pose()
@@ -184,12 +175,7 @@ func sync_view(dt: float) -> void:
 	mat.set_shader_parameter("depth_lines",lines.button_pressed)
 	mat.set_shader_parameter("ship_world_to_local",ship.global_transform.affine_inverse())
 	mat.set_shader_parameter("sim_time",time)
-	if ship.coupled_water():
-		patch.publish(ship,mat)
-	else:
-		wake.follow(ship.global_transform,dt,true,1e6)
-		bow.sync(ship.global_transform,v[5],time,true,1e6)
-		old.follow(ship.global_transform,dt,true,1e6,Vector2.ZERO)
+	patch.publish(ship,mat)
 	spray.sync(ship.slam_visual_events(),time,not foam.button_pressed)
 	var arrival := "—" if v[0]<0.0 else "%.2f с" % v[0]
 	readout.text = "Пароход 136 м    %05.1f с    %.2f м/с    курс %03.0f°     крен %+.2f°" % [time,v[5],rad_to_deg(v[8]),v[9]]

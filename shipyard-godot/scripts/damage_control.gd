@@ -465,11 +465,10 @@ func _water_controls() -> void:
 	var row := HBoxContainer.new()
 	_trial_column.add_child(row)
 	water_choice = OptionButton.new()
-	water_choice.add_item("Старая вода")
-	water_choice.add_item("Новая вода")
-	water_choice.add_item("Детальная вода · проба")
+	water_choice.add_item("Вода · обычная сетка")
+	water_choice.add_item("Вода · мелкая сетка у борта")
 	water_choice.focus_mode = Control.FOCUS_NONE
-	water_choice.tooltip_text = "Новая вода: общий след. Детальная вода: дополнительная волна у борта; дальний след сохраняется."
+	water_choice.tooltip_text = "Мелкая сетка уточняет волну у борта. Дальний след сохраняется."
 	row.add_child(water_choice)
 	water_foam = CheckButton.new()
 	water_foam.text = "Пена"
@@ -477,30 +476,21 @@ func _water_controls() -> void:
 	water_foam.button_pressed = true
 	row.add_child(water_foam)
 	water_foam.toggled.connect(func(on): sea_material.set_shader_parameter("show_foam",on))
-	water_choice.select(2 if ship.detailed_water() else int(ship.coupled_water()))
-	water_choice.item_selected.connect(_change_water)
-	if ship.coupled_water():
+	# Рейсы до появления общего поля продолжаются на своём решателе.
+	# Автоматическое включение изменило бы хеш уже при загрузке.
+	water_choice.visible = ship.coupled_water()
+	if water_choice.visible:
+		water_choice.select(int(ship.detailed_water()))
+		water_choice.item_selected.connect(_change_water)
 		_change_water(water_choice.selected)
 
 
 func _change_water(index: int) -> void:
-	var enabled := index != 0
-	if index == 2:
-		ship.set_detailed_water(true)
-	else:
-		ship.set_detailed_water(false)
-		ship.set_coupled_water(enabled)
+	ship.set_detailed_water(index==1)
 	shared_water.clear(sea_material)
-	reactive_water.clear()
-	wake.follow(hull.global_transform,0.0,false)
-	if enabled:
-		shared_water.publish(ship,sea_material)
-	else:
-		# Возвращаем ссылку на 64×64 после использования общей текстуры.
-		reactive_water = preload("res://scripts/reactive_water.gd").new()
-		reactive_water.setup(sea_material,wake.rings,slipway.bounds.size.x)
+	shared_water.publish(ship,sea_material)
 	var window: Vector2 = coastal_region.near_window
-	ocean.mesh = coastal_region.ocean_mesh(window,clampi(ceili(window.x),200,512) if enabled else 200)
+	ocean.mesh = coastal_region.ocean_mesh(window,clampi(ceili(window.x),200,512))
 	_sync_ocean()
 
 
@@ -623,6 +613,11 @@ func _start_new() -> bool:
 	var cargo_json := "[]" if custom else FileAccess.get_file_as_string("res://blueprints/barge_cargo.json")
 	if not ship.attach_structure(cargo_json):
 		return false
+	# Только новый рейс или новая проба построенного судна. Неподвижный
+	# учебный стенд и кинематический спуск не используют поле движения.
+	if custom and (TrialSession.free_sail or not TrialSession.start_slipway):
+		if not ship.set_coupled_water(true):
+			return false
 	# Offshore test: head seas. On the bar, following seas let small
 	# boats with the stock trial drive make headway under their own power.
 	if TrialSession.start_storm:
@@ -727,7 +722,8 @@ func _process(delta: float) -> void:
 		skip_ticks-=ship.advance_ticks_budgeted(mini(skip_ticks,240),5000)
 		if skip_ticks==0:
 			_update_hud()
-	_sync_bow_wave()
+	if not ship.coupled_water():
+		_sync_bow_wave()
 	# Fast-forward advances the visible hull inside this callback. Bind the
 	# ocean cutout afterwards so it never remains at the previous pose.
 	if has_loft_mask or sea_mask.count > 0:
@@ -1104,6 +1100,9 @@ func _uniforms(values: PackedFloat32Array) -> PackedVector4Array:
 	return packed
 
 func _sync_ocean() -> void:
+	# При возврате на учебный стенд сбрасываем оставшуюся карту рейса.
+	if not ship.coupled_water() and shared_water.texture != null:
+		shared_water.clear(sea_material)
 	var p: PackedFloat64Array = ship.wave_params()
 	var mat := sea_material as ShaderMaterial
 	var count: int = ship.wave_count()

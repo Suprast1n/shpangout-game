@@ -24,6 +24,24 @@ func key(scene: Node, code: Key) -> void:
 func run() -> void:
 	var tree := get_tree()
 	tree.current_scene=null
+	var legacy := OS.get_environment("LEGACY_VOYAGE")
+	if not legacy.is_empty():
+		TrialSession.save_path = legacy
+		if TrialSession.resume_trial()!=OK:
+			tree.quit(1)
+			return
+		await tree.scene_changed
+		var loaded = tree.current_scene
+		check(not loaded.ship.coupled_water() and not loaded.water_choice.visible,"загружена старая модель")
+		check(JSON.parse_string(loaded.ship.replay_verify()).ok,"повтор старого рейса")
+		var stamp: String = loaded.ship.state_hash()
+		loaded.ship.advance_ticks(120)
+		var next: String = loaded.ship.state_hash()
+		print("LEGACY ",stamp," -> ",next)
+		var expected := OS.get_environment("WATER_HASHES")
+		check(expected.is_empty() or expected==stamp+","+next,"хеши старой сборки")
+		tree.quit(0 if ok else 1)
+		return
 	TrialSession.save_path=SAVE
 	tree.change_scene_to_file(TrialSession.EDITOR)
 	await tree.scene_changed
@@ -208,12 +226,11 @@ func run() -> void:
 	check(trial.free_sail.order()==0.0,"End stops propulsion while on deck")
 	trial.onboard.stop()
 	key(trial,KEY_P)
-	check(not trial.ship.coupled_water(),"legacy default")
-	# Старый декоративный след мог оставаться от хода перед переключением.
-	trial.wake.strength=0.65
-	trial.sea_material.set_shader_parameter("wake_strength",0.65)
+	check(trial.ship.coupled_water() and not trial.ship.detailed_water()
+		and trial.water_choice.item_count==2,"общая вода по умолчанию")
 	trial.water_choice.select(1)
 	trial.water_choice.item_selected.emit(1)
+	check(trial.ship.detailed_water(),"добавили мелкую сетку")
 	trial.ship.advance_ticks(311)
 	trial._process(0.0)
 	check(trial.ship.coupled_water() and Array(trial.ship.local_heights()).max()>0.0
@@ -263,8 +280,9 @@ func run() -> void:
 			and trial.sea_material.get_shader_parameter("coupled_water"),"wake and view on reload")
 		trial.water_choice.select(0)
 		trial.water_choice.item_selected.emit(0)
-		check(not trial.ship.coupled_water() and not trial.sea_material.get_shader_parameter("coupled_water")
-			and trial.sea_material.get_shader_parameter("reactive_side")==64.0,"back to legacy water")
+		check(trial.ship.coupled_water() and not trial.ship.detailed_water()
+			and trial.ship.local_heights()==levels and trial.sea_material.get_shader_parameter("coupled_water"),
+			"отключение детализации не стирает след")
 		var water: MeshInstance3D=trial.ocean
 		var far := Vector3(pos.x-3000.0,0,pos.z+2000.0)
 		var window: Vector2=trial.coastal_region.near_window

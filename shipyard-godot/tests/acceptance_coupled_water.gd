@@ -34,19 +34,23 @@ func run() -> void:
 		trace = FileAccess.open(directory.path_join("probes.csv"),FileAccess.WRITE)
 		trace.store_line("water,depth_m,setting_m_s,t_s,speed_m_s,yaw_rad,eta_m,heel_deg,ship_heel_deg")
 	for run_case in [[0,0,0],[0,1,0],[0,0,1],[0,0,2],[0,1,1],[0,1,2],[1,0,0]]:
-		lab.mode.select(run_case[0])
+		lab.mode.select(0)
 		lab.depth.select(run_case[1])
 		lab.speed.select(run_case[2])
-		lab.restart()
+		if run_case[0]:
+			# Контрольный опыт старой библиотеки без возбуждения второго судна.
+			check(ship.load_design(lab.design_json) and ship.start_wake_run(200.,0.),"Контроль")
+		else:
+			lab.restart()
 		var name_id := ("old" if run_case[0] else ("shallow" if run_case[1] else "deep"))
 		for i in 420:
 			ship.advance_ticks(12)
 			if trace:
 				var v: PackedFloat64Array = ship.wake_observations()
 				trace.store_line("%s,%d,%d,%.1f,%.5f,%.7f,%.7f,%.7f,%.7f" % [name_id,v[6],v[7],ship.simulation_time(),v[5],v[8],v[3],v[4],v[9]])
-			if run_case[0] or i in [179,319,419]:
+			if not run_case[0] and i in [179,319,419]:
 				lab.sync_view(0.1)
-			if run_case[2]==0 and i in [179,319,419]:
+			if not run_case[0] and run_case[2]==0 and i in [179,319,419]:
 				await capture(name_id+str((i+1)/10))
 				if i in [179,319]:
 					lab.lines.button_pressed = true
