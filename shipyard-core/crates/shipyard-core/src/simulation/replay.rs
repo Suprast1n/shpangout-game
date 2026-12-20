@@ -56,6 +56,8 @@ pub enum ReplayInput {
     CoastalDepth(super::DepthChart),
     CoastalCurrent(super::CurrentChart),
     TrafficWake(super::TrafficWake),
+    Strait(super::StraitSpec),
+    StraitOrder(super::StraitOrder),
     CapeBerth([f64; 2]),
     CapeMooring { end: usize, secure: bool },
 }
@@ -135,6 +137,8 @@ impl ReplayInput {
             ReplayInput::CoastalDepth(chart) => return world.set_coastal_depth(*chart),
             ReplayInput::CoastalCurrent(chart) => return world.set_coastal_current(*chart),
             ReplayInput::TrafficWake(route) => return world.set_traffic_wake(*route),
+            ReplayInput::Strait(spec) => return world.set_strait(spec.clone()),
+            ReplayInput::StraitOrder(order) => return world.order_strait(*order),
             ReplayInput::CapeBerth(center) => return world.set_cape_berth(*center),
             ReplayInput::CapeMooring { end, secure } => return world.set_cape_mooring(*end, *secure),
         }

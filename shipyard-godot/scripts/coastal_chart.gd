@@ -12,6 +12,7 @@ var local_center := Vector2.ZERO
 var local_zoom := 0.30
 var chart_button := Button.new()
 var routes_button := CheckButton.new()
+var strait_button := Button.new()
 var marker_name := ""
 var center := Vector2.ZERO
 var zoom := 0.30
@@ -51,6 +52,16 @@ func setup(source: Node, ocean: Node) -> void:
 	routes_button.offset_left=-475.
 	routes_button.offset_right=-379.
 	routes_button.hide()
+	strait_button.text="Пролив"
+	strait_button.focus_mode=Control.FOCUS_NONE
+	add_child(strait_button)
+	strait_button.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	strait_button.offset_left=-475.
+	strait_button.offset_right=-379.
+	strait_button.offset_top=23.
+	strait_button.offset_bottom=64.
+	strait_button.visible=region.strait_enabled
+	strait_button.pressed.connect(_focus_strait)
 	chart_button.pressed.connect(func():show_world(not world_view))
 	routes_button.toggled.connect(func(_value: bool):queue_redraw())
 	close_button.pressed.connect(func():close_requested.emit())
@@ -74,6 +85,17 @@ func show_world(on: bool) -> void:
 	world_view=on
 	chart_button.text="Район" if on else "Океан"
 	routes_button.visible=on
+	strait_button.visible=not on and region.strait_enabled
+	queue_redraw()
+
+
+func _focus_strait() -> void:
+	if not region.strait_enabled:
+		return
+	if world_view:
+		show_world(false)
+	center=Vector2(region.strait_ports[0].point).lerp(region.strait_ports[1].point,0.5)+Vector2(0.,-220.)
+	zoom=clampf(minf((size.x-90.)/3040.,(size.y-162.)/1070.),0.12,0.62)
 	queue_redraw()
 
 
@@ -116,6 +138,12 @@ func _gui_input(event: InputEvent) -> void:
 							marker=port.channel
 							marker_name=port.name+" · "+port.description
 							break
+					if not world_view and region.strait_enabled:
+						for port in region.strait_ports:
+							if project(port.point).distance_to(event.position)<13.0:
+								marker=port.approach
+								marker_name=port.name
+								break
 				MOUSE_BUTTON_RIGHT:
 					marker=null
 					marker_name=""
@@ -177,7 +205,9 @@ func _draw() -> void:
 			var w := font.get_string_size(m.label,HORIZONTAL_ALIGNMENT_LEFT,-1,16).x
 			draw_string(font,at-Vector2(w*0.5,0),m.label,HORIZONTAL_ALIGNMENT_LEFT,-1,16,Color("#2b4543"))
 	if not world_view and depth_ship:
-		_draw_depth(font)
+		_draw_depth(font,region.depth_patch,region.channel_marks)
+		if region.strait_enabled:
+			_draw_depth(font,region.strait_bank,region.strait_marks)
 	for shape in region.chart_land if not world_view else []:
 		var points := PackedVector2Array()
 		for p in shape:
@@ -187,6 +217,9 @@ func _draw() -> void:
 		draw_colored_polygon(points,Color("#a6aa87"))
 		points.append(points[0])
 		draw_polyline(points,Color("#dece99"),1.8,true)
+	if not world_view and region.strait_enabled:
+		_draw_strait(font)
+
 	if not world_view and current_ship:
 		_draw_current()
 	for m in region.landmarks if not world_view else [region.landmarks[0]]:
@@ -217,7 +250,7 @@ func _draw() -> void:
 	draw_colored_polygon(PackedVector2Array([boat+heading*13.,boat-heading*9.+side*7.,boat-heading*5.,boat-heading*9.-side*7.]),Color("#67e0f0"))
 	draw_rect(Rect2(Vector2.ZERO,Vector2(size.x,84.)),Color("#0d242e"))
 	draw_string(font,Vector2(27,39),"СЕВЕРНЫЙ ОКЕАН" if world_view else "ПРИБРЕЖНЫЙ РАЙОН",HORIZONTAL_ALIGNMENT_LEFT,-1,24,gold)
-	draw_string(font,Vector2(28,66),"Вестмарк  /  Остэрн   ·   ○ пассажирские порты   □ грузовые порты" if world_view else "Верфь  /  Седой мыс  /  Мысовой причал  ·  охра — банка, стрелки — течение",HORIZONTAL_ALIGNMENT_LEFT,-1,14,ink)
+	draw_string(font,Vector2(28,66),"Вестмарк  /  Остэрн   ·   ○ пассажирские порты   □ грузовые порты" if world_view else "Охра — мелководье  ·  стрелки — течение  ·  «Пролив» — обе трассы",HORIZONTAL_ALIGNMENT_LEFT,-1,14,ink)
 	var rose := Vector2(size.x-54.,116.)
 	draw_string(font,rose+Vector2(-5.,8.),"С",HORIZONTAL_ALIGNMENT_LEFT,-1,15,ink)
 	draw_colored_polygon(PackedVector2Array([rose-Vector2(0,24),rose+Vector2(5,-3),rose+Vector2(-5,-3)]),gold)
@@ -268,8 +301,7 @@ func _draw_current() -> void:
 				tip-way*5.0-side*2.8]),tint)
 
 
-func _draw_depth(font: Font) -> void:
-	var d: Dictionary=region.depth_patch
+func _draw_depth(font: Font,d: Dictionary,marks: Array[Vector2]) -> void:
 	var c:=Vector2(d.center[0],d.center[1])
 	var half:=Vector2(d.half[0],d.half[1])
 	var apron:=Vector2(d.apron[0],d.apron[1])
@@ -285,13 +317,27 @@ func _draw_depth(font: Font) -> void:
 	draw_rect(channel,Color("#28788e"))
 	draw_line(Vector2(channel.position.x,channel.get_center().y),
 		Vector2(channel.end.x,channel.get_center().y),Color("#8fd1de"),1.0,true)
-	for i in region.channel_marks.size():
-		var marker_pos:=project(region.channel_marks[i])
+	for i in marks.size():
+		var marker_pos:=project(marks[i])
 		draw_circle(marker_pos,3.8,Color("#ed6659") if i%2==0 else Color("#5ce5a0"),true,-1.0,true)
 	draw_string(font,project(c+Vector2(-56.,39.)),"Банка %.2f м" % d.depths[1],
 		HORIZONTAL_ALIGNMENT_LEFT,-1,14,Color("#f7d893"))
 	draw_string(font,project(Vector2(c.x-88.,zy))+Vector2(-1.,-9.),"Фарватер %.1f м" % d.depths[2],
 		HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("#bdeef4"))
+
+
+func _draw_strait(font: Font) -> void:
+	for route in region.strait_lines:
+		var pts: PackedVector2Array=route.points
+		var tint: Color=route.color
+		for i in range(1,pts.size()):
+			draw_dashed_line(project(pts[i-1]),project(pts[i]),tint,1.8,11.)
+		var mid:=project(pts[2].lerp(pts[3],0.5))+Vector2(-94.,-15.)
+		if Rect2(Vector2(15.,87.),size-Vector2(30.,148.)).has_point(mid):
+			var label: String="%s · %.1f миль"%[route.name,float(route.length)/1852.]
+			var width:=font.get_string_size(label,HORIZONTAL_ALIGNMENT_LEFT,-1,15).x
+			draw_rect(Rect2(mid+Vector2(-5.,-16.),Vector2(width+10.,21.)),Color("#14343e"))
+			draw_string(font,mid,label,HORIZONTAL_ALIGNMENT_LEFT,-1,15,tint)
 
 
 func _draw_shore(shape: PackedVector2Array,fill: Color) -> void:

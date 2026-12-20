@@ -148,6 +148,7 @@ pub struct ShipWorld {
     pub coastal_land: Option<super::CoastalLand>,
     pub coastal_atlas: Option<super::CoastalLand>,
     pub coastal_depth: Option<super::CoastalDepth>,
+    pub strait: Option<super::Strait>,
     pub coastal_current: Option<super::CurrentChart>,
     pub traffic_wake: Option<super::TrafficWake>,
     traffic_radius: f64,
@@ -278,6 +279,7 @@ impl ShipWorld {
             coastal_land: None,
             coastal_atlas: None,
             coastal_depth: None,
+            strait: None,
             coastal_current: None,
             traffic_wake: None,
             traffic_radius: 0.0,
@@ -386,6 +388,7 @@ impl ShipWorld {
             coastal_land: None,
             coastal_atlas: None,
             coastal_depth: None,
+            strait: None,
             coastal_current: None,
             traffic_wake: None,
             traffic_radius: 0.0,
@@ -1256,7 +1259,8 @@ impl ShipWorld {
         if self.plane_now().offset > model.top + 0.25 {
             return (Vec3::zeros(), Vec3::zeros());
         }
-        let v = self.wind_world - Vec3::new(self.body.velocity.x, self.body.velocity.y, 0.);
+        let wind = self.strait.as_ref().map_or(self.wind_world, |s| s.sheltered_wind(self.body.position,self.wind_world));
+        let v = wind - Vec3::new(self.body.velocity.x, self.body.velocity.y, 0.);
         let local = self.body.orientation.inverse_transform_vector(&v);
         let (mut air_force, mut air_moment) = (Vec3::zeros(), Vec3::zeros());
         // Проецируем каждую компоненту отдельно, чтобы момент точно
@@ -1599,6 +1603,17 @@ impl ShipWorld {
             force += c.force;
             torque.z += c.yaw;
         }
+        if self.strait.is_some() {
+            let origin = self.origin_world();
+            if let Some(strait) = self.strait.as_mut() {
+                let c = strait.land.contact(&self.body, origin);
+                force += c.force;
+                torque.z += c.yaw;
+                let (f, m) = strait.depth.step(&self.body, origin, self.water_level);
+                force += f;
+                torque += m;
+            }
+        }
         if self.coastal_depth.is_some() {
             let origin = self.origin_world();
             if let Some(depth) = self.coastal_depth.as_mut() {
@@ -1803,6 +1818,12 @@ impl ShipWorld {
         }
         if let Some(depth) = &self.coastal_depth {
             depth.hash_into(|v| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            });
+        }
+        if let Some(strait) = &self.strait {
+            strait.hash_into(|v| {
                 h ^= v;
                 h = h.wrapping_mul(0x100000001b3);
             });

@@ -24,6 +24,8 @@ mod rudder;
 mod session;
 mod slam_loads;
 mod slamming;
+mod strait;
+pub use strait::{Strait, StraitOrder, StraitSpec, StraitStage};
 pub mod traffic_wake;
 mod wave_drag;
 mod wave_side_load;

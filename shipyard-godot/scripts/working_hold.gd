@@ -18,6 +18,10 @@ var _stow := OptionButton.new()
 var _load := Button.new()
 var _move := Button.new()
 var _unload := Button.new()
+var _strait_hint := Label.new()
+var _strait_action := Button.new()
+var _strait_cancel := Button.new()
+var _strait_receipt := ""
 var _boxes := StaticBody3D.new()
 var _origin := {}
 var _destination := {}
@@ -66,6 +70,17 @@ func setup(vessel: Node, walker: Node, column: VBoxContainer, edge: PackedVector
 	_load.pressed.connect(_order.bind(0))
 	_move.pressed.connect(_order.bind(1))
 	_unload.pressed.connect(_deliver)
+	_strait_hint.name="StraitContract"
+	_strait_hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	_panel.add_child(_strait_hint)
+	_strait_action.name="StraitCargo"
+	_strait_cancel.name="CancelStraitCargo"
+	for node: Button in [_strait_action,_strait_cancel]:
+		node.focus_mode=Control.FOCUS_NONE
+		_panel.add_child(node)
+	_strait_action.pressed.connect(_order_strait.bind(false))
+	_strait_cancel.pressed.connect(_order_strait.bind(true))
+	_strait_cancel.text="Вернуть груз отправителю"
 	_panel.hide()
 
 
@@ -100,6 +115,8 @@ func refresh(afloat: bool) -> void:
 		return
 	onboard.set_openings(status.hatches)
 	var m: Variant=status.manifest
+	var route: PackedInt32Array=ship.strait_berth_report()
+	var strait_cargo:=not route.is_empty() and route[0]%2==1
 	var origin:=_alongside(_origin,status.speed)
 	var destination:=_alongside(_destination,status.speed)
 	var open_hatch:=_hatch_open(int(status.zones.get("hatch_index",0)))
@@ -108,11 +125,11 @@ func refresh(afloat: bool) -> void:
 	var flooded: bool=status.flooded
 	_kind.disabled=m!=null
 	_load.visible=m==null
-	_move.visible=m!=null and origin
-	_unload.visible=m!=null
+	_move.visible=m!=null and origin and not strait_cargo
+	_unload.visible=m!=null and not strait_cargo
 	_load.disabled=m!=null or not origin or not open_hatch or paused or flooded
 	_move.disabled=m==null or not origin or not open_hatch or paused or flooded
-	_unload.disabled=m==null or not berth or not open_hatch or paused or flooded
+	_unload.disabled=m==null or not berth or not open_hatch or paused or flooded or strait_cargo
 	_unload.text="Сдать груз в Мысовом причале" if destination else "Снять груз на верфи"
 	var line: String="Трюм пуст" if m==null else "%s · %.0f т · %s" % [
 		KIND_NAMES[KIND_IDS.find(m.kind)],float(m.kg)*0.001,
@@ -128,6 +145,10 @@ func refresh(afloat: bool) -> void:
 		next="Заказ: верфь → Мысовой причал (M — карта)."
 	elif destination and m!=null:
 		next="Груз можно сдать."
+	if strait_cargo:
+		next="Заказ пролива: груз принимают только у указанного причала."
+	_refresh_strait(route,m,paused or flooded)
+
 	if not _receipt.is_empty():
 		next=_receipt+"\n"+next
 	var label: String="ГРУЗОВОЙ ТРЮМ · %s\nОсадка %.2f м · Дифферент %+.2f°\n%s\nЗаработано за рейсы: %d" % [
@@ -135,6 +156,57 @@ func refresh(afloat: bool) -> void:
 	if _hint.text!=label:
 		_hint.text=label
 	_sync_boxes(m,status.zones)
+
+
+func _refresh_strait(route: PackedInt32Array, manifest: Variant, blocked: bool) -> void:
+	var enabled:=route.size()==4
+	_strait_hint.visible=enabled
+	_strait_action.hide()
+	_strait_cancel.hide()
+	if not enabled:
+		return
+	var stage:=route[0]
+	var at:=route[1]
+	var hatch:=route[3]!=0
+	var stop_at:=0 if stage==0 or stage==3 else 1
+	var label: String="РЕЙС ЧЕРЕЗ ПРОЛИВ · %s" % [
+		["Сталь: принять у Мысового причала","Сталь: сдать в Угольной гавани",
+		"Уголь: принять в Угольной гавани","Уголь: сдать у Мысового причала"][stage]]
+	if route[2]>0:
+		label+="
+Круговых рейсов: %d"%route[2]
+	if at==stop_at and not hatch:
+		label+="
+F — на палубу, E — открыть грузовой люк."
+	if stage%2==0 and at==stop_at and manifest!=null:
+		label+="
+Сначала освободите трюм от местного груза."
+	if not _strait_receipt.is_empty():
+		label+="
+"+_strait_receipt
+	if label!=_strait_hint.text:
+		_strait_hint.text=label
+	_strait_action.visible=at==stop_at
+	_strait_action.disabled=blocked or not hatch or (stage%2==0 and manifest!=null)
+	_strait_action.text=["Принять сталь","Сдать сталь","Принять уголь","Сдать уголь"][stage]
+	_strait_cancel.visible=stage%2==1 and at==1-stop_at
+	_strait_cancel.disabled=blocked or not hatch
+
+
+func _order_strait(cancel: bool) -> void:
+	if not _enabled or not ship.can_process():
+		return
+	var route: PackedInt32Array=ship.strait_berth_report()
+	if route.size()!=4:
+		return
+	var before: Dictionary=JSON.parse_string(ship.working_hold_report())
+	var action:=2 if cancel else route[0]%2
+	if ship.order_strait(action,_stow.selected):
+		var after: Dictionary=JSON.parse_string(ship.working_hold_report())
+		_strait_receipt=""
+		if action==1:
+			_strait_receipt="Груз принят · +%d"%(int(after.earnings)-int(before.earnings))
+		refresh(_enabled)
 
 
 func _order(action: int) -> void:

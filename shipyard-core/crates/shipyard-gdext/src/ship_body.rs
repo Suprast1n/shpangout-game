@@ -942,14 +942,12 @@ impl ShipSim {
     #[func]
     fn coastal_sounding(&self, x: f64, z: f64) -> f64 {
         use shipyard_core::hydrostatics::Vec3;
-        let Some(depth) = self.world.as_ref().and_then(|w| w.coastal_depth.as_ref()) else {
-            return -1.;
-        };
-        if x.is_finite() && z.is_finite() && depth.chart.nearby(Vec3::new(x, -z, 0.), 90.) {
-            depth.chart.depth(x, -z)
-        } else {
-            -1.
-        }
+        let Some(w) = self.world.as_ref() else { return -1.; };
+        if !x.is_finite() || !z.is_finite() { return -1.; }
+        let p = Vec3::new(x, -z, 0.);
+        [w.coastal_depth.as_ref(), w.strait.as_ref().map(|s| &s.depth)]
+            .into_iter().flatten().filter(|d| d.chart.nearby(p,90.))
+            .map(|d| d.chart.depth(x,-z)).min_by(f64::total_cmp).unwrap_or(-1.)
     }
 
     /// Глубина, зазор под самой низкой пробой, N касаний и текущее касание.
@@ -958,12 +956,61 @@ impl ShipSim {
         let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else {
             return PackedFloat64Array::new();
         };
-        let Some(depth) = &w.coastal_depth else { return PackedFloat64Array::new() };
-        let Some(sample) = depth.measure(&w.body, w.origin_world(), w.water_level) else {
-            return PackedFloat64Array::new();
-        };
-        PackedFloat64Array::from(&[sample.depth, sample.clearance, f64::from(depth.contacts),
+        let o = w.origin_world();
+        let best = [w.coastal_depth.as_ref(), w.strait.as_ref().map(|s| &s.depth)]
+            .into_iter().flatten()
+            .filter_map(|d| d.measure(&w.body,o,w.water_level).map(|p| (p,d.contacts)))
+            .min_by(|(a,_),(b,_)| a.clearance.total_cmp(&b.clearance));
+        let Some((sample, contacts)) = best else { return PackedFloat64Array::new() };
+        PackedFloat64Array::from(&[sample.depth, sample.clearance, f64::from(contacts),
             if sample.touching { 1. } else { 0. }][..])
+    }
+
+    #[func]
+    fn has_strait(&self) -> bool {
+        self.world.as_ref().is_some_and(|w| w.strait.is_some())
+    }
+
+    #[func]
+    fn set_strait(&mut self, json: GString) -> bool {
+        use shipyard_core::simulation::StraitSpec;
+        if json.len()>4096 { return false; }
+        let Ok(mut spec) = serde_json::from_str::<StraitSpec>(&json.to_string()) else { return false; };
+        for p in spec.shores.iter_mut().flatten().chain(spec.berths.iter_mut()) { p[1] = -p[1]; }
+        spec.bank.center[1] = -spec.bank.center[1];
+        spec.bank.channel[0] = -spec.bank.channel[0];
+        let Some(w) = self.world.as_mut() else { return false; };
+        if !w.set_strait(spec.clone()) { return false; }
+        self.record_input(ReplayInput::Strait(spec));
+        true
+    }
+
+    #[func]
+    fn order_strait(&mut self, action: i64, layout: i64) -> bool {
+        use shipyard_core::simulation::{HoldLayout, StraitOrder};
+        let order = match action {
+            0 => StraitOrder::Load(match layout {
+                0 => HoldLayout::Balanced, 1 => HoldLayout::Fore, 2 => HoldLayout::Aft,
+                _ => return false,
+            }),
+            1 => StraitOrder::Deliver, 2 => StraitOrder::Cancel,
+            _ => return false,
+        };
+        let Some(w) = self.world.as_mut() else { return false; };
+        if !w.order_strait(order) { return false; }
+        self.record_input(ReplayInput::StraitOrder(order));
+        true
+    }
+
+    #[func]
+    fn strait_berth_report(&self) -> PackedInt32Array {
+        let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else {
+            return PackedInt32Array::new();
+        };
+        let Some(s) = &w.strait else { return PackedInt32Array::new(); };
+        let berth = s.alongside(w).map_or(-1, |i| i as i32);
+        PackedInt32Array::from(&[s.stage as i32, berth, s.completed.min(i32::MAX as u32) as i32,
+            i32::from(w.strait_hatch_open())][..])
     }
 
     /// Контуры X/Z переданы исходной геометрией океанского мира, не слоем карты.

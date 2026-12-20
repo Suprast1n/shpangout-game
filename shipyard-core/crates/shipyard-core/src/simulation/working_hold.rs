@@ -143,6 +143,14 @@ impl ShipWorld {
     /// Команда терминала: положение киля и ориентация не прыгают при смене ЦТ.
     /// Возможность грузовой операции у данного пирса проверяет интерфейс рейса.
     pub fn order_working_hold(&mut self, order: HoldOrder) -> bool {
+        use super::StraitStage::{CoalOnboard, SteelOnboard};
+        if self.strait.as_ref().is_some_and(|s| matches!(s.stage,CoalOnboard|SteelOnboard)) {
+            return false;
+        }
+        self.apply_hold_order(order)
+    }
+
+    pub(super) fn apply_hold_order(&mut self, order: HoldOrder) -> bool {
         if self.debris.is_some()
             || self
                 .flooding

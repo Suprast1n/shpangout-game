@@ -332,6 +332,12 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 			coastal_region.add_depth_buoys()
 		else:
 			push_warning("Профиль глубин не подключён к модели района.")
+		coastal_region.build_strait(slipway.coast_x)
+		if ship.has_strait() or ship.set_strait(coastal_region.strait_json()):
+			coastal_region.enable_strait()
+		else:
+			push_warning("Пролив не подключён к модели района.")
+
 		if ship.has_cape_berth() or ship.set_cape_berth(coastal_region.landmarks[2].point):
 			cape_moorings=preload("res://scripts/cape_moorings.gd").new()
 			cape_moorings.name="CapeMoorings"
@@ -366,7 +372,7 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 		nautical_chart.name="NauticalChart"
 		layer.add_child(nautical_chart)
 		nautical_chart.setup(coastal_region,ocean_atlas)
-		if ship.has_coastal_depth():
+		if ship.has_coastal_depth() or ship.has_strait():
 			nautical_chart.depth_ship=ship
 		if ship.has_coastal_current():
 			nautical_chart.current_ship=ship

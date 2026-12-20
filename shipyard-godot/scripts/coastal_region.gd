@@ -4,6 +4,10 @@ const ISLAND = [[-970.,-30.],[-930.,-142.],[-844.,-184.],[-740.,-155.],
 	[-680.,-63.],[-715.,53.],[-826.,102.],[-925.,74.]]
 const PORT = [[-2460.,200.],[-2140.,200.],[-2070.,306.],[-2090.,522.],
 	[-2216.,612.],[-2410.,555.],[-2508.,432.],[-2530.,310.]]
+const STRAIT_ISLAND = [[-3960.,-380.],[-3900.,-520.],[-3680.,-570.],[-3500.,-510.],
+	[-3390.,-390.],[-3400.,-248.],[-3560.,-165.],[-3780.,-185.],[-3910.,-250.]]
+const COAL_SHORE = [[-5260.,200.],[-4940.,200.],[-4810.,410.],[-4830.,720.],
+	[-5110.,955.],[-5600.,960.],[-5840.,755.],[-5840.,480.],[-5560.,255.]]
 const FIELD := 6400.0
 const GRID := 200
 var polygons: Array[PackedVector2Array] = []
@@ -11,6 +15,12 @@ var chart_land: Array[PackedVector2Array] = []
 var landmarks: Array[Dictionary] = []
 var near_window := Vector2(512.,512.)
 var depth_patch: Dictionary = {}
+var strait_bank: Dictionary = {}
+var strait_ports: Array[Dictionary] = []
+var strait_lines: Array[Dictionary] = []
+var strait_shores: Array[PackedVector2Array] = []
+var strait_marks: Array[Vector2] = []
+var strait_enabled := false
 var current_patch: Dictionary = {}
 var channel_marks: Array[Vector2] = []
 var _materials: Dictionary = {}
@@ -57,15 +67,77 @@ func build(coast: float, yard_edges: Array[Dictionary], yard_quay: Vector3) -> v
 	current_patch={"center":[coast-2250.,110.],"reach":[540.,130.],"peak":[0.74,-0.18]}
 
 
+func build_strait(coast: float) -> void:
+	for shape in [STRAIT_ISLAND,COAL_SHORE]:
+		var points:=PackedVector2Array()
+		for xy in shape:
+			points.append(Vector2(coast+xy[0],xy[1]))
+		strait_shores.append(points)
+	var coal:=Vector2(coast-5100.,200.)
+	strait_ports=[
+		{"name":"Мысовой причал","point":landmarks[2].point,"approach":Vector2(coast-2300.,150.)},
+		{"name":"Угольная гавань","point":coal,"approach":coal+Vector2(0.,-50.)},
+	]
+	strait_bank={"center":[coast-3700.,0.],"half":[430.,132.],"apron":[72.,51.],
+		"channel":[32.,30.,35.],"depths":[44.,4.65,8.5]}
+	_make_land(strait_shores[0],8.,36.)
+	_make_land(strait_shores[1],3.7,24.)
+	_make_port(strait_shores[1],3.7,true)
+	_lighthouse(Vector2(coast-3865.,-308.),29.)
+	_lighthouse(Vector2(coast-5050.,218.),23.)
+	landmarks.append({"name":strait_ports[1].name,"point":coal,"kind":"port"})
+	strait_lines=[
+		_route("За островом",Color("#e7ba75"),coast,
+			[[-2770.,-30.],[-3100.,32.],[-4280.,32.],[-4720.,55.]]),
+		_route("Открытый ход",Color("#a3d8e6"),coast,
+			[[-2700.,-695.],[-3120.,-755.],[-4280.,-755.],[-4650.,-624.]]),
+	]
+
+
+func _route(label: String,tint: Color,coast: float,legs: Array) -> Dictionary:
+	var points:=PackedVector2Array([strait_ports[0].approach])
+	for p in legs:
+		points.append(Vector2(coast+p[0],p[1]))
+	points.append(strait_ports[1].approach)
+	var length:=0.0
+	for i in range(1,points.size()):
+		length+=points[i-1].distance_to(points[i])
+	return {"name":label,"points":points,"length":length,"color":tint}
+
+
+func strait_json() -> String:
+	var land:= []
+	for ring in strait_shores:
+		var one:=[]
+		for p in ring:
+			one.append([p.x,p.y])
+		land.append(one)
+	var ends:=[]
+	for port in strait_ports:
+		ends.append([port.point.x,port.point.y])
+	return JSON.stringify({"shores":land,"berths":ends,"bank":strait_bank})
+
+
+func enable_strait() -> void:
+	strait_enabled=true
+	chart_land.append_array(strait_shores)
+	_add_depth_buoys(strait_bank,strait_marks)
+
+
 
 func add_depth_buoys() -> void:
-	var center := Vector2(depth_patch.center[0],depth_patch.center[1])
-	var zy: float=center.y+depth_patch.channel[0]
-	var width: float=depth_patch.channel[1]
-	for t: float in [-1.4,0.0,1.4]:
+	_add_depth_buoys(depth_patch,channel_marks)
+
+
+func _add_depth_buoys(spec: Dictionary,marks: Array[Vector2]) -> void:
+	var center := Vector2(spec.center[0],spec.center[1])
+	var zy: float=center.y+spec.channel[0]
+	var width: float=spec.channel[1]
+	var entry: float=1.0+minf(0.4,0.7*float(spec.apron[0])/float(spec.half[0]))
+	for t: float in [-entry,0.0,entry]:
 		for side: int in [-1,1]:
-			var p := Vector2(center.x+t*depth_patch.half[0],zy+side*width)
-			channel_marks.append(p)
+			var p := Vector2(center.x+t*spec.half[0],zy+side*width)
+			marks.append(p)
 			var color := "#e85148" if side<0 else "#35c486"
 			_tower(p,-0.18,1.12,1.65,1.72,color)
 			_tower(p,0.94,1.46,0.42,0.79,color)
@@ -179,7 +251,7 @@ func _lighthouse(p: Vector2, ground: float) -> void:
 	_box(_point(p+Vector2(-13.,-2.),ground+6.6),Vector3(11.,1.15,9.),"#5a4b41")
 
 
-func _make_port(ring: PackedVector2Array,h: float) -> void:
+func _make_port(ring: PackedVector2Array,h: float,coal := false) -> void:
 	var a := ring[0]
 	var b := ring[1]
 	var m := (a+b)*0.5
@@ -198,6 +270,18 @@ func _make_port(ring: PackedVector2Array,h: float) -> void:
 		var p := m+Vector2(f*149.,2.)
 		_box(_point(p,h+4.1),Vector3(0.65,8.2,0.65),"#474344")
 		_box(_point(p,h+8.35),Vector3(1.75,1.1,1.6),"#ffd694",true)
+
+	if coal:
+		for i in 3:
+			var pad:=m+Vector2((i-1)*78.,76.)
+			_box(_point(pad,h+0.24),Vector3(54.,0.48,29.),"#787367")
+			for j in 3:
+				_box(_point(pad+Vector2((j-1)*15.,0.),h+2.6),Vector3(13.,5.2,19.),"#302a27")
+		for x in [-98.,96.]:
+			var p:=m+Vector2(x,10.)
+			_box(_point(p,h+8.8),Vector3(2.6,17.6,2.6),"#393739")
+			_box(_point(p+Vector2(0.,-5.),h+17.4),Vector3(2.1,1.6,16.),"#554740")
+			_box(_point(p+Vector2(0.,-12.),h+12.9),Vector3(0.13,8.,0.13),"#363432")
 
 
 func ocean_mesh(window: Vector2) -> ArrayMesh:

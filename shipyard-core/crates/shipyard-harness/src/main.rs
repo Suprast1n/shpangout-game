@@ -99,6 +99,26 @@ fn main() {
     }
 
     {
+        use shipyard_core::hydrostatics::Vec3;
+        use shipyard_core::simulation::{DepthChart, Strait, StraitSpec};
+        let bank=DepthChart { center:[0.,0.],half:[430.,132.],apron:[72.,51.],
+            channel:[-32.,30.,35.],depths:[44.,4.65,8.5] };
+        let s=Strait::new(StraitSpec{
+            bank, berths:[[1200.,-200.],[-1200.,-200.]],
+            shores:vec![vec![[-120.,-120.],[120.,-120.],[120.,120.],[-120.,120.]],
+                vec![[-1360.,-200.],[-1040.,-200.],[-1040.,-400.],[-1360.,-400.]]],
+        },&barge()).expect("пролив");
+        let u=Vec3::new(0.,-10.,0.);
+        // На оси тени в 270 м по ветру оба множителя продольной
+        // огибающей равны единице. Убирается ровно 64% скорости ветра.
+        add("Пролив", "Ветер за островом", "м/с",
+            s.sheltered_wind(Vec3::new(0.,-270.,0.),u).norm(),3.6,1e-12);
+        add("Пролив", "С наветренной стороны тени нет", "м/с",
+            s.sheltered_wind(Vec3::new(0.,270.,0.),u).norm(),10.0,1e-12);
+        add("Пролив", "Дно на оси прохода", "м",bank.depth(0.,-32.),8.5,1e-12);
+    }
+
+    {
         use shipyard_core::simulation::TrafficWake;
         let route = TrafficWake { start: [88.,62.], direction: [-1.,0.], length: 610., speed: 5.8 };
         let arrive = 88. / 5.8 + 62. / 3.;
