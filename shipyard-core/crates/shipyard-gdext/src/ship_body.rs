@@ -1160,9 +1160,28 @@ impl ShipSim {
     }
 
     #[func]
+    fn set_coal_mooring(&mut self, end: i64, secure: bool) -> bool {
+        let Ok(end) = usize::try_from(end) else { return false; };
+        let Some(w) = self.world.as_mut() else { return false; };
+        if !w.set_coal_mooring(end, secure) { return false; }
+        self.record_input(ReplayInput::CoalMooring { end, secure });
+        true
+    }
+
+    #[func]
     fn cape_mooring_report(&self) -> GString {
+        self.harbor_mooring_report(false)
+    }
+
+    #[func]
+    fn coal_mooring_report(&self) -> GString {
+        self.harbor_mooring_report(true)
+    }
+
+    fn harbor_mooring_report(&self, coal: bool) -> GString {
         let Some(w) = self.world.as_ref() else { return "{}".into(); };
-        let Some(dock) = w.cape_moorings.as_ref() else { return "{}".into(); };
+        let dock = if coal { w.strait.as_ref().map(|s| &s.coal_moorings) } else { w.cape_moorings.as_ref() };
+        let Some(dock) = dock else { return "{}".into(); };
         let origin = w.origin_world();
         if w.debris.is_some() || (!dock.attached() && !dock.nearby(origin)) { return "{}".into(); }
         let godot = |v: shipyard_core::hydrostatics::Vec3| [v.x,v.z,-v.y];

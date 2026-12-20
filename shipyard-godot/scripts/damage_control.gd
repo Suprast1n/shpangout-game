@@ -27,6 +27,7 @@ const WorkbenchStage := preload("res://scripts/bench/stage.gd")
 var slipway: Slipway
 var free_sail: Node3D
 var cape_moorings: Node3D
+var coal_moorings: Node3D
 var working_hold: Node3D
 var traffic_wake: Node3D
 var sea_material: ShaderMaterial
@@ -343,6 +344,12 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 			cape_moorings.name="CapeMoorings"
 			add_child(cape_moorings)
 			cape_moorings.setup(ship,_trial_column)
+		if ship.has_strait():
+			coal_moorings=preload("res://scripts/cape_moorings.gd").new()
+			coal_moorings.name="CoalMoorings"
+			add_child(coal_moorings)
+			coal_moorings.setup(ship,_trial_column,true)
+
 		if ship.working_hold_report()!="{}":
 			working_hold=preload("res://scripts/working_hold.gd").new()
 			working_hold.name="WorkingHold"
@@ -1091,6 +1098,8 @@ func _update_hud() -> void:
 	if free_sail:
 		if cape_moorings:
 			cape_moorings.refresh(slipway.phase==Slipway.Phase.AFLOAT)
+		if coal_moorings:
+			coal_moorings.refresh(slipway.phase==Slipway.Phase.AFLOAT)
 		if working_hold:
 			working_hold.refresh(slipway.phase==Slipway.Phase.AFLOAT)
 		var p := hull.global_position

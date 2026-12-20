@@ -1,6 +1,6 @@
 //! Один двусторонний контракт на существующем судне. Геометрия пролива
 //! одновременно служит для карты, дна, берегового контакта и допуска груза.
-use super::{CoastalDepth, CoastalLand, DepthChart, HoldKind, HoldLayout, HoldOrder, HoldZones, ShipWorld};
+use super::{CapeMoorings, CoastalDepth, CoastalLand, DepthChart, HoldKind, HoldLayout, HoldOrder, HoldZones, ShipWorld};
 use crate::{geometry::Hull, hydrostatics::Vec3};
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +23,7 @@ pub enum StraitOrder { Load(HoldLayout), Deliver, Cancel }
 pub struct Strait {
     pub land: CoastalLand,
     pub depth: CoastalDepth,
+    pub coal_moorings: CapeMoorings,
     pub stage: StraitStage,
     pub completed: u32,
     berths: [[f64; 2]; 2],
@@ -38,9 +39,10 @@ impl Strait {
         { return None; }
         let land=CoastalLand::new(hull,&spec.shores)?;
         let depth=CoastalDepth::new(spec.bank,hull)?;
+        let coal_moorings=CapeMoorings::new(hull,spec.berths[1])?;
         let island=spec.shores[0].iter().fold([0.0,0.0],|[x,y],p|[x+p[0],y+p[1]])
             .map(|v|v/spec.shores[0].len() as f64);
-        Some(Self { land,depth,stage:StraitStage::SteelReady,completed:0,berths:spec.berths,island,
+        Some(Self { land,depth,coal_moorings,stage:StraitStage::SteelReady,completed:0,berths:spec.berths,island,
             hull_center:hull.frames.first()?.station+hull.length()*0.5,
             outline:super::FreeQuay::hull_outline(hull) })
     }
@@ -85,7 +87,12 @@ impl Strait {
         add(self.stage as u64);
         add(u64::from(self.completed));
         self.land.hash_into(&mut add);
-        self.depth.hash_into(add);
+        self.depth.hash_into(&mut add);
+        // Старые рейсы пролива без тросов сохраняют прежние хеши.
+        if self.coal_moorings.attached() {
+            add(0x434f414c4c494e45);
+            self.coal_moorings.hash_into(add);
+        }
     }
 }
 
@@ -94,6 +101,14 @@ impl ShipWorld {
         if self.strait.is_some() || self.free_quay.is_none() || self.port_trial.is_some() { return false; }
         self.strait=Strait::new(spec,&self.hull);
         self.strait.is_some()
+    }
+
+    pub fn set_coal_mooring(&mut self, end: usize, secure: bool) -> bool {
+        if self.debris.is_some() || (secure && self.cape_moorings.as_ref().is_some_and(CapeMoorings::attached)) {
+            return false;
+        }
+        let origin = self.origin_world();
+        self.strait.as_mut().is_some_and(|s| s.coal_moorings.set_line(end, secure, &self.body, origin))
     }
 
     pub fn strait_hatch_open(&self) -> bool {
@@ -213,6 +228,33 @@ mod tests {
         assert_eq!(w.working_hold.earnings,2200);
         assert_eq!(w.strait.as_ref().unwrap().completed,1);
         assert!(!w.order_strait(StraitOrder::Deliver));
+    }
+
+    #[test]
+    fn coal_lines_attach_only_at_coal_and_replay_through_let_go() {
+        let mut w=prepare();
+        assert!(!w.set_coal_mooring(0,true));
+        assert!(w.set_cape_berth(spec().berths[0]));
+        at(&mut w,-2300.,-188.6);
+        assert!(w.set_cape_mooring(0,true));
+        at(&mut w,-5100.,-188.6);
+        assert!(!w.set_coal_mooring(0,true));
+        assert!(w.set_cape_mooring(0,false));
+        let build=|| {
+            let mut w=prepare();
+            at(&mut w,-5100.,-188.6);
+            w
+        };
+        let mut w=build();
+        let log=record(&mut w,165,&[
+            ScheduledInput{tick:0,input:ReplayInput::CoalMooring{end:0,secure:true}},
+            ScheduledInput{tick:0,input:ReplayInput::CoalMooring{end:1,secure:true}},
+            ScheduledInput{tick:90,input:ReplayInput::CoalMooring{end:0,secure:false}},
+        ]);
+        let s=w.strait.as_ref().unwrap();
+        let [bow,stern]=s.coal_moorings.samples(&w.body,w.origin_world());
+        assert!(bow.rest_length.is_none() && stern.rest_length.is_some());
+        assert!(replay(build,&log).ok);
     }
 
     #[test]

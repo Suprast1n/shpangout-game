@@ -91,7 +91,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/acceptance"
 
-          for phase in phase2 phase3 phase4 phase5 phase6 walk comparison deep_flood shaped_hull profiled_decks liner_lesson save project_menu view_navigation blank_trace profile_underlay frame_pick_3d slipway hull_resistance passing maneuvering propeller added_inertia installed_drives telegraph port_trial storm_trial bar_trial storm_bar slam_spray weather_steel storm_visibility wave_interaction weather_deck profile_hatch bow_wave port_current port_mooring deck_scupper hull_comparison editor_controls free_sail cargo_steamer reactive_water working_hold coastal_depth coastal_current traffic_wake cape_mooring strait coal_crane; do
+          for phase in phase2 phase3 phase4 phase5 phase6 walk comparison deep_flood shaped_hull profiled_decks liner_lesson save project_menu view_navigation blank_trace profile_underlay frame_pick_3d slipway hull_resistance passing maneuvering propeller added_inertia installed_drives telegraph port_trial storm_trial bar_trial storm_bar slam_spray weather_steel storm_visibility wave_interaction weather_deck profile_hatch bow_wave port_current port_mooring deck_scupper hull_comparison editor_controls free_sail cargo_steamer reactive_water working_hold coastal_depth coastal_current traffic_wake cape_mooring strait coal_crane coal_mooring; do
             scene="res://tests/acceptance_${phase}.tscn"
             first="$RUNNER_TEMP/acceptance/phase${phase}-run1.log"
             second="$RUNNER_TEMP/acceptance/phase${phase}-run2.log"

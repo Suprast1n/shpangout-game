@@ -60,6 +60,7 @@ pub enum ReplayInput {
     StraitOrder(super::StraitOrder),
     CapeBerth([f64; 2]),
     CapeMooring { end: usize, secure: bool },
+    CoalMooring { end: usize, secure: bool },
 }
 
 /// Вход, привязанный к тику (подаётся ДО шага с этим номером, 0-based).
@@ -141,6 +142,7 @@ impl ReplayInput {
             ReplayInput::StraitOrder(order) => return world.order_strait(*order),
             ReplayInput::CapeBerth(center) => return world.set_cape_berth(*center),
             ReplayInput::CapeMooring { end, secure } => return world.set_cape_mooring(*end, *secure),
+            ReplayInput::CoalMooring { end, secure } => return world.set_coal_mooring(*end, *secure),
         }
         true
     }

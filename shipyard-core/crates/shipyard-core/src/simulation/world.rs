@@ -1351,7 +1351,9 @@ impl ShipWorld {
     }
 
     pub fn set_cape_mooring(&mut self, end: usize, secure: bool) -> bool {
-        if self.debris.is_some() { return false; }
+        if self.debris.is_some() || (secure && self.strait.as_ref().is_some_and(|s| s.coal_moorings.attached())) {
+            return false;
+        }
         let origin = self.origin_world();
         self.cape_moorings.as_mut().is_some_and(|dock| dock.set_line(end, secure, &self.body, origin))
     }
@@ -1612,6 +1614,11 @@ impl ShipWorld {
                 let (f, m) = strait.depth.step(&self.body, origin, self.water_level);
                 force += f;
                 torque += m;
+                if strait.coal_moorings.attached() {
+                    let (f, m) = strait.coal_moorings.load(&self.body, origin);
+                    force += f;
+                    torque += m;
+                }
             }
         }
         if self.coastal_depth.is_some() {

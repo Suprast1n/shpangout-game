@@ -11,11 +11,19 @@ var _ropes: Array[Node3D] = []
 var _slack := StandardMaterial3D.new()
 var _taut := StandardMaterial3D.new()
 var _afloat := false
+var _report: Callable
+var _set_line: Callable
+var _port_name := "МЫСОВОЙ ПРИЧАЛ"
 
 
-func setup(vessel: Node, column: Control) -> void:
+func setup(vessel: Node, column: Control, coal := false) -> void:
 	ship=vessel
-	_panel.name="CapeMooringPanel"
+	_report=Callable(ship,"coal_mooring_report" if coal else "cape_mooring_report")
+	_set_line=Callable(ship,"set_coal_mooring" if coal else "set_cape_mooring")
+	var prefix: String="Coal" if coal else "Cape"
+	if coal:
+		_port_name="УГОЛЬНАЯ ГАВАНЬ"
+	_panel.name=prefix+"MooringPanel"
 	_panel.hide()
 	column.add_child(_panel)
 	_hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
@@ -31,14 +39,14 @@ func setup(vessel: Node, column: Control) -> void:
 	mesh.radial_segments=6
 	for i in 2:
 		var b:=Button.new()
-		b.name=["CapeBowLine","CapeSternLine"][i]
+		b.name=prefix+["BowLine","SternLine"][i]
 		b.focus_mode=Control.FOCUS_NONE
 		b.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 		row.add_child(b)
 		b.pressed.connect(_toggle.bind(i))
 		_buttons.append(b)
 		var rope:=Node3D.new()
-		rope.name=["CapeBowRope","CapeSternRope"][i]
+		rope.name=prefix+["BowRope","SternRope"][i]
 		add_child(rope)
 		rope.hide()
 		_ropes.append(rope)
@@ -52,15 +60,15 @@ func setup(vessel: Node, column: Control) -> void:
 func _toggle(end: int) -> void:
 	if not _afloat or not ship.can_process():
 		return
-	var state: Dictionary=JSON.parse_string(ship.cape_mooring_report())
+	var state: Dictionary=JSON.parse_string(_report.call())
 	if state.has("lines"):
-		ship.set_cape_mooring(end,state.lines[end].rest==null)
+		_set_line.call(end,state.lines[end].rest==null)
 	refresh(_afloat)
 
 
 func refresh(afloat: bool) -> void:
 	_afloat=afloat
-	var raw: String=ship.cape_mooring_report() if afloat else "{}"
+	var raw: String=_report.call() if afloat else "{}"
 	var data: Dictionary=JSON.parse_string(raw)
 	_panel.visible=data.has("lines")
 	if not _panel.visible:
@@ -82,7 +90,7 @@ func refresh(afloat: bool) -> void:
 		rope.visible=secured
 		if secured:
 			_draw_line(rope,line,clampf(float(data.length)*0.0011,0.028,0.11))
-	var label: String="МЫСОВОЙ ПРИЧАЛ · швартовы %d/2"%count
+	var label: String="%s · швартовы %d/2"%[_port_name,count]
 	if count==0 and not available:
 		label+="\nПодойдите параллельно, сбавьте ход до 0,7 узла."
 	elif count==2:
