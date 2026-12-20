@@ -7,6 +7,15 @@ var rail_faces := PackedVector3Array()
 var saloon_doors := {}
 const PLANKS := preload("res://shaders/deck_planks.gdshader")
 
+func set_dusk(on: bool) -> void:
+	for deck in get_children():
+		var gallery := deck.get_node_or_null("DeckPromenade")
+		if gallery:
+			gallery.set_dusk(on)
+	for room in saloon_doors.values():
+		room.set_dusk(on)
+
+
 static func hatch_id(index: int) -> int:
 	# Отдельный диапазон от индексов стен и штатных деталей.
 	return -1000001-index

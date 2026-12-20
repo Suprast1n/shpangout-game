@@ -290,7 +290,7 @@ func _setup_slipway(design: Dictionary, resuming := false) -> void:
 		_free_sail_instruments(false)
 		free_sail.details.toggled.connect(_free_sail_instruments)
 		$HUD/Panel/VBox/Help.text="↑/↓ — держать тягу · ←/→ — руль · End — стоп
-WASD — ручное управление · F — на борт
+WASD — ручное управление · F — на борт · N — вечер
 G — прогулка по верфи · P — пауза · F11 — в редактор"
 	slipway.back_requested.connect(_back_from_slipway)
 	slipway.afloat.connect(_hand_off_slipway)
@@ -725,6 +725,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			_back_from_slipway()
 		return
+	if free_sail and event is InputEventKey and event.pressed and not event.echo and not event.ctrl_pressed:
+		if event.physical_keycode==KEY_N or event.keycode==KEY_N:
+			_set_dusk(not trial_lighting.dusk)
+			get_viewport().set_input_as_handled()
+			return
 	if event is InputEventMouseMotion and onboard.active:
 		onboard.look(event.relative)
 		get_viewport().set_input_as_handled()
@@ -822,6 +827,7 @@ var weather_dialog := WeatherDialog.new()
 var weather_label := Label.new()
 var save_button := Button.new()
 var weather_button := Button.new()
+var dusk_button := CheckButton.new()
 var _spectral := false
 var trial_notice := Label.new()
 
@@ -860,6 +866,12 @@ func _build_trial_controls() -> void:
 	console.tooltip_text = "Борьба за живучесть"
 	console.pressed.connect(func(): dcc.visible = not dcc.visible)
 	row.add_child(console)
+	if TrialSession.free_sail:
+		dusk_button.text="Вечерний свет · N"
+		dusk_button.focus_mode=Control.FOCUS_NONE
+		dusk_button.tooltip_text="Только освещение. Ветер, волны и ход судна не меняются."
+		dusk_button.toggled.connect(_set_dusk)
+		column.add_child(dusk_button)
 	weather_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	weather_label.add_theme_font_size_override("font_size", 14)
 	inside.controls(column)
@@ -952,6 +964,15 @@ func _set_weather(wind: float, direction: float, seed_value: int, wind_only := f
 		return
 	_sync_ocean()
 
+func _set_dusk(on: bool) -> void:
+	if not free_sail:
+		return
+	trial_lighting.set_dusk(on)
+	dusk_button.set_pressed_no_signal(on)
+	sea_material.set_shader_parameter("evening_grade",1.0 if on else 0.0)
+	onboard.deck_model.set_dusk(on)
+
+
 func _uniforms(values: PackedFloat32Array) -> PackedVector4Array:
 	var packed := PackedVector4Array()
 	for i in range(0, values.size(), 4):
@@ -964,7 +985,12 @@ func _sync_ocean() -> void:
 	var count: int = ship.wave_count()
 	_spectral = count > 0
 	var settings: Dictionary=JSON.parse_string(ship.active_weather())
+	var dusk := trial_lighting.dusk
+	if dusk:
+		trial_lighting.set_dusk(false)
 	var wetness := trial_lighting.weather(settings,_spectral)
+	if dusk:
+		trial_lighting.set_dusk(true)
 	mat.set_shader_parameter("wind_chop",smoothstep(6.0,24.0,float(settings.get("wind",0.0))) if _spectral else 0.0)
 	var direction:=deg_to_rad(float(settings.get("direction",0.0)))
 	mat.set_shader_parameter("wind_axis",Vector2(cos(direction),-sin(direction)) if _spectral else Vector2(0.82,0.5723635))

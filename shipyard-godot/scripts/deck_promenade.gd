@@ -12,6 +12,8 @@ var _timber: Array[Transform3D] = []
 var _steel: Array[Transform3D] = []
 var _window: Array[PackedVector3Array] = []
 var _metal: Array[PackedVector3Array] = []
+var _lamp_points := [PackedVector3Array(),PackedVector3Array()]
+var _lamps: Node3D
 
 
 func build(deck: Dictionary, outline: PackedVector3Array) -> void:
@@ -62,6 +64,8 @@ func build(deck: Dictionary, outline: PackedVector3Array) -> void:
 				if old.is_empty() or post>float(old[1]):
 					posts[entry[0]]=[entry[1],post]
 			if use_roof:
+				var p: Vector3=_inset(_pair(outline,middle),side)
+				_lamp_points[side].append(_inner(p,side,width*0.52)+Vector3.UP*(HEIGHT-0.18))
 				_steel.append(_bar(pa+Vector3.UP*(HEIGHT-0.06),_inner(pa,side,width)+Vector3.UP*(HEIGHT-0.06),0.075))
 			for k in range(1,detail.size()):
 				var a1:=_inset(_pair(outline,detail[k-1]),side)
@@ -201,3 +205,43 @@ func _batch(label: String,transforms: Array[Transform3D],material: Material) -> 
 	node.name=label
 	node.multimesh=batch
 	add_child(node)
+
+
+func set_dusk(on: bool) -> void:
+	if _lamps:
+		_lamps.visible=on
+		return
+	if not on:
+		return
+	_lamps=Node3D.new()
+	_lamps.name="EveningLanterns"
+	add_child(_lamps)
+	var brass := StandardMaterial3D.new()
+	brass.albedo_color=Color("#d0a262")
+	brass.emission_enabled=true
+	brass.emission=Color("#ffd098")
+	brass.emission_energy_multiplier=1.1
+	var lens := CylinderMesh.new()
+	lens.top_radius=0.12
+	lens.bottom_radius=0.15
+	lens.height=0.075
+	lens.radial_segments=12
+	lens.material=brass
+	for run: PackedVector3Array in _lamp_points:
+		var count:=mini(6,ceili(float(run.size())/3.5))
+		for i in count:
+			var idx:=mini(run.size()-1,floori((i+0.5)*run.size()/count))
+			var fixture := MeshInstance3D.new()
+			fixture.mesh=lens
+			fixture.position=run[idx]
+			fixture.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_lamps.add_child(fixture)
+			var pool := SpotLight3D.new()
+			pool.position=fixture.position-Vector3.UP*0.08
+			pool.rotation_degrees.x=-90.0
+			pool.light_color=Color("#ffe0ae")
+			pool.light_energy=1.2
+			pool.light_specular=0.35
+			pool.spot_range=4.8
+			pool.spot_angle=58.0
+			_lamps.add_child(pool)

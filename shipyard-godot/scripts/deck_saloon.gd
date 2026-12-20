@@ -196,6 +196,8 @@ func _handle(style: int,x: float) -> void:
 			_box(Vector3(x,1.045,0.13*side),Vector3(0.034,0.25,0.043),metal,handle_node)
 
 
+var _ceiling_light: OmniLight3D
+
 func _furniture() -> void:
 	var wood:=_mat(WOOD,0.52)
 	var velvet:=_mat(Color("#6d3834"),0.84)
@@ -211,11 +213,17 @@ func _furniture() -> void:
 	light.light_specular=0.20
 	light.shadow_enabled=false
 	add_child(light)
+	_ceiling_light=light
 	var glow:=_mat(Color("#f6d69d"))
 	glow.emission_enabled=true
 	glow.emission=Color("#f6cf90")
 	glow.emission_energy_multiplier=0.42
 	_trim(Vector3(0.,2.54,-_dir*1.46),Vector3(0.36,0.12,0.32),glow)
+
+
+func set_dusk(on: bool) -> void:
+	if _ceiling_light:
+		_ceiling_light.light_energy=1.18 if on else 0.64
 
 
 func can_close(world_feet: Vector3) -> bool:

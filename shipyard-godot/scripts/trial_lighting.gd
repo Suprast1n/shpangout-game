@@ -82,3 +82,46 @@ func weather(spec: Dictionary, spectral: bool) -> float:
 	if scene_env.environment!=environment:
 		scene_env.environment=environment
 	return amount
+
+
+# Вечер — отдельный визуальный слой поверх погоды. Снимаем его перед
+# обновлением облачности, чтобы день всегда возвращался к текущей погоде.
+var dusk := false
+var _day_environment: Environment
+var _day_rotation := Vector3.ZERO
+var _day_color := Color.WHITE
+var _day_energy := 1.0
+
+func set_dusk(on: bool) -> void:
+	if on==dusk:
+		return
+	dusk=on
+	if not on:
+		scene_env.environment=_day_environment
+		key.rotation_degrees=_day_rotation
+		key.light_color=_day_color
+		key.light_energy=_day_energy
+		_day_environment=null
+		return
+	_day_environment=scene_env.environment
+	_day_rotation=key.rotation_degrees
+	_day_color=key.light_color
+	_day_energy=key.light_energy
+	var night: Environment=_day_environment.duplicate()
+	night.sky=_day_environment.sky.duplicate()
+	var sky: ProceduralSkyMaterial=_day_environment.sky.sky_material.duplicate()
+	night.sky.sky_material=sky
+	sky.sky_top_color=Color("#142743").lerp(Color("#253143"),amount)
+	sky.sky_horizon_color=Color("#9a7581").lerp(Color("#516079"),amount)
+	sky.ground_horizon_color=sky.sky_horizon_color
+	sky.ground_bottom_color=Color("#172638")
+	sky.sun_angle_max=10.0
+	sky.sun_curve=0.36
+	night.ambient_light_source=Environment.AMBIENT_SOURCE_COLOR
+	night.ambient_light_color=Color("#8da9d6")
+	night.ambient_light_energy=0.25
+	night.fog_light_color=Color("#45546a")
+	key.rotation_degrees=Vector3(-8.0,35.0,0.0)
+	key.light_color=Color("#ffc5a4").lerp(Color("#adbad4"),amount)
+	key.light_energy=lerpf(0.42,0.20,amount)
+	scene_env.environment=night

@@ -211,6 +211,8 @@ void vertex() {
 	}
 }
 
+uniform float evening_grade : hint_range(0.0, 1.0) = 0.0;
+
 void fragment() {
 	if (!inspecting && (loft_frames > 0 || ship_water_nodes > 0)) {
 		vec3 point = (ship_world_to_local * vec4(world_point, 1.0)).xyz;
@@ -301,5 +303,6 @@ void fragment() {
 		ALBEDO = mix(ALBEDO, vec3(0.69, 0.77, 0.76), churn);
 		ROUGHNESS = mix(ROUGHNESS, 0.68, churn);
 	}
+	ALBEDO *= mix(vec3(1.0), vec3(0.67, 0.84, 1.0), evening_grade);
 	METALLIC = 0.0;
 }
