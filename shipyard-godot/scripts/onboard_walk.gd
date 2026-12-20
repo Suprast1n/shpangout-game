@@ -151,6 +151,15 @@ func _build() -> void:
 			rail_contact.set_faces(deck_model.rail_faces)
 			rail_contact.backface_collision=true
 			_shape(fixed,rail_contact)
+		for id in deck_model.saloon_doors:
+			var room: Node3D=deck_model.saloon_doors[id]
+			var body:=_body(room.hinge)
+			body.set_meta("opening",id)
+			var panel:=ConvexPolygonShape3D.new()
+			panel.points=room.door_points
+			_shape(body,panel)
+			door_state[id]={"open":false,"index":-1,"name":"Дверь в салон"}
+
 		for id in deck_model.hatches:
 			var leaf: Dictionary=deck_model.hatches[id]
 			var lid: MeshInstance3D=leaf.mesh
@@ -444,6 +453,16 @@ func interact() -> void:
 	if not door_state.has(id):
 		return
 	var door: Dictionary = door_state[id]
+	if deck_model and deck_model.saloon_doors.has(id):
+		var room: Node3D=deck_model.saloon_doors[id]
+		if door.open and not room.can_close(actor.global_position):
+			last_message="Отойдите от проёма, чтобы закрыть дверь салона."
+			message_time=2.3
+			return
+		door.open=not door.open
+		room.move_door(door.open)
+		return
+
 	if door.index < 0:
 		# На глухой декоративной границе гидравлического прохода может не быть.
 		door.open = not door.open

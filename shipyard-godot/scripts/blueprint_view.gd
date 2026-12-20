@@ -446,6 +446,12 @@ func _draw_decks(frames: Array) -> void:
 			_draw_promenade_strip(d,d.x[0],x0,Color("#897047"))
 			_draw_promenade_strip(d,x0,x1,Color("#3480a2"))
 			_draw_promenade_strip(d,x1,d.x[1],Color("#897047"))
+			if d.has("saloon"):
+				var door_x:=lerpf(d.x[0],d.x[1],float(d.saloon.at)*0.01)
+				var door:=_to_screen(Vector2(door_x,DeckSurface.edge_height(d,door_x)))+Vector2(0.,-23.)
+				draw_circle(door,3.8,Color("#a05832"))
+				draw_string(ThemeDB.fallback_font,door+Vector2(7.,-4.),"Салон",
+					HORIZONTAL_ALIGNMENT_LEFT,-1,12,Color("#794b37"))
 
 		if deck_tools and i==active_deck:
 			for point in _deck_handles(d,frames):

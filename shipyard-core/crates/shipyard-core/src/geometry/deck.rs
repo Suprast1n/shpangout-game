@@ -23,6 +23,16 @@ impl DeckHatch {
     }
 }
 
+/// Декоративный салон на палубе; отделка хранится отдельно от размеров проёма.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PromenadeSaloon {
+    pub at: u8,
+    pub port_side: bool,
+    pub panels: u8,
+    pub handle: u8,
+    pub color: [u8; 3],
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Deck {
     pub name: String,
@@ -54,6 +64,8 @@ pub struct Deck {
     /// При равных границах весь променад открыт. Это не водонепроницаемая обшивка.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub promenade: Option<[u8; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saloon: Option<PromenadeSaloon>,
 }
 
 impl Deck {
@@ -460,6 +472,43 @@ impl Hull {
                     "проверьте порядок и уклон опорных точек палубы",
                 ));
             }
+            if let Some(saloon) = &d.saloon {
+                let x = d.x[0] + (d.x[1] - d.x[0]) * f64::from(saloon.at) * 0.01;
+                if d.promenade.is_none()
+                    || !(5..=95).contains(&saloon.at)
+                    || saloon.panels > 2
+                    || saloon.handle > 2
+                    || x - 2.9 < d.x[0]
+                    || x + 2.9 > d.x[1]
+                {
+                    return Err(CoreError::Invalid(
+                        "салону нужен променад и по 2,9 м свободной палубы до обоих концов",
+                    ));
+                }
+                let (min_z, max_z) = (0..=12).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), i| {
+                    let z = d.edge_height(x - 2.85 + f64::from(i) * 0.475);
+                    (lo.min(z), hi.max(z))
+                });
+                if max_z - min_z > 0.34 {
+                    return Err(CoreError::Invalid("найдите для салона участок палубы с меньшим перепадом высоты"));
+                }
+                let span = |at| d.span(Some(self),at);
+                let mut outer = if saloon.port_side { f64::NEG_INFINITY } else { f64::INFINITY };
+                for k in -3..=3 {
+                    let at=x+f64::from(k)*0.95;
+                    let Some((lo,hi))=span(at).filter(|(lo,hi)| hi-lo>=6.8) else {
+                        return Err(CoreError::Invalid("у салона нужна палуба шириной не менее 6,8 м"));
+                    };
+                    outer = if saloon.port_side { outer.max(lo) } else { outer.min(hi) };
+                }
+                // Наружная стена салона в 1,70 м от края, внутренняя в 4,65 м.
+                let y = if saloon.port_side { [outer+1.70,outer+4.65] } else { [outer-4.65,outer-1.70] };
+                if d.hatch.as_ref().is_some_and(|h|
+                    h.x[0] < x+2.9 && h.x[1] > x-2.9 && h.y[0] < y[1]+0.12 && h.y[1] > y[0]-0.12)
+                {
+                    return Err(CoreError::Invalid("салон перекрывает грузовой люк; сдвиньте его вдоль палубы"));
+                }
+            }
             if let Some(h) = &d.hatch {
                 let mut usable = h.x.iter().chain(&h.y).all(|v| v.is_finite())
                     && h.x[1] - h.x[0] >= 0.39
@@ -621,6 +670,33 @@ mod tests {
     use crate::{flooding::FloodingNetwork, geometry::is_watertight};
 
     #[test]
+    fn saloon_finish_is_separate_from_geometry_and_cannot_cover_the_hatch() {
+        let json = include_str!("../../../../../shipyard-godot/blueprints/cargo_steamer.json");
+        let before = Hull::from_json(json).expect("корпус");
+        let mut edited = before.clone();
+        let original = &before.decks[0];
+        let decorated = &mut edited.decks[0];
+        decorated.promenade = Some([12, 60]);
+        decorated.saloon = Some(PromenadeSaloon {
+            at: 24,
+            port_side: true,
+            panels: 2,
+            handle: 2,
+            color: [84, 123, 147],
+        });
+        assert!(edited.check_decks().is_ok());
+        let reload = Hull::from_json(&edited.to_json().unwrap()).expect("салон сохранён");
+        assert_eq!(reload.decks[0].saloon, edited.decks[0].saloon);
+        assert_eq!(original.load_on(Some(&before)), reload.decks[0].load_on(Some(&reload)));
+        assert_eq!(original.hatch, reload.decks[0].hatch);
+        edited.decks[0].saloon.as_mut().unwrap().at = 71;
+        assert!(edited.check_decks().is_err());
+        edited.decks[0].saloon.as_mut().unwrap().at = 24;
+        edited.decks[0].profile = vec![[0.0, 9.0]];
+        assert!(edited.check_decks().is_err());
+    }
+
+    #[test]
     fn promenade_roundtrips_without_altering_deck_geometry_or_loading() {
         let json = include_str!("../../../../../shipyard-godot/blueprints/cargo_steamer.json");
         let before = Hull::from_json(json).expect("корпус");
@@ -653,6 +729,7 @@ mod tests {
             guardrails: false,
             planked: false,
             promenade: None,
+            saloon: None,
         };
         assert_eq!(d.height(-5., 2.), 1.2);
         assert_eq!(d.height(5., -2.), 1.5);
@@ -684,6 +761,7 @@ mod tests {
             guardrails: false,
             planked: false,
             promenade: None,
+            saloon: None,
         };
         assert!((d.edge_height(8.) - d.edge_height(7.99)) / 0.01 > 0.095);
         d.straight = true;
@@ -723,6 +801,7 @@ mod tests {
             guardrails: true,
             planked: true,
             promenade: None,
+            saloon: None,
         };
         h.decks.push(d);
         h.check_decks().unwrap();
@@ -797,6 +876,7 @@ mod tests {
             guardrails: false,
             planked: false,
             promenade: None,
+            saloon: None,
         });
         let mut n = FloodingNetwork::from_design(&h, 0.).unwrap();
         let lower: Vec<_> = n

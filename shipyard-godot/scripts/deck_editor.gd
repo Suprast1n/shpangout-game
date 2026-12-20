@@ -18,6 +18,13 @@ var promenade := CheckButton.new()
 var glass_from := SpinBox.new()
 var glass_to := SpinBox.new()
 var promenade_row := HFlowContainer.new()
+var saloon := CheckButton.new()
+var saloon_row := HFlowContainer.new()
+var saloon_at := SpinBox.new()
+var saloon_side := OptionButton.new()
+var door_panels := OptionButton.new()
+var door_handle := OptionButton.new()
+var door_color := ColorPickerButton.new()
 const DeckSurface := preload("res://scripts/deck_surface.gd")
 var remove := Button.new()
 var fields_rows := []
@@ -140,6 +147,41 @@ func _ready() -> void:
 		if hi<glass_from.value: glass_from.set_value_no_signal(hi))
 	promenade_row.hide()
 
+	saloon.name="PromenadeSaloon"
+	saloon.text="Салон с дверью на променад"
+	saloon.tooltip_text="Небольшой салон, в который можно зайти после спуска. Оставьте свободное место рядом с грузовыми люками."
+	add_child(saloon)
+	saloon.toggled.connect(func(on: bool): _saloon_controls(on))
+	add_child(saloon_row)
+	var where_:=Label.new()
+	where_.text="Салон от кормы"
+	saloon_row.add_child(where_)
+	saloon_at.name="SaloonAt"
+	saloon_at.min_value=5.0
+	saloon_at.max_value=95.0
+	saloon_at.step=1.0
+	saloon_at.suffix="%"
+	saloon_at.custom_minimum_size.x=96.0
+	saloon_row.add_child(saloon_at)
+	var menus := [
+		[saloon_side,"SaloonSide",["Правый борт","Левый борт"]],
+		[door_panels,"SaloonDoorPanels",["Гладкая дверь","Одна филёнка","Две филёнки"]],
+		[door_handle,"SaloonDoorHandle",["Круглая ручка","Ручка-рычаг","Ручка-скоба"]],
+	]
+	for item in menus:
+		var list: OptionButton=item[0]
+		list.name=item[1]
+		for caption: String in item[2]:
+			list.add_item(caption)
+		saloon_row.add_child(list)
+	door_color.name="SaloonDoorColor"
+	door_color.custom_minimum_size=Vector2(45.,26.)
+	door_color.edit_alpha=false
+	door_color.tooltip_text="Цвет полотна и филёнок"
+	saloon_row.add_child(door_color)
+	saloon.hide()
+	saloon_row.hide()
+
 	scuppers.name="DeckScuppers"
 	scuppers.text="Шпигаты в фальшбортах"
 	scuppers.tooltip_text="Автоматический сток через низкие крайние бортовые панели плоского настила. Обратная створка не пускает море внутрь."
@@ -199,6 +241,13 @@ func _promenade_controls(enabled: bool) -> void:
 	glass_from.editable=enabled and index>=0
 	glass_to.editable=enabled and index>=0
 	railings.disabled=enabled or index<0
+	saloon.visible=enabled and index>=0
+	_saloon_controls(saloon.button_pressed)
+
+
+func _saloon_controls(enabled: bool) -> void:
+	saloon_row.visible=enabled and promenade.button_pressed and index>=0
+
 
 
 func _hatch_controls(on: bool) -> void:
@@ -226,6 +275,15 @@ func _values(d: Dictionary) -> void:
 	var glazed: Array=d.get("promenade",[45,100])
 	glass_from.set_value_no_signal(float(glazed[0]))
 	glass_to.set_value_no_signal(float(glazed[1]))
+	var cabin: Dictionary=d.get("saloon",{})
+	saloon.set_pressed_no_signal(not cabin.is_empty())
+	saloon_at.set_value_no_signal(float(cabin.get("at",24)))
+	saloon_side.select(int(bool(cabin.get("port_side",true))))
+	door_panels.select(int(cabin.get("panels",2)))
+	door_handle.select(int(cabin.get("handle",1)))
+	var tint: Array=cabin.get("color",[112,69,44])
+	door_color.color=Color8(int(tint[0]),int(tint[1]),int(tint[2]))
+
 	for pair in [["aft",d.x[0]],["fore",d.x[1]],["width",d.width],["thickness",d.thickness],
 		["z0",d.edge_z[0]],["z1",d.edge_z[1]],["z2",d.edge_z[2]],["camber",d.camber]]:
 		fields[pair[0]].set_value_no_signal(pair[1])
@@ -272,6 +330,11 @@ func _form() -> Dictionary:
 		"guardrails":railings.button_pressed,"planked":wood_finish.button_pressed}
 	if promenade.button_pressed:
 		d.promenade=[roundi(glass_from.value),roundi(glass_to.value)]
+		if saloon.button_pressed:
+			var tint:=door_color.color
+			d.saloon={"at":roundi(saloon_at.value),"port_side":saloon_side.selected==1,
+				"panels":door_panels.selected,"handle":door_handle.selected,
+				"color":[roundi(tint.r*255.0),roundi(tint.g*255.0),roundi(tint.b*255.0)]}
 
 	if hatch_on.button_pressed:
 		var x: float=hatch_fields.x.value

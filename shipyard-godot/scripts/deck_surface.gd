@@ -4,6 +4,7 @@ var meshes: Array[Mesh] = []
 var hatches := {}
 var outlines: Array[PackedVector3Array] = []
 var rail_faces := PackedVector3Array()
+var saloon_doors := {}
 const PLANKS := preload("res://shaders/deck_planks.gdshader")
 
 static func hatch_id(index: int) -> int:
@@ -66,6 +67,8 @@ static func height(d: Dictionary, x: float, y: float=0.0) -> float:
 	return edge_height(d,x)+d.camber*(1.0-side*side)
 
 const DeckPromenade := preload("res://scripts/deck_promenade.gd")
+const DeckSaloon := preload("res://scripts/deck_saloon.gd")
+const SALOON_DOOR_BASE := -1000000
 const PromenadeWood := preload("res://shaders/promenade_wood.gdshader")
 
 
@@ -74,6 +77,7 @@ func rebuild(design: Dictionary, json: String, ship: Node) -> void:
 	hatches.clear()
 	outlines.clear()
 	rail_faces.clear()
+	saloon_doors.clear()
 	for child in get_children():
 		remove_child(child)
 		child.queue_free()
@@ -109,6 +113,15 @@ func rebuild(design: Dictionary, json: String, ship: Node) -> void:
 			rail_faces.append_array(gallery.contacts)
 		elif decks[i].get("guardrails",false):
 			_add_rails(node,outline)
+		if promenade and decks[i].has("saloon") and outline.size()>=4:
+			var room:=DeckSaloon.new()
+			room.name="PromenadeSaloon"
+			node.add_child(room)
+			var at:=lerpf(decks[i].x[0],decks[i].x[1],float(decks[i].saloon.at)*0.01)
+			room.build(decks[i],outline,edge_height(decks[i],at))
+			saloon_doors[SALOON_DOOR_BASE-i]=room
+			rail_faces.append_array(room.faces)
+
 		if not decks[i].has("hatch"):
 			continue
 		var hatch_mesh: Mesh=ship.deck_hatch_mesh(json,i)
