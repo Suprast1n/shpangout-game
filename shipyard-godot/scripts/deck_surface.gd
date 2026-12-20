@@ -6,6 +6,8 @@ var outlines: Array[PackedVector3Array] = []
 var rail_faces := PackedVector3Array()
 var saloon_doors := {}
 const PLANKS := preload("res://shaders/deck_planks.gdshader")
+const INNER_DECK := preload("res://shaders/inner_deck.gdshader")
+const LOFT_VOLUME := preload("res://scripts/loft_volume.gd")
 
 func set_dusk(on: bool) -> void:
 	for deck in get_children():
@@ -91,6 +93,7 @@ func rebuild(design: Dictionary, json: String, ship: Node) -> void:
 		remove_child(child)
 		child.queue_free()
 	var decks: Array=design.get("decks",[])
+	var clipped_decks: Array[ShaderMaterial] = []
 	for i in decks.size():
 		var m: Mesh = ship.deck_mesh(json,i)
 		meshes.append(m)
@@ -104,15 +107,23 @@ func rebuild(design: Dictionary, json: String, ship: Node) -> void:
 		var node := MeshInstance3D.new()
 		node.name="Deck%d" % i
 		node.mesh=m
-		var mat := StandardMaterial3D.new()
-		mat.albedo_color=Color("a3a097") if i%2==0 else Color("8ba3ae")
-		mat.metallic=0.13
-		mat.roughness=0.78
-		node.material_override=mat
+		var tint := Color("a3a097") if i%2==0 else Color("8ba3ae")
 		if decks[i].get("planked",false):
 			var plank_material := ShaderMaterial.new()
 			plank_material.shader = PromenadeWood if promenade else PLANKS
 			node.material_override=plank_material
+		elif decks[i].get("follow_hull",false) and design.has("lofted_shell"):
+			var inner := ShaderMaterial.new()
+			inner.shader = INNER_DECK
+			inner.set_shader_parameter("deck_tint",tint)
+			node.material_override = inner
+			clipped_decks.append(inner)
+		else:
+			var mat := StandardMaterial3D.new()
+			mat.albedo_color = tint
+			mat.metallic = 0.13
+			mat.roughness = 0.78
+			node.material_override = mat
 		add_child(node)
 		if promenade and outline.size()>=4:
 			var gallery:=DeckPromenade.new()
@@ -155,6 +166,9 @@ func rebuild(design: Dictionary, json: String, ship: Node) -> void:
 		finish.roughness=0.62
 		lid.material_override=finish
 		hatches[hatch_id(i)]={"pivot":pivot,"axis":(b-a).normalized(),"mesh":lid,"open":false}
+	if not clipped_decks.is_empty():
+		# One immutable ring texture for all matched steel decks on this hull.
+		LOFT_VOLUME.bind(LOFT_VOLUME.rings_for(design,null,0),clipped_decks)
 
 
 func span_at(index: int, x: float, fallback_width: float) -> Vector2:

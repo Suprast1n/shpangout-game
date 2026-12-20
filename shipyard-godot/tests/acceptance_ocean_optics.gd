@@ -50,6 +50,10 @@ func run() -> void:
 	lab.sync_view(0.0)
 	check(lab.mat.shader == Sea.SURFACE and lab.seabed.visible and lab.seabed.position.y == -8.0,
 		"renderer setup and eight-metre seabed")
+	var floor_: MeshInstance3D = ship.find_child("Deck1",true,false)
+	var floor_material := floor_.material_override as ShaderMaterial if floor_ else null
+	check(floor_material != null and floor_material.get_shader_parameter("loft_frames") == 22,
+		"hold floor uses the ship's shell to clip the exposed edge")
 	var physical: String = ship.state_hash()
 	var grid: PackedFloat32Array = ship.detail_heights()
 	if DisplayServer.get_name() == "headless":
