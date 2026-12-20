@@ -107,8 +107,7 @@ func follow_ocean(ocean: MeshInstance3D, focus: Vector3, near_window: Vector2) -
 func summary(knots: float, ship_position: Vector3, independent: bool, fenders: PackedFloat64Array, depth := PackedFloat64Array(), flow := PackedFloat64Array()) -> String:
 	var near := "Открытая вода" if open_water else "Акватория верфи"
 	var gap := Vector2(ship_position.x,ship_position.z).distance_to(shore_center)
-	var command: String = "Раздельно по валам" if independent else TITLES[selected]
-	onboard_hint.text="%s   ·   %.1f уз   ·   %s\n↑/↓ — тяга · ←/→ — руль · End — стоп" % [near,knots,command] if not independent else "%s   ·   %.1f уз   ·   %s\n←/→ — руль · F — к телеграфу" % [near,knots,command]
+	onboard_hint.text="%s   ·   ↑/↓ — тяга · ←/→ — руль · End — стоп" % near if not independent else "%s   ·   ←/→ — руль · End — стоп всем · F — к телеграфу" % near
 	var quay_hint := "До «Причала верфи»: %.0f м" % gap
 	if fenders.size()==2 and fenders[1]>0.0:
 		quay_hint="Борт касается кранцев"
@@ -132,4 +131,4 @@ func summary(knots: float, ship_position: Vector3, independent: bool, fenders: P
 			text+=" · МЕЛКО"
 		onboard_hint.text+="\n"+text
 		quay_hint+="\n[color=%s]%s[/color]" % ["#ffc17b" if grounded or depth[1]<0.65 else "#9cdde6",text]
-	return "[color=#95D8ED][b]СВОБОДНЫЙ ВЫХОД[/b][/color]\n%s · %.1f уз\nПриказ: %s\n%s" % [near,knots,command,quay_hint]
+	return "[color=#95D8ED][b]СВОБОДНЫЙ ВЫХОД[/b][/color]\n%s\n%s" % [near,quay_hint]

@@ -48,6 +48,9 @@ var comparison: VBoxContainer
 var _inertia_dialog: AcceptDialog
 var legacy_hull_skin: Material
 var telegraph: VBoxContainer
+const HelmStation := preload("res://scripts/helm_station.gd")
+var helm_station: HelmStation
+var _manual_helm_order := -1
 var passing := preload("res://scripts/passing_view.gd").new()
 var wake := preload("res://scripts/hull_wake.gd").new()
 var shared_water := preload("res://scripts/coupled_water.gd").new()
@@ -280,6 +283,9 @@ func _setup_slipway(design: Dictionary, resuming := false) -> void:
 		free_sail.name="FreeSail"
 		add_child(free_sail)
 		free_sail.build(slipway.riverbank.walk_shore[1].edges,_trial_column)
+		helm_station=HelmStation.new()
+		add_child(helm_station)
+		helm_station.setup(free_sail,telegraph,self)
 		# Старый рейс без кранцев получает запись при продолжении.
 		if ship.free_quay_report().is_empty() and not ship.set_free_quay(free_sail.fender_edge):
 			push_warning("Не удалось подключить кранцы причала")
@@ -468,6 +474,7 @@ func _toggle_chart(open: bool) -> void:
 		Input.mouse_mode=chart_previous_mouse
 		nautical_chart.drag=false
 	nautical_chart.visible=open
+	_sync_helm_station()
 
 
 func _free_sail_instruments(detailed: bool) -> void:
@@ -538,6 +545,7 @@ func _yard_walk_visibility(walking: bool) -> void:
 		inside.button.button_pressed=false
 	$HUD.visible=afloat and not walking
 	slipway.controls.visible=not afloat and not walking
+	_sync_helm_station()
 
 
 func _start_new() -> bool:
@@ -709,15 +717,18 @@ func _physics_process(_delta: float) -> void:
 	var helm_keys := not chart_open and not onboard.active and not (slipway and slipway.walk.active)
 	var roam_helm := not chart_open and free_sail!=null and not slipway.walk.active
 	var thrust := float(free_sail.order())*_trial_thrust if free_sail else 0.0
+	_manual_helm_order=-1
 	if helm_keys and Input.is_physical_key_pressed(KEY_W):
 		thrust = _trial_thrust
+		_manual_helm_order=5
 	elif helm_keys and Input.is_physical_key_pressed(KEY_S) and not Input.is_key_pressed(KEY_CTRL):
 		thrust = -0.5*_trial_thrust
-	var rudder := 0.0
+		_manual_helm_order=0
+	var rudder := helm_station.mouse_rudder() if helm_station and roam_helm else 0.0
 	if (helm_keys and Input.is_physical_key_pressed(KEY_A)) or (roam_helm and Input.is_physical_key_pressed(KEY_LEFT)):
-		rudder = -0.35
+		rudder = -HelmStation.WHEEL_LIMIT
 	elif (helm_keys and Input.is_physical_key_pressed(KEY_D)) or (roam_helm and Input.is_physical_key_pressed(KEY_RIGHT)):
-		rudder = 0.35
+		rudder = HelmStation.WHEEL_LIMIT
 	ship.set_controls(thrust, rudder)
 	if _debris_built:
 		_sync_debris()
@@ -732,6 +743,7 @@ func _walk_visibility(walking: bool) -> void:
 		inside.button.button_pressed = false
 	inside.show_onboard(walking)
 	$HUD.visible = not walking
+	_sync_helm_station()
 
 func _walk_toggle() -> void:
 	if onboard.active:
@@ -796,7 +808,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		if free_sail and ship.can_process():
 			var code: Key = event.physical_keycode if event.physical_keycode!=0 else event.keycode
-			if not (telegraph and telegraph.active) and free_sail.order_key(code):
+			var independent: bool=telegraph!=null and telegraph.active
+			if code==KEY_END and independent:
+				telegraph.stop_all()
+			if (code==KEY_END or not independent) and free_sail.order_key(code):
 				_update_hud()
 				get_viewport().set_input_as_handled()
 				return
@@ -1173,9 +1188,18 @@ func _rebind(sig: Signal, callable: Callable) -> void:
 
 # ---------------- обновление HUD и консоли ----------------
 
+func _sync_helm_station() -> void:
+	if not helm_station:
+		return
+	helm_station.sync(slipway.phase==Slipway.Phase.AFLOAT and not slipway.walk.active and not ship.is_broken(),
+		onboard.active,nautical_chart!=null and nautical_chart.visible,ship.forward_water_speed(),
+		ship.rudder_report(),ship.can_process(),_manual_helm_order)
+
+
 func _update_hud() -> void:
 	if telegraph:
 		telegraph._refresh()
+	_sync_helm_station()
 	var h = JSON.parse_string(ship.hydro_report())
 	if typeof(h) != TYPE_DICTIONARY:
 		return
@@ -1476,6 +1500,7 @@ func _toggle_pause() -> void:
 	var paused := ship.process_mode != Node.PROCESS_MODE_DISABLED
 	ship.process_mode = Node.PROCESS_MODE_DISABLED if paused else Node.PROCESS_MODE_INHERIT
 	pause_button.text = "Продолжить (P)" if paused else "Пауза (P)"
+	_sync_helm_station()
 
 func _build_strength_panel() -> void:
 	strength_panel = PanelContainer.new()

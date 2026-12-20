@@ -60,7 +60,7 @@ func setup(source: Node) -> void:
 	var stop:=_button(buttons,"Стоп всем",_preset.bind(STOP,STOP))
 	stop.name="StopAllShafts"
 	var hint:=Label.new()
-	hint.text="Разворот: один борт на средний вперёд, другой на полный назад. A/D — руль."
+	hint.text="Разворот: один борт вперёд, другой назад. A/D — руль."
 	hint.add_theme_font_size_override("font_size",12)
 	hint.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	details.add_child(hint)
@@ -79,6 +79,10 @@ func _toggle(on: bool) -> void:
 	if not ship.set_telegraph(on,0.0,0.0,0.0):
 		split.set_pressed_no_signal(false)
 	_refresh()
+
+func stop_all() -> void:
+	_preset(STOP,STOP)
+
 
 func _preset(port_index: int,starboard_index: int) -> void:
 	# Полный задний соответствует половине номинальной тяги. Парный

@@ -98,6 +98,18 @@ func run() -> void:
 	slip.start.pressed.emit()
 	slip._process(slip.duration)
 	check(trial.ship.can_process() and slip.phase==2,"ordinary stern-first launch hands the hull to ShipSim")
+	var helm=trial.helm_station
+	await tree.process_frame
+	var viewport:=tree.root.get_visible_rect().size
+	var helm_box: Rect2=helm.panel.get_global_rect()
+	check(helm.visible and trial.telegraph.get_parent()==helm.split_mount
+		and absf(helm_box.end.x-viewport.x+16.0)<1.5 and absf(helm_box.end.y-viewport.y+16.0)<1.5,
+		"helm, telegraph and speed are anchored together at bottom right")
+	helm.lever.select(0)
+	helm.lever.item_selected.emit(0)
+	check(trial.free_sail.selected==0 and helm.order_status.text.contains("назад"),"mouse telegraph sends astern order")
+	key(trial,KEY_END)
+	check(trial.free_sail.order()==0.0 and helm.order_status.text=="Стоп","keyboard mirrors the same telegraph")
 	var start: Vector3=trial.hull.global_position
 	trial.free_sail.details.set_pressed_no_signal(true)
 	trial._update_hud()
@@ -115,6 +127,9 @@ func run() -> void:
 		await tree.physics_frame
 	check(trial.onboard.active and trial.onboard.view.current and trial.free_sail.selected==0,
 		"walk on the same hull without losing the ordered thrust")
+	check(helm.visible and not helm.common.visible and not helm.rudder_buttons.visible
+		and helm.speed_caption.text.contains("ЗАДНИЙ ХОД"),
+		"on deck the instruments remain readable without clickable controls")
 	var moved: Vector3=trial.hull.global_position
 	trial._physics_process(0.0)
 	for i in 6:
@@ -141,6 +156,24 @@ func run() -> void:
 		"active port ship shares the surface instead of adding a second wave")
 	check(is_zero_approx(trial.wake.strength) and is_zero_approx(float(trial.sea_material.get_shader_parameter("wake_strength"))),
 		"new water does not draw the old V-shaped hull foam")
+	var has_rudder: bool=trial.ship.rudder_report().size()==3
+	if has_rudder:
+		trial.ship.set_controls(0.0,-0.35)
+		trial.ship.advance_ticks(120)
+		trial._update_hud()
+		check(helm.rudder_readout.text.begins_with("Лево") and helm.dial.angle<0.0,
+			"port label and wheel follow the actual physical angle")
+		trial.ship.set_controls(0.0,0.35)
+		trial.ship.advance_ticks(240)
+		trial._update_hud()
+		check(helm.rudder_readout.text.begins_with("Право") and helm.dial.angle>0.0,
+			"starboard label and wheel follow the actual physical angle")
+		trial.ship.set_controls(0.0,0.0)
+		trial.ship.advance_ticks(240)
+		trial._update_hud()
+		check(helm.rudder_readout.text=="Прямо","returned rudder reads centered")
+	else:
+		check(helm.rudder_readout.text=="Нет руля","no false angle for a hull without a rudder")
 	var levels: PackedFloat32Array=trial.ship.local_heights()
 	trial.water_foam.button_pressed=false
 	check(not trial.sea_material.get_shader_parameter("show_foam"),"foam off independently")
