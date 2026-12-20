@@ -15,6 +15,8 @@ var mode := "sandbox"
 var notice := ""
 var start_onboard := false
 var start_slipway := false
+var free_sail := false
+var free_launch_pose := Transform3D.IDENTITY
 var start_port := false
 var start_storm := false
 var start_bar := false
@@ -33,6 +35,8 @@ func reset() -> void:
 	mode = "sandbox"
 	start_onboard = false
 	start_slipway = false
+	free_sail = false
+	free_launch_pose = Transform3D.IDENTITY
 	start_port = false
 	start_storm = false
 	start_bar = false
@@ -52,7 +56,7 @@ func enter_editor(json: String, path: String) -> Error:
 		storm_reference.clear()
 	return result
 
-func launch(json: String, walk := false, deck := -1, slipway := false, port := false, storm := false, shoal := false) -> Error:
+func launch(json: String, walk := false, deck := -1, slipway := false, port := false, storm := false, shoal := false, roam := false) -> Error:
 	var result := get_tree().change_scene_to_file(TRIAL)
 	if result == OK:
 		project_path=""
@@ -62,7 +66,9 @@ func launch(json: String, walk := false, deck := -1, slipway := false, port := f
 		blueprint = json
 		mode = "editor"
 		start_onboard = walk
-		start_slipway = slipway
+		free_sail = roam
+		free_launch_pose = Transform3D.IDENTITY
+		start_slipway = slipway or roam
 		start_port = port
 		start_storm = storm
 		start_bar = shoal
@@ -83,7 +89,13 @@ func save_trial(ship: Node) -> Error:
 	var payload: String = ship.trial_save()
 	if payload.is_empty():
 		return ERR_INVALID_DATA
-	var data := mode + "\n" + payload
+	var header := mode
+	if free_sail:
+		var p := free_launch_pose
+		var v := [p.basis.x.x,p.basis.x.y,p.basis.x.z,p.basis.y.x,p.basis.y.y,p.basis.y.z,
+			p.basis.z.x,p.basis.z.y,p.basis.z.z,p.origin.x,p.origin.y,p.origin.z]
+		header = "free_sail:" + JSON.stringify(v)
+	var data := header + "\n" + payload
 	var bytes := (data.sha256_text() + "\n" + data).to_utf8_buffer()
 	if bytes.size() > MAX_BYTES:
 		return ERR_OUT_OF_MEMORY
@@ -109,9 +121,24 @@ func resume_trial() -> Error:
 	var data := file.get_as_text().split("\n", true, 2)
 	var checksum := data[0]
 	file.close()
-	if data.size() != 3 or data[1] not in ["editor", "sandbox", "demo"] or data[2].is_empty():
+	if data.size() != 3 or data[2].is_empty():
 		return ERR_FILE_CORRUPT
 	if checksum != (data[1] + "\n" + data[2]).sha256_text():
+		return ERR_FILE_CORRUPT
+	var roam := data[1].begins_with("free_sail:")
+	var pose := Transform3D.IDENTITY
+	if roam:
+		var values: Variant = JSON.parse_string(data[1].trim_prefix("free_sail:"))
+		if not values is Array or values.size()!=12:
+			return ERR_FILE_CORRUPT
+		for v in values:
+			if not (v is float or v is int) or not is_finite(float(v)):
+				return ERR_FILE_CORRUPT
+		pose = Transform3D(Vector3(values[0],values[1],values[2]),Vector3(values[3],values[4],values[5]),
+			Vector3(values[6],values[7],values[8]),Vector3(values[9],values[10],values[11]))
+		if not pose.is_finite() or not is_equal_approx(pose.basis.determinant(),1.0):
+			return ERR_FILE_CORRUPT
+	elif data[1] not in ["editor","sandbox","demo"]:
 		return ERR_FILE_CORRUPT
 	var result := get_tree().change_scene_to_file(TRIAL)
 	if result == OK:
@@ -119,7 +146,9 @@ func resume_trial() -> Error:
 		section_image.clear()
 		profile_image.clear()
 		storm_reference.clear()
-		mode = data[1]
+		mode = "editor" if roam else data[1]
+		free_sail = roam
+		free_launch_pose = pose
 		start_onboard = false
 		start_slipway = false
 		start_port = false

@@ -141,7 +141,7 @@ void vertex() {
 		VERTEX.xz += offset;
 	} else {
 		float k = 6.28318530718 / max(wavelength, 0.0001);
-		float psi = k * VERTEX.x + phase;
+		float psi = k * point.x + phase;
 		h = amplitude * cos(psi);
 		normal.x = k * amplitude * sin(psi);
 	}

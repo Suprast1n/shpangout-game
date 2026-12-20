@@ -206,6 +206,7 @@ func _build_ui() -> void:
 	file_menu.get_popup().add_separator()
 	file_menu.get_popup().add_item("Проба 60 с",2)
 	file_menu.get_popup().add_item("Спуск со стапеля…",4)
+	file_menu.get_popup().add_item("Свободный выход с верфи…",10)
 	file_menu.get_popup().add_item("Портовая проба…",5)
 	file_menu.get_popup().add_item("Штормовая проба…",6)
 	file_menu.get_popup().add_item("Проход через мелководье…",7)
@@ -478,6 +479,8 @@ func _project_action(id: int) -> void:
 
 		9:
 			_open_storm_comparison()
+		10:
+			handoff_to_simulation(false,true,false,false,false,true)
 
 func _open_storm_comparison() -> void:
 	if canonical.is_empty() or refresh_panel().is_empty():
@@ -1219,7 +1222,7 @@ func run_probe(seconds: float) -> Dictionary:
 
 
 ## Передача чертежа в greybox-сцену: проектная масса/KG + канонический JSON.
-func handoff_to_simulation(walk := false, slipway := false, port := false, storm := false, shoal := false) -> void:
+func handoff_to_simulation(walk := false, slipway := false, port := false, storm := false, shoal := false, free_sail := false) -> void:
 	_refresh_timer.stop()
 	refresh_panel()
 	if canonical == "" or design.is_empty():
@@ -1230,7 +1233,7 @@ func handoff_to_simulation(walk := false, slipway := false, port := false, storm
 		return
 	var image := underlay.snapshot()
 	var side_image := profile_underlay.snapshot()
-	var result := TrialSession.launch(canonical, walk,deck_panel.index if not deck_panel.applying_new else -1,slipway,port,storm,shoal)
+	var result := TrialSession.launch(canonical, walk,deck_panel.index if not deck_panel.applying_new else -1,slipway,port,storm,shoal,free_sail)
 	if result == OK:
 		TrialSession.section_image=image
 		TrialSession.profile_image=side_image

@@ -75,11 +75,11 @@ static func design_bounds(design: Dictionary, mesh: Mesh) -> AABB:
 	return box
 
 
-func rig(model: Node3D, box: AABB, frames: Array) -> void:
+func rig(model: Node3D, box: AABB, frames: Array, saved_launch: Variant = null) -> void:
 	hull=model
 	bounds=box
-	rest_local=hull.transform
-	rest_world=hull.global_transform
+	rest_world=hull.global_transform if saved_launch==null else saved_launch
+	rest_local=hull.transform if saved_launch==null else hull.get_parent_node_3d().global_transform.affine_inverse()*rest_world
 	var length := maxf(bounds.size.x,4.0)
 	var beam := maxf(bounds.size.z,1.5)
 	yard_reserve=Stock.reserve(length,beam)
@@ -98,8 +98,17 @@ func rig(model: Node3D, box: AABB, frames: Array) -> void:
 	_build_controls()
 	add_child(effects)
 	effects.setup(bounds,frames,coast_x)
-	_pose(0.0)
-	_build_keel_blocks(length,beam)
+	if saved_launch==null:
+		_pose(0.0)
+		_build_keel_blocks(length,beam)
+	else:
+		phase=Phase.AFLOAT
+		add_child(keel_blocks)
+		keel_blocks.hide()
+		cradle.hide()
+		controls.hide()
+		walk.set_crane_station(Rect2(),0.0)
+		spectators.pose(1.0)
 	set_process(false)
 
 

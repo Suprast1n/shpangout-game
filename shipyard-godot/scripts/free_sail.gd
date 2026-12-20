@@ -1,0 +1,102 @@
+extends Node3D
+## Открытое плавание: берег, ориентир и команды тяги. Состояние судна ведёт ShipSim.
+const ORDERS := [-0.5,-0.25,0.0,0.28,0.55,1.0]
+const TITLES := ["Полный назад","Малый назад","Стоп","Малый вперёд","Средний вперёд","Полный вперёд"]
+const STOP := 2
+
+var selected := STOP
+var quay := Vector3.ZERO
+var shore_center := Vector2.ZERO
+var open_water := false
+var details := CheckButton.new()
+var onboard_hint := Label.new()
+
+
+func build(edges: PackedVector3Array, column: VBoxContainer) -> void:
+	# Край уже существующей прогулочной набережной; ничего не ставим
+	# поперёк стапельных дорожек или пути из русла.
+	var i := edges.size() >> 1
+	quay=edges[i]
+	shore_center=Vector2(quay.x,quay.z)
+	var label := Label3D.new()
+	label.text="ПРИЧАЛ ВЕРФИ"
+	label.pixel_size=0.012
+	label.font_size=152
+	label.outline_size=16
+	label.modulate=Color("#ffdd9e")
+	label.rotation_degrees.y=-90.0
+	label.position=quay+Vector3(-0.02,0.91,0)
+	add_child(label)
+	for f in [-1,1]:
+		var p := edges[i+f*2]+Vector3(0.52,0,0)
+		_post(p,Vector3(0.24,2.1,0.24),Color("#343e44"),false)
+		_post(p+Vector3.UP*2.08,Vector3(0.42,0.38,0.42),Color("#ffcf82"),true)
+	details.name="FreeSailDetails"
+	details.text="Подробные приборы"
+	details.focus_mode=Control.FOCUS_NONE
+	column.add_child(details)
+
+
+func _post(base: Vector3, size: Vector3, color: Color, emissive: bool) -> void:
+	var material := StandardMaterial3D.new()
+	material.albedo_color=color
+	material.emission_enabled=emissive
+	material.emission=color
+	var mesh := BoxMesh.new()
+	mesh.size=size
+	mesh.material=material
+	var instance := MeshInstance3D.new()
+	instance.mesh=mesh
+	instance.position=base+Vector3.UP*size.y*0.5
+	add_child(instance)
+
+
+func mount_hint(layer: CanvasLayer) -> void:
+	layer.add_child(onboard_hint)
+	onboard_hint.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
+	onboard_hint.grow_horizontal=Control.GROW_DIRECTION_BOTH
+	onboard_hint.offset_top=19.0
+	onboard_hint.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	onboard_hint.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	onboard_hint.add_theme_color_override("font_outline_color",Color("#111b24"))
+	onboard_hint.add_theme_constant_override("outline_size",7)
+
+
+func order_key(code: Key) -> bool:
+	match code:
+		KEY_UP: selected=mini(selected+1,ORDERS.size()-1)
+		KEY_DOWN: selected=maxi(selected-1,0)
+		KEY_END: selected=STOP
+		_: return false
+	return true
+
+
+func order() -> float:
+	return ORDERS[selected]
+
+
+func update_area(ship_position: Vector3,length: float,coast: float) -> void:
+	open_water=ship_position.x<coast-maxf(45.0,length*1.1)
+
+
+func follow_ocean(ocean: MeshInstance3D, focus: Vector3) -> void:
+	# Сетка держится вокруг камеры/судна без края моря посреди курса.
+	# Сдвиг всегда на целое число ячеек; фаза считается в мировых осях.
+	var plane := ocean.mesh as PlaneMesh
+	var size := plane.size
+	var center := Vector2(ocean.position.x,ocean.position.z)
+	var at := Vector2(focus.x,focus.z)
+	if (at-center).abs().x<size.x*0.21 and (at-center).abs().y<size.y*0.21:
+		return
+	var cell := size/Vector2(plane.subdivide_width+1,plane.subdivide_depth+1)
+	var step := cell*16.0
+	var next := at.snapped(step)
+	ocean.position=Vector3(next.x,ocean.position.y,next.y)
+
+
+func summary(knots: float, ship_position: Vector3, independent: bool) -> String:
+	var near := "Открытая вода" if open_water else "Акватория верфи"
+	var gap := Vector2(ship_position.x,ship_position.z).distance_to(shore_center)
+	var command: String = "Раздельно по валам" if independent else TITLES[selected]
+	onboard_hint.text="%s   ·   %.1f уз   ·   %s\n↑/↓ — тяга · ←/→ — руль · End — стоп" % [near,knots,command] if not independent else "%s   ·   %.1f уз   ·   %s\n←/→ — руль · F — к телеграфу" % [near,knots,command]
+	return "[color=#95D8ED][b]СВОБОДНЫЙ ВЫХОД[/b][/color]\n%s · %.1f уз\nПриказ: %s\nДо ориентира «Причал верфи»: %.0f м" % [near,knots,command,gap]

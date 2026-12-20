@@ -25,6 +25,7 @@ const MESH_SAMPLES := 24
 const Slipway := preload("res://scripts/slipway.gd")
 const WorkbenchStage := preload("res://scripts/bench/stage.gd")
 var slipway: Slipway
+var free_sail: Node3D
 var harbor: Node3D
 var bar_trial: Node3D
 var _storm_bar := false
@@ -188,7 +189,13 @@ func _ready() -> void:
 			bar_trial.add_review(_trial_column,_open_storm_bar_review)
 		passing.menu.hide()
 		_update_hud()
-	if TrialSession.start_slipway and not resuming:
+	if TrialSession.free_sail:
+		_setup_slipway(design,resuming)
+		if resuming:
+			_toggle_pause()
+			trial_notice.text="Рейс загружен · P — продолжить"
+			trial_notice.show()
+	elif TrialSession.start_slipway and not resuming:
 		_setup_slipway(design)
 	elif resuming:
 		_toggle_pause()
@@ -235,7 +242,7 @@ func _setup_harbor(report: Dictionary) -> void:
 	_update_hud()
 
 
-func _setup_slipway(design: Dictionary) -> void:
+func _setup_slipway(design: Dictionary, resuming := false) -> void:
 	ship.process_mode=Node.PROCESS_MODE_DISABLED
 	$HUD.hide()
 	var air: Environment=$WorldEnvironment.environment.duplicate()
@@ -249,7 +256,26 @@ func _setup_slipway(design: Dictionary) -> void:
 	slipway.name="Slipway"
 	add_child(slipway)
 	var box := Slipway.design_bounds(design,hull.mesh)
-	slipway.rig(hull,box,design.get("frames",[]))
+	var saved_pose: Variant=TrialSession.free_launch_pose if resuming else null
+	slipway.rig(hull,box,design.get("frames",[]),saved_pose)
+	if TrialSession.free_sail:
+		TrialSession.free_launch_pose=slipway.rest_world
+		free_sail=preload("res://scripts/free_sail.gd").new()
+		free_sail.name="FreeSail"
+		add_child(free_sail)
+		free_sail.build(slipway.riverbank.walk_shore[1].edges,_trial_column)
+		free_sail.mount_hint(onboard.overlay)
+		strength_panel.hide()
+		pause_button.reparent(_trial_column)
+		passing.menu.hide()
+		var inertia_button := _trial_column.get_node_or_null("AddedInertiaButton")
+		if inertia_button:
+			inertia_button.hide()
+		_free_sail_instruments(false)
+		free_sail.details.toggled.connect(_free_sail_instruments)
+		$HUD/Panel/VBox/Help.text="↑/↓ — держать тягу · ←/→ — руль · End — стоп
+WASD — ручное управление · F — на борт
+G — прогулка по верфи · P — пауза · F11 — в редактор"
 	slipway.back_requested.connect(_back_from_slipway)
 	slipway.afloat.connect(_hand_off_slipway)
 	var camera := $Camera
@@ -286,6 +312,18 @@ func _setup_slipway(design: Dictionary) -> void:
 	_aim_river_camera()
 	camera._process(0.0)
 	_sync_sea_mask()
+	if resuming:
+		_hand_off_slipway()
+		free_sail.follow_ocean(ocean,hull.global_position)
+
+
+func _free_sail_instruments(detailed: bool) -> void:
+	strength_panel.visible=detailed
+	report.custom_minimum_size.y=184.0 if detailed else 0.0
+	report.fit_content=not detailed
+	report.scroll_active=detailed
+	$HUD/Panel.offset_bottom=380.0 if detailed else 16.0
+	_update_hud()
 
 
 func _aim_river_camera() -> void:
@@ -325,6 +363,8 @@ func _hand_off_slipway() -> void:
 	yard_trial_walk.show()
 	$HUD.visible=not slipway.walk.active
 	trial_notice.text="Судно на плаву · F11 — обратно в редактор"
+	if free_sail:
+		trial_notice.text="Сошли кормой: чтобы отойти от берега, дайте задний ход."
 	trial_notice.show()
 	ship.process_mode=Node.PROCESS_MODE_INHERIT
 	_update_hud()
@@ -479,6 +519,11 @@ func _process(delta: float) -> void:
 	flood_plan.stop.visible=skip_ticks>0
 	if bar_trial:
 		bar_trial.follow_sea(ship)
+	if free_sail:
+		var visual_focus := hull.global_position
+		if slipway.walk.active or river_camera.current:
+			visual_focus=get_viewport().get_camera_3d().global_position
+		free_sail.follow_ocean(ocean,visual_focus)
 	var visual_time: float = ship.simulation_time()
 	ocean.mesh.material.set_shader_parameter("sim_time", visual_time)
 	slam_spray.sync(ship.slam_visual_events(),visual_time,inside.button.button_pressed or ship.is_broken())
@@ -493,15 +538,16 @@ func _physics_process(_delta: float) -> void:
 	if not ship.can_process():
 		return
 	var helm_keys := not onboard.active and not (slipway and slipway.walk.active)
-	var thrust := 0.0
+	var roam_helm := free_sail!=null and not slipway.walk.active
+	var thrust := float(free_sail.order())*_trial_thrust if free_sail else 0.0
 	if helm_keys and Input.is_physical_key_pressed(KEY_W):
 		thrust = _trial_thrust
 	elif helm_keys and Input.is_physical_key_pressed(KEY_S) and not Input.is_key_pressed(KEY_CTRL):
 		thrust = -0.5*_trial_thrust
 	var rudder := 0.0
-	if helm_keys and Input.is_physical_key_pressed(KEY_A):
+	if (helm_keys and Input.is_physical_key_pressed(KEY_A)) or (roam_helm and Input.is_physical_key_pressed(KEY_LEFT)):
 		rudder = -0.35
-	elif helm_keys and Input.is_physical_key_pressed(KEY_D):
+	elif (helm_keys and Input.is_physical_key_pressed(KEY_D)) or (roam_helm and Input.is_physical_key_pressed(KEY_RIGHT)):
 		rudder = 0.35
 	ship.set_controls(thrust, rudder)
 	if _debris_built:
@@ -565,8 +611,17 @@ func _unhandled_input(event: InputEvent) -> void:
 			_walk_toggle()
 			get_viewport().set_input_as_handled()
 			return
+		if free_sail and ship.can_process():
+			var code: Key = event.physical_keycode if event.physical_keycode!=0 else event.keycode
+			if not (telegraph and telegraph.active) and free_sail.order_key(code):
+				_update_hud()
+				get_viewport().set_input_as_handled()
+				return
 		if onboard.active:
-			if event.is_action_pressed("walk_jump"):
+			if event.keycode==KEY_F11 and free_sail:
+				onboard.stop()
+				_back_from_slipway()
+			elif event.is_action_pressed("walk_jump"):
 				onboard.jump()
 			elif event.is_action_pressed("walk_interact"):
 				onboard.interact()
@@ -753,7 +808,7 @@ func _save() -> void:
 	var result := TrialSession.save_trial(ship)
 	trial_notice.show()
 	if result == OK:
-		trial_notice.text = "Испытание сохранено · %.1f с" % ship.simulation_time()
+		trial_notice.text = "Рейс сохранён" if free_sail else "Испытание сохранено · %.1f с" % ship.simulation_time()
 	else:
 		trial_notice.text = "Ошибка сохранения · " + error_string(result)
 
@@ -914,6 +969,26 @@ func _update_hud() -> void:
 		return
 	var gm: float = h.get("gm_fluid_m", 0.0)
 	var txt := "[color=#95D8ED][b]ИСПЫТАНИЕ СУДНА[/b][/color]\n"
+	if free_sail:
+		var p := hull.global_position
+		var r: PackedFloat64Array=ship.resistance_report()
+		var knots := r[0]*1.943844 if r.size()==3 else 0.0
+		free_sail.update_area(p,slipway.bounds.size.x,slipway.coast_x)
+		txt=free_sail.summary(knots,p,telegraph!=null and telegraph.active)+"\n\n"
+		state_label.visible=free_sail.details.button_pressed
+		if not free_sail.details.button_pressed:
+			if ship.is_broken():
+				txt+="[color=#ff8986]Корпус разломился.[/color]"
+			elif gm<0.0:
+				txt+="[color=#ffc47d]Судно теряет остойчивость.[/color]"
+			if dcc.visible:
+				var live: Dictionary=JSON.parse_string(ship.state_report())
+				_update_dcc(live)
+			_update_strength()
+			if ship.is_broken() and not _debris_built:
+				_build_debris_nodes()
+			report.text=txt.strip_edges()
+			return
 	if harbor:
 		var port: Dictionary=JSON.parse_string(ship.port_trial_report())
 		txt+=harbor.update_port(port)+"\n\n"
