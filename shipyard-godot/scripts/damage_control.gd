@@ -80,6 +80,7 @@ var _open_count := -1
 var _pump_count := -1
 
 # ---- ПАКЕТ 010 (Фаза 5) ----
+const SeaOptics := preload("res://scripts/sea_optics.gd")
 const PlotScript := preload("res://scripts/plot.gd")
 var strength_panel: PanelContainer = null
 var strength_label: RichTextLabel = null
@@ -283,6 +284,7 @@ func _setup_slipway(design: Dictionary, resuming := false) -> void:
 	var saved_pose: Variant=TrialSession.free_launch_pose if resuming else null
 	slipway.rig(hull,box,design.get("frames",[]),saved_pose)
 	if TrialSession.free_sail:
+		SeaOptics.use_surface(sea_material)
 		TrialSession.free_launch_pose=slipway.rest_world
 		free_sail=preload("res://scripts/free_sail.gd").new()
 		free_sail.name="FreeSail"
@@ -356,6 +358,12 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 			coastal_region.enable_strait()
 		else:
 			push_warning("Пролив не подключён к модели района.")
+		if ship.has_coastal_depth():
+			SeaOptics.draw_charted_bed(coastal_region,ship,coastal_region.depth_patch,ocean.position.y)
+		if ship.has_strait():
+			SeaOptics.draw_charted_bed(coastal_region,ship,coastal_region.strait_bank,ocean.position.y)
+		sea_material.set_shader_parameter("water_turbidity",0.30)
+		SeaOptics.sync_sky(sea_material,$WorldEnvironment.environment,1.0)
 
 		if ship.has_cape_berth() or ship.set_cape_berth(coastal_region.landmarks[2].point):
 			cape_moorings=preload("res://scripts/cape_moorings.gd").new()
@@ -1065,6 +1073,7 @@ func _set_dusk(on: bool) -> void:
 	trial_lighting.set_dusk(on)
 	dusk_button.set_pressed_no_signal(on)
 	sea_material.set_shader_parameter("evening_grade",1.0 if on else 0.0)
+	SeaOptics.sync_sky(sea_material,$WorldEnvironment.environment,0.54 if on else 1.0)
 	onboard.deck_model.set_dusk(on)
 	vessel_lights.set_active(on)
 	var viewer:=get_viewport().get_camera_3d()
@@ -1092,6 +1101,7 @@ func _sync_ocean() -> void:
 	var wetness := trial_lighting.weather(settings,_spectral)
 	if dusk:
 		trial_lighting.set_dusk(true)
+	SeaOptics.sync_sky(mat,$WorldEnvironment.environment,0.54 if dusk else 1.0)
 	mat.set_shader_parameter("wind_chop",smoothstep(6.0,24.0,float(settings.get("wind",0.0))) if _spectral else 0.0)
 	var direction:=deg_to_rad(float(settings.get("direction",0.0)))
 	mat.set_shader_parameter("wind_axis",Vector2(cos(direction),-sin(direction)) if _spectral else Vector2(0.82,0.5723635))

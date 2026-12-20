@@ -79,7 +79,7 @@ jobs:
           & $env:GODOT_EXE --headless --path shipyard-godot res://tests/acceptance_coupled_water.tscn
           if ($LASTEXITCODE -ne 0) { throw "Water trial failed" }
           $env:WATER_COUPLED="1"
-          foreach ($scene in @("free_sail", "boarding_spawn", "deep_flood", "detail_water")) {
+          foreach ($scene in @("free_sail", "boarding_spawn", "deep_flood", "detail_water", "ocean_optics")) {
             & $env:GODOT_EXE --headless --path shipyard-godot "res://tests/acceptance_$scene.tscn"
             if ($LASTEXITCODE -ne 0) { throw "Acceptance failed: $scene" }
           }

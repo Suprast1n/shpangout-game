@@ -1,5 +1,6 @@
 extends Node3D
 ## Одинаковая буксировочная программа для обоих вариантов воды.
+const SeaOptics := preload("res://scripts/sea_optics.gd")
 const Volume := preload("res://scripts/loft_volume.gd")
 const DESIGN := "res://blueprints/cargo_steamer.json"
 @onready var ship = $Ship
@@ -19,6 +20,7 @@ var foam := CheckButton.new()
 var lines := CheckButton.new()
 var pause := Button.new()
 var readout := Label.new()
+var seabed: MeshInstance3D
 var remainder := 0.0
 var azimuth := -0.24
 var pitch := 0.56
@@ -32,7 +34,10 @@ func _ready() -> void:
 	lighting.setup($WorldEnvironment,$Sun)
 	var region := preload("res://scripts/coastal_region.gd").new()
 	$Ocean.mesh = region.ocean_mesh(Vector2(512,512),512)
+	mat = mat.duplicate()
+	SeaOptics.use_surface(mat)
 	$Ocean.material_override = mat
+	seabed = SeaOptics.flat_lab_bed(self,Vector2(512,512))
 	region.free()
 	ship.process_mode = Node.PROCESS_MODE_DISABLED
 	if not ship.load_design(design_json):
@@ -149,6 +154,10 @@ func restart() -> void:
 		mat.set_shader_parameter("waves_b",_pack(ship.wave_uniforms_b()))
 		mat.set_shader_parameter("height_scale",JSON.parse_string(ship.active_weather()).height*0.5)
 	lighting.weather(JSON.parse_string(ship.active_weather()),storm.button_pressed)
+	SeaOptics.sync_sky(mat,$WorldEnvironment.environment,1.0)
+	seabed.position.y = -[200.0,8.0][depth.selected]
+	seabed.visible = depth.selected == 1
+	mat.set_shader_parameter("water_turbidity",0.22 if depth.selected == 1 else 0.0)
 	mat.set_shader_parameter("wind_chop",0.76 if storm.button_pressed else 0.0)
 	mat.set_shader_parameter("wave_count",ship.wave_count())
 	wake.setup(rings,$Ship/Hull.get_aabb(),mat,ship.global_transform)
