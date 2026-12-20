@@ -3,6 +3,7 @@ extends Control
 var region: Node
 var atlas: Node
 var depth_ship: Node
+var current_ship: Node
 var cursor_point: Variant = null
 var world_view := false
 var local_center := Vector2.ZERO
@@ -184,6 +185,8 @@ func _draw() -> void:
 		draw_colored_polygon(points,Color("#a6aa87"))
 		points.append(points[0])
 		draw_polyline(points,Color("#dece99"),1.8,true)
+	if not world_view and current_ship:
+		_draw_current()
 	for m in region.landmarks if not world_view else [region.landmarks[0]]:
 		var at := project(m.point)
 		if m.kind=="light":
@@ -205,7 +208,7 @@ func _draw() -> void:
 	draw_colored_polygon(PackedVector2Array([boat+heading*13.,boat-heading*9.+side*7.,boat-heading*5.,boat-heading*9.-side*7.]),Color("#67e0f0"))
 	draw_rect(Rect2(Vector2.ZERO,Vector2(size.x,84.)),Color("#0d242e"))
 	draw_string(font,Vector2(27,39),"СЕВЕРНЫЙ ОКЕАН" if world_view else "ПРИБРЕЖНЫЙ РАЙОН",HORIZONTAL_ALIGNMENT_LEFT,-1,24,gold)
-	draw_string(font,Vector2(28,66),"Вестмарк  /  Остэрн   ·   ○ пассажирские порты   □ грузовые порты" if world_view else "Верфь  /  Седой мыс  /  Мысовой причал  ·  охра — банка, голубой — фарватер",HORIZONTAL_ALIGNMENT_LEFT,-1,14,ink)
+	draw_string(font,Vector2(28,66),"Вестмарк  /  Остэрн   ·   ○ пассажирские порты   □ грузовые порты" if world_view else "Верфь  /  Седой мыс  /  Мысовой причал  ·  охра — банка, стрелки — течение",HORIZONTAL_ALIGNMENT_LEFT,-1,14,ink)
 	var rose := Vector2(size.x-54.,116.)
 	draw_string(font,rose+Vector2(-5.,8.),"С",HORIZONTAL_ALIGNMENT_LEFT,-1,15,ink)
 	draw_colored_polygon(PackedVector2Array([rose-Vector2(0,24),rose+Vector2(5,-3),rose+Vector2(-5,-3)]),gold)
@@ -219,13 +222,42 @@ func _draw() -> void:
 	var status := "Колесо — масштаб · СКМ — сдвиг · ЛКМ — метка · ПКМ — убрать метку"
 	if marker!=null:
 		status="%s · %.2f мор. мили по прямой" % [marker_name if not marker_name.is_empty() else "Метка",point.distance_to(marker)/1852.]
-	if not world_view and depth_ship:
+	if not world_view:
 		var at: Variant=marker if marker!=null else cursor_point
 		if at is Vector2:
-			var sounding: float=depth_ship.coastal_sounding(at.x,at.y)
-			if sounding>0.0:
-				status="Глубина %s: %.2f м  ·  %s" % ["у метки" if marker!=null else "под курсором",sounding,status]
+			var sounding: float=depth_ship.coastal_sounding(at.x,at.y) if depth_ship else -1.0
+			var flow: Vector2=current_ship.water_current_at(at.x,at.y) if current_ship else Vector2.ZERO
+			if sounding>0.0 or flow.length()>0.03:
+				var sound_text := "Глубина %.2f м" % sounding if sounding>0.0 else "Нет отметки глубины"
+				var flow_text := " течение %.1f уз на %03d°" % [
+					flow.length()*1.943844,roundi(fposmod(rad_to_deg(atan2(flow.x,-flow.y)),360.0))%360]
+				if flow.length()<0.03:
+					flow_text="течение почти отсутствует"
+				status="%s · %s · %s" % ["Метка" if marker!=null else "Курсор",sound_text,flow_text]
 	draw_string(font,Vector2(350.,size.y-21.),status,HORIZONTAL_ALIGNMENT_LEFT,-1,14,ink)
+
+func _draw_current() -> void:
+	var field: Dictionary=region.current_patch
+	var c:=Vector2(field.center[0],field.center[1])
+	var extent:=Vector2(field.reach[0],field.reach[1])
+	if zoom<0.16 or not Rect2(project(c-extent),extent*2.0*zoom).intersects(Rect2(Vector2.ZERO,size)):
+		return
+	var tint:=Color("#80d0b6")
+	for ny: float in [-0.62,0.0,0.62]:
+		for nx: float in [-0.78,-0.52,-0.26,0.0,0.26,0.52,0.78]:
+			var p:=c+Vector2(nx,ny)*extent
+			var flow: Vector2=current_ship.water_current_at(p.x,p.y)
+			var speed:=flow.length()
+			if speed<0.075:
+				continue
+			var pos:=project(p)
+			var way:=flow/speed
+			var tip:=pos+way*(7.0+speed*14.0)
+			var side:=way.orthogonal()
+			draw_line(pos,tip,tint,1.35,true)
+			draw_colored_polygon(PackedVector2Array([tip,tip-way*5.0+side*2.8,
+				tip-way*5.0-side*2.8]),tint)
+
 
 func _draw_depth(font: Font) -> void:
 	var d: Dictionary=region.depth_patch

@@ -315,6 +315,9 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 		coastal_region.name="CoastalRegion"
 		add_child(coastal_region)
 		coastal_region.build(slipway.coast_x,slipway.riverbank.walk_shore,free_sail.quay)
+		if not ship.has_coastal_current():
+			if not ship.set_coastal_current(JSON.stringify(coastal_region.current_patch)):
+				push_warning("Течение не подключено к модели района.")
 		if ship.has_coastal_depth() or ship.set_coastal_depth(JSON.stringify(coastal_region.depth_patch)):
 			coastal_region.add_depth_buoys()
 		else:
@@ -350,6 +353,8 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 		nautical_chart.setup(coastal_region,ocean_atlas)
 		if ship.has_coastal_depth():
 			nautical_chart.depth_ship=ship
+		if ship.has_coastal_current():
+			nautical_chart.current_ship=ship
 		nautical_chart.close_requested.connect(_toggle_chart.bind(false))
 		var chart_button := Button.new()
 		chart_button.text="Морская карта · M"
@@ -562,7 +567,7 @@ func _sync_prop_foam() -> void:
 
 func _process(delta: float) -> void:
 	var sliding := slipway != null and slipway.phase==Slipway.Phase.SLIDING
-	var flow: Vector2 = ship.port_current_at(hull.global_position.x,hull.global_position.z) if harbor else Vector2.ZERO
+	var flow: Vector2 = ship.water_current_at(hull.global_position.x,hull.global_position.z) if harbor or free_sail else Vector2.ZERO
 	wake.follow(hull.global_transform,delta,not ship.is_broken() and (ship.can_process() or sliding),
 		slipway.coast_x if slipway else INF,flow)
 	reactive_water.follow(hull.global_transform,delta,not ship.is_broken() and (ship.can_process() or sliding),
@@ -1063,7 +1068,7 @@ func _update_hud() -> void:
 		var r: PackedFloat64Array=ship.resistance_report()
 		var knots := r[0]*1.943844 if r.size()==3 else 0.0
 		free_sail.update_area(p,slipway.bounds.size.x,slipway.coast_x)
-		txt=free_sail.summary(knots,p,telegraph!=null and telegraph.active,ship.free_quay_report(),ship.coastal_depth_report())+"\n\n"
+		txt=free_sail.summary(knots,p,telegraph!=null and telegraph.active,ship.free_quay_report(),ship.coastal_depth_report(),ship.coastal_current_report())+"\n\n"
 		state_label.visible=free_sail.details.button_pressed
 		if not free_sail.details.button_pressed:
 			if ship.is_broken():

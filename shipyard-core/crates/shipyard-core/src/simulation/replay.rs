@@ -54,6 +54,7 @@ pub enum ReplayInput {
     CoastalAtlas(Vec<Vec<[f64; 2]>>),
     WorkingHold(super::HoldOrder),
     CoastalDepth(super::DepthChart),
+    CoastalCurrent(super::CurrentChart),
 }
 
 /// Вход, привязанный к тику (подаётся ДО шага с этим номером, 0-based).
@@ -129,6 +130,7 @@ impl ReplayInput {
             ReplayInput::CoastalAtlas(shores) => return world.set_coastal_atlas(shores),
             ReplayInput::WorkingHold(order) => return world.order_working_hold(*order),
             ReplayInput::CoastalDepth(chart) => return world.set_coastal_depth(*chart),
+            ReplayInput::CoastalCurrent(chart) => return world.set_coastal_current(*chart),
         }
         true
     }

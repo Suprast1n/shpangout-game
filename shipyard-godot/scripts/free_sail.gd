@@ -104,7 +104,7 @@ func follow_ocean(ocean: MeshInstance3D, focus: Vector3, near_window: Vector2) -
 	ocean.position=Vector3(next.x,ocean.position.y,next.y)
 
 
-func summary(knots: float, ship_position: Vector3, independent: bool, fenders: PackedFloat64Array, depth := PackedFloat64Array()) -> String:
+func summary(knots: float, ship_position: Vector3, independent: bool, fenders: PackedFloat64Array, depth := PackedFloat64Array(), flow := PackedFloat64Array()) -> String:
 	var near := "Открытая вода" if open_water else "Акватория верфи"
 	var gap := Vector2(ship_position.x,ship_position.z).distance_to(shore_center)
 	var command: String = "Раздельно по валам" if independent else TITLES[selected]
@@ -115,6 +115,14 @@ func summary(knots: float, ship_position: Vector3, independent: bool, fenders: P
 		onboard_hint.text+="  ·  Касание кранцев"
 	elif fenders.size()==2 and fenders[0]<8.0:
 		quay_hint="Зазор до причала: %.1f м" % fenders[0]
+	if flow.size()==3:
+		var east: float=flow[0]
+		var z: float=flow[1]
+		var course:=fposmod(rad_to_deg(atan2(east,-z)),360.0)
+		var drift: String="Течение %.1f уз на %03d° · Ход относительно берега %.1f уз" % [
+			Vector2(east,z).length()*1.943844,roundi(course)%360,flow[2]*1.943844]
+		onboard_hint.text+="\n"+drift
+		quay_hint+="\nОтносительно воды по курсу: %+.1f уз\n%s" % [knots,drift]
 	if depth.size()==4:
 		var grounded:=depth[3]>0.0
 		var text: String="Дно %.2f м · Под килем %.2f м" % [depth[0],maxf(0.0,depth[1])]

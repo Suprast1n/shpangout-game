@@ -73,6 +73,26 @@ fn main() {
     };
 
     {
+        use shipyard_core::hydrostatics::Vec3;
+        use shipyard_core::simulation::CurrentChart;
+        let mut w = ShipWorld::at_equilibrium(
+            barge(), MassProperties::new(mass(), KG), RHO_SEAWATER, 1. / 120., RULE,
+        ).expect("равновесие баржи");
+        w.enable_hull_resistance().expect("сопротивление");
+        let flow = CurrentChart { center: [0., 0.], reach: [250., 100.], peak: [0., 0.5] };
+        assert!(w.set_coastal_current(flow));
+        // На половине ширины остаётся 9/16 скорости; в центре сила
+        // для неподвижной баржи: 0.5 * 1025 * 1.0 * (20 * 1) * 0.5².
+        add("Мысовой поток", "Скорость струи на половине ширины", "м/с",
+            w.current_at(Vec3::new(0., 50., 0.)).y, 0.28125, 1e-12);
+        add("Мысовой поток", "Сила струи поперёк стоящей баржи", "Н",
+            w.hull_resistance_force(w.last_hydro.volume).y, 2562.5, 1e-8);
+        w.body.velocity.y = 0.5;
+        add("Мысовой поток", "Унос со скоростью воды без боковой силы", "Н",
+            w.hull_resistance_force(w.last_hydro.volume).y, 0., 1e-12);
+    }
+
+    {
         let w = ShipWorld::at_equilibrium(
             barge(), MassProperties::new(mass(), KG), RHO_SEAWATER, 1. / 120., RULE,
         ).expect("равновесие баржи");

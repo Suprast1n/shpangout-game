@@ -147,6 +147,7 @@ pub struct ShipWorld {
     pub coastal_land: Option<super::CoastalLand>,
     pub coastal_atlas: Option<super::CoastalLand>,
     pub coastal_depth: Option<super::CoastalDepth>,
+    pub coastal_current: Option<super::CurrentChart>,
     pub bar_trial: Option<super::BarTrial>,
     pub slam_monitor: Option<super::SlamMonitor>,
     pub slam_loads: Option<super::SlamLoads>,
@@ -273,6 +274,7 @@ impl ShipWorld {
             coastal_land: None,
             coastal_atlas: None,
             coastal_depth: None,
+            coastal_current: None,
             bar_trial: None,
             slam_monitor: None,
             slam_loads: None,
@@ -377,6 +379,7 @@ impl ShipWorld {
             coastal_land: None,
             coastal_atlas: None,
             coastal_depth: None,
+            coastal_current: None,
             bar_trial: None,
             slam_monitor: None,
             slam_loads: None,
@@ -1121,14 +1124,30 @@ impl ShipWorld {
         self.velocity_relative_to_water_at(self.body.velocity, self.body.position)
     }
 
-    fn velocity_relative_to_water_at(&self, world_velocity: Vec3, position: Vec3) -> Vec3 {
+    pub fn current_at(&self, position: Vec3) -> Vec3 {
         if let Some(port) = &self.port_trial {
-            let current = port.current_at(position);
-            if current != Vec3::zeros() {
-                return world_velocity - current;
-            }
+            return port.current_at(position);
         }
-        world_velocity
+        self.coastal_current.map_or_else(Vec3::zeros, |flow| flow.at(position))
+    }
+
+    pub fn set_coastal_current(&mut self, current: super::CurrentChart) -> bool {
+        if self.coastal_current.is_some() || self.port_trial.is_some()
+            || self.bar_trial.is_some() || self.hull_resistance.is_none() || !current.valid()
+        {
+            return false;
+        }
+        self.coastal_current = Some(current);
+        true
+    }
+
+    fn velocity_relative_to_water_at(&self, world_velocity: Vec3, position: Vec3) -> Vec3 {
+        let current = self.current_at(position);
+        if current == Vec3::zeros() {
+            world_velocity // Не меняем операции старых повторов в стоячей воде.
+        } else {
+            world_velocity - current
+        }
     }
 
     pub fn drive_sample(&self, drive: &InstalledDrive, volume: f64) -> PropellerSample {
@@ -1510,6 +1529,9 @@ impl ShipWorld {
             force += f;
             torque += m;
         }
+        if let Some(current) = &self.coastal_current {
+            torque.z += current.yaw_load(&self.hull, &self.body, self.mass.cg().x, self.draft(), self.rho);
+        }
         if let Some(land) = &self.coastal_atlas {
             let c = land.contact(&self.body, self.origin_world());
             force += c.force;
@@ -1701,6 +1723,12 @@ impl ShipWorld {
         }
         if let Some(land) = &self.coastal_land {
             land.hash_into(|v| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            });
+        }
+        if let Some(current) = &self.coastal_current {
+            current.hash_into(|v| {
                 h ^= v;
                 h = h.wrapping_mul(0x100000001b3);
             });

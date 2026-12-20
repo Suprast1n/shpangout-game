@@ -11,6 +11,7 @@ var chart_land: Array[PackedVector2Array] = []
 var landmarks: Array[Dictionary] = []
 var near_window := Vector2(512.,512.)
 var depth_patch: Dictionary = {}
+var current_patch: Dictionary = {}
 var channel_marks: Array[Vector2] = []
 var _materials: Dictionary = {}
 
@@ -52,6 +53,8 @@ func build(coast: float, yard_edges: Array[Dictionary], yard_quay: Vector3) -> v
 		"channel":[-54.,29.,22.],
 		"depths":[38.,4.91,9.0],
 	}
+	# У причала поток слабее, чем в струе на открытом подходе.
+	current_patch={"center":[coast-2250.,110.],"reach":[540.,130.],"peak":[0.74,-0.18]}
 
 
 

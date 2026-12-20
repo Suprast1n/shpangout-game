@@ -816,6 +816,56 @@ impl ShipSim {
     }
 
     #[func]
+    fn set_coastal_current(&mut self, json: GString) -> bool {
+        if json.len() > 4096 {
+            return false;
+        }
+        let Ok(mut flow) = serde_json::from_str::<shipyard_core::simulation::CurrentChart>(
+            &json.to_string(),
+        ) else {
+            return false;
+        };
+        flow.center[1] = -flow.center[1];
+        flow.peak[1] = -flow.peak[1];
+        let Some(w) = self.world.as_mut() else { return false };
+        if !w.set_coastal_current(flow) {
+            return false;
+        }
+        self.record_input(ReplayInput::CoastalCurrent(flow));
+        true
+    }
+
+    #[func]
+    fn has_coastal_current(&self) -> bool {
+        self.world.as_ref().is_some_and(|w| w.coastal_current.is_some())
+    }
+
+    #[func]
+    fn water_current_at(&self, x: f64, z: f64) -> Vector2 {
+        let Some(w) = self.world.as_ref() else { return Vector2::ZERO };
+        if !x.is_finite() || !z.is_finite() {
+            return Vector2::ZERO;
+        }
+        let v = w.current_at(shipyard_core::hydrostatics::Vec3::new(x, -z, 0.));
+        Vector2::new(v.x as f32, -v.y as f32)
+    }
+
+    /// X/Z течения и скорость судна относительно берега (м/с).
+    #[func]
+    fn coastal_current_report(&self) -> PackedFloat64Array {
+        let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else {
+            return PackedFloat64Array::new();
+        };
+        let Some(flow) = w.coastal_current else { return PackedFloat64Array::new() };
+        let v = flow.at(w.body.position);
+        if v.x.hypot(v.y) < 0.04 {
+            return PackedFloat64Array::new();
+        }
+        let u = w.body.velocity;
+        PackedFloat64Array::from(&[v.x, -v.y, u.x.hypot(u.y)][..])
+    }
+
+    #[func]
     fn set_coastal_depth(&mut self, json: GString) -> bool {
         if json.len() > 4096 {
             return false;
