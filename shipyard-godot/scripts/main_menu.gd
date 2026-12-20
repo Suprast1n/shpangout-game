@@ -24,6 +24,7 @@ func _ready() -> void:
 	%Build.pressed.connect(_enter_editor.bind("", ""))
 	%OpenProject.pressed.connect(_choose_project)
 	%Sandbox.pressed.connect(_open_scene.bind("res://scenes/damage_control.tscn"))
+	%Promenade.pressed.connect(_open_scene.bind("res://scenes/promenade_trial.tscn"))
 	%Exit.pressed.connect(func(): get_tree().quit())
 	%Build.grab_focus()
 
