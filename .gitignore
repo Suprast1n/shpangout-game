@@ -3,24 +3,19 @@ target/
 **/*.rs.bk
 *.pdb
 
-# Криpty/секреты (в проекте их быть не должно)
+# Секреты (в проекте их быть не должно)
 .netrc
 .git-credentials
 
-# Godot (канонический проект в repo/, исторические снимки в корне)
+# Godot
 shipyard-godot/.godot/
-repo/shipyard-godot/.godot/
 shipyard-godot/*.import
-repo/shipyard-godot/*.import
 shipyard-godot/android/
-repo/shipyard-godot/android/
 *.tmp
 
 # Артефакты движка и Rust-моста
 shipyard-godot/addons/gdext/
-repo/shipyard-godot/addons/gdext/
 shipyard-godot/bin/
-repo/shipyard-godot/bin/
 *.so
 *.dll
 *.dylib
@@ -36,3 +31,7 @@ Thumbs.db
 *.log
 harness-report.txt
 replays/*.bin
+
+# Исторические снимки рабочего каталога, не исходники
+/workspace.tar.gz
+/shpangout-phase2.bundle

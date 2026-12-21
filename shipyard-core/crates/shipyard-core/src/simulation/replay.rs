@@ -6,7 +6,7 @@
 //! входы в те же тики и сверяет `state_hash` покадрово. Расхождение = первый тик,
 //! где физика diverged (недетерминизм или другой вход).
 
-use super::{Controls, Order, ShipWorld};
+use super::{Controls, Order, PassingMode, ShipWorld};
 use crate::flooding::ImpactEvent;
 use crate::hydrostatics::SeaSurface;
 use crate::wave::Spectrum;
@@ -20,14 +20,23 @@ pub enum ReplayInput {
     /// Задать тягу/руль (`world.controls`).
     Controls(Controls),
     /// Поставить приказ damage-control (`ShipWorld::queue_order`, ПАКЕТ 007).
-    Order { order: Order, delay_s: f64 },
+    Order {
+        order: Order,
+        delay_s: f64,
+    },
     /// Сдвинуть груз (`MassProperties::shift_cargo_transverse`, ПАКЕТ 010).
-    ShiftCargo { weight_kg: f64, dy_m: f64 },
+    ShiftCargo {
+        weight_kg: f64,
+        dy_m: f64,
+    },
     /// Пробоина напрямую (`FloodingNetwork::breach`, сценарии/отладка, ПАКЕТ 010).
     MakeBreach {
         compartment: usize,
         area_m2: f64,
         z_m: f64,
+    },
+    SmokeTest {
+        cell: usize,
     },
     /// Задать упрощённую поверхность моря (`world.sea`, ПАКЕТ 010).
     Sea(SeaSurface),
@@ -35,6 +44,23 @@ pub enum ReplayInput {
     WaveSpectrum(Spectrum),
     /// Отключить волновое поле (`world.clear_wave_field`, ПАКЕТ 010).
     ClearWaveField,
+    Passing(PassingMode),
+    Telegraph(Option<[f64; 3]>),
+    WindOnly { speed: f64, radians: f64 },
+    PortCurrent { vx: f64, vy: f64 },
+    PortMooring { end: usize, secure: bool },
+    FreeQuay(Vec<[f64; 2]>),
+    CoastalLand(Vec<Vec<[f64; 2]>>),
+    CoastalAtlas(Vec<Vec<[f64; 2]>>),
+    WorkingHold(super::HoldOrder),
+    CoastalDepth(super::DepthChart),
+    CoastalCurrent(super::CurrentChart),
+    TrafficWake(super::TrafficWake),
+    Strait(super::StraitSpec),
+    StraitOrder(super::StraitOrder),
+    CapeBerth([f64; 2]),
+    CapeMooring { end: usize, secure: bool },
+    CoalMooring { end: usize, secure: bool },
 }
 
 /// Вход, привязанный к тику (подаётся ДО шага с этим номером, 0-based).
@@ -62,19 +88,26 @@ pub struct ReplayVerification {
 }
 
 impl ReplayInput {
-    fn apply(&self, world: &mut ShipWorld) {
+    pub(super) fn apply(&self, world: &mut ShipWorld) -> bool {
         match self {
             ReplayInput::Impact(e) => {
-                world.queue_impact(*e);
+                return world.queue_impact(*e).is_some();
             }
             ReplayInput::Controls(c) => world.controls = *c,
             ReplayInput::Order { order, delay_s } => {
-                // Результат игнорируется: при идентичном мире приказ ставится так же,
-                // а расхождение поймала бы покадровая хеш-сверка.
-                let _ = world.queue_order(*order, *delay_s);
+                return world.queue_order(*order, *delay_s).is_ok();
             }
             ReplayInput::ShiftCargo { weight_kg, dy_m } => {
+                if world.working_hold.manifest.is_some() {
+                    return false;
+                }
                 world.mass = world.mass.shift_cargo_transverse(*weight_kg, *dy_m);
+            }
+            ReplayInput::SmokeTest { cell } => {
+                return world
+                    .flooding
+                    .as_mut()
+                    .is_some_and(|net| net.smoke_test(*cell))
             }
             ReplayInput::MakeBreach {
                 compartment,
@@ -85,13 +118,33 @@ impl ReplayInput {
                 if let Some(net) = world.flooding.as_mut() {
                     if *compartment < net.compartments.len() {
                         net.breach(*compartment, *area_m2, *z_m);
+                        return true;
                     }
                 }
+                return false;
             }
             ReplayInput::Sea(s) => world.sea = *s,
-            ReplayInput::WaveSpectrum(spec) => world.set_wave_field(spec.generate()),
+            ReplayInput::WaveSpectrum(spec) => world.set_spectrum(spec),
             ReplayInput::ClearWaveField => world.clear_wave_field(),
+            ReplayInput::Passing(mode) => return world.set_passing(*mode),
+            ReplayInput::Telegraph(orders) => return world.set_telegraph(*orders),
+            ReplayInput::WindOnly { speed, radians } => return world.set_wind_only(*speed, *radians),
+            ReplayInput::PortCurrent { vx, vy } => return world.set_port_current(*vx, *vy),
+            ReplayInput::PortMooring { end, secure } => return world.set_port_mooring(*end, *secure),
+            ReplayInput::FreeQuay(edge) => return world.set_free_quay(edge),
+            ReplayInput::CoastalLand(shores) => return world.set_coastal_land(shores),
+            ReplayInput::CoastalAtlas(shores) => return world.set_coastal_atlas(shores),
+            ReplayInput::WorkingHold(order) => return world.order_working_hold(*order),
+            ReplayInput::CoastalDepth(chart) => return world.set_coastal_depth(*chart),
+            ReplayInput::CoastalCurrent(chart) => return world.set_coastal_current(*chart),
+            ReplayInput::TrafficWake(route) => return world.set_traffic_wake(*route),
+            ReplayInput::Strait(spec) => return world.set_strait(spec.clone()),
+            ReplayInput::StraitOrder(order) => return world.order_strait(*order),
+            ReplayInput::CapeBerth(center) => return world.set_cape_berth(*center),
+            ReplayInput::CapeMooring { end, secure } => return world.set_cape_mooring(*end, *secure),
+            ReplayInput::CoalMooring { end, secure } => return world.set_coal_mooring(*end, *secure),
         }
+        true
     }
 }
 
@@ -164,6 +217,60 @@ mod tests {
         net.add_compartment(Compartment::new("Средний", l, 6.0, 0.0, 3.0).at_x(-10.0 + l));
         net.add_compartment(Compartment::new("Нос", l, 6.0, 0.0, 3.0).at_x(-10.0 + 2.0 * l));
         w.with_flooding(net, ImpactMaterials::default())
+    }
+
+    #[test]
+    fn resume_preserves_last_unstepped_commands_and_recorder() {
+        let mut live = build();
+        let mut log = record(&mut live, 24, &[]);
+        let spec = Spectrum {
+            mean_direction: 1.25,
+            ..Spectrum::default()
+        };
+        for input in [
+            ReplayInput::WaveSpectrum(spec),
+            ReplayInput::MakeBreach {
+                compartment: 1,
+                area_m2: 0.06,
+                z_m: 0.0,
+            },
+            ReplayInput::Order {
+                order: Order::SetOpening {
+                    index: 0,
+                    open: false,
+                },
+                delay_s: 0.25,
+            },
+        ] {
+            assert!(input.apply(&mut live));
+            log.inputs.push(ScheduledInput { tick: 24, input });
+        }
+        let json = serde_json::to_string(&log).unwrap();
+        let decoded: ReplayLog = serde_json::from_str(&json).unwrap();
+        let mut restored = build();
+        let recorder = decoded.resume(&mut restored, 12).unwrap();
+        assert_eq!(recorder.frames.len(), 2);
+        assert_eq!(restored.clock.tick, 24);
+        for _ in 0..120 {
+            assert_eq!(restored.state_hash(), live.state_hash());
+            live.step();
+            restored.step();
+        }
+    }
+
+    #[test]
+    fn resume_rejects_bad_hash_and_unsorted_inputs() {
+        let mut log = record(&mut build(), 4, &[]);
+        log.hashes[1] ^= 1;
+        assert!(log.resume(&mut build(), 1).unwrap_err().contains("шаге 2"));
+        log.hashes[1] ^= 1;
+        for tick in [3, 1] {
+            log.inputs.push(ScheduledInput {
+                tick,
+                input: ReplayInput::ClearWaveField,
+            });
+        }
+        assert!(log.resume(&mut build(), 1).is_err());
     }
 
     fn hit(t: f64) -> ImpactEvent {

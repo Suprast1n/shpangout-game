@@ -253,7 +253,17 @@ impl BeamModel {
         rule: IntegrationRule,
     ) -> Result<Self> {
         let sections = submerged_sections_with_profile(hull, plane, elevations)?;
-        let buoy = buoyancy_per_meter(&sections, rho);
+        Self::from_sections(hull, &sections, loads, rho, rule)
+    }
+
+    pub(crate) fn from_sections(
+        hull: &Hull,
+        sections: &[crate::hydrostatics::SubmergedSection],
+        loads: &[PointLoad],
+        rho: f64,
+        rule: IntegrationRule,
+    ) -> Result<Self> {
+        let buoy = buoyancy_per_meter(sections, rho);
         let xs = hull.stations();
         // Проверяем сетку станций под выбранное правило интегрирования заранее,
         // чтобы analyze() не падал на неожиданном чертеже.
@@ -262,7 +272,11 @@ impl BeamModel {
         let cargo = distribute_point_loads(&xs, loads)?;
         let mut stations = Vec::with_capacity(hull.frames.len());
         for (i, f) in hull.frames.iter().enumerate() {
-            let structural = thin_wall_uniform(&f.section, f.plate_thickness)?;
+            let structural = if hull.block_hull {
+                StructuralProperties::default()
+            } else {
+                thin_wall_uniform(&f.section, f.plate_thickness)?
+            };
             let weight_struct = structural.mass_per_meter(f.material.density) * GRAVITY;
             stations.push(BeamStation {
                 x: f.station,
@@ -274,6 +288,7 @@ impl BeamModel {
                 damage: SectionDamage::Intact,
             });
         }
+        super::framing::reinforce(hull, &mut stations, rule)?;
         Ok(Self { stations })
     }
 

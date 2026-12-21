@@ -16,6 +16,17 @@ pub enum IntegrationRule {
     Simpson,
 }
 
+impl IntegrationRule {
+    /// Preserve Simpson on compatible grids, including legacy replay recipes.
+    /// Editor operations can add a station or move one off the regular grid.
+    pub fn for_stations(xs: &[f64]) -> Self {
+        match check(xs, xs, Self::Simpson) {
+            Ok(()) => Self::Simpson,
+            Err(_) => Self::Trapezoid,
+        }
+    }
+}
+
 fn check(xs: &[f64], ys: &[f64], rule: IntegrationRule) -> Result<()> {
     if xs.len() != ys.len() {
         return Err(CoreError::Invalid(
@@ -114,6 +125,17 @@ mod tests {
     }
 
     /// Эталон: ∫₀¹ x² dx = 1/3. Симпсон точен, трапеции дают ровно +h²/6.
+    #[test]
+    fn editor_grid_selection() {
+        use IntegrationRule::{Simpson, Trapezoid};
+        assert_eq!(IntegrationRule::for_stations(&[-1., 0., 1.]), Simpson);
+        assert_eq!(
+            IntegrationRule::for_stations(&[-1., 0., 0.5, 1.]),
+            Trapezoid
+        );
+        assert_eq!(IntegrationRule::for_stations(&[-1., 0.25, 1.]), Trapezoid);
+    }
+
     #[test]
     fn parabola_matches_analytics_and_known_trapezoid_error() {
         let n = 10;

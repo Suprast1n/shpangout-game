@@ -6,7 +6,7 @@ config_version=5
 [application]
 
 config/name="Шпангоут — Корпус и катастрофа (greybox)"
-run/main_scene="res://scenes/damage_control.tscn"
+run/main_scene="res://scenes/main_menu.tscn"
 config/features=PackedStringArray("4.5", "Forward Plus")
 config/icon="res://icon.svg"
 
@@ -23,3 +23,52 @@ common/physics_ticks_per_second=120
 
 renderer/rendering_method="forward_plus"
 anti_aliasing/quality/msaa_3d=2
+
+[autoload]
+
+TrialSession="*res://scripts/trial_session.gd"
+
+
+[input]
+
+walk_left={
+"deadzone": 0.3,
+"events": [Object(InputEventKey,"physical_keycode":65)]
+}
+
+walk_right={
+"deadzone": 0.3,
+"events": [Object(InputEventKey,"physical_keycode":68)]
+}
+
+walk_forward={
+"deadzone": 0.3,
+"events": [Object(InputEventKey,"physical_keycode":87)]
+}
+
+walk_back={
+"deadzone": 0.3,
+"events": [Object(InputEventKey,"physical_keycode":83)]
+}
+
+walk_toggle={
+"deadzone": 0.3,
+"events": [Object(InputEventKey,"physical_keycode":70)]
+}
+
+walk_interact={
+"deadzone": 0.3,
+"events": [Object(InputEventKey,"physical_keycode":69)]
+}
+walk_jump={
+"deadzone": 0.3,
+"events": [Object(InputEventKey,"physical_keycode":32)]
+}
+walk_run={
+"deadzone": 0.3,
+"events": [Object(InputEventKey,"physical_keycode":4194325)]
+}
+walk_sneak={
+"deadzone": 0.3,
+"events": [Object(InputEventKey,"physical_keycode":4194326)]
+}

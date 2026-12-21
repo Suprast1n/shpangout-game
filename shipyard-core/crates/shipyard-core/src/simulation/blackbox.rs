@@ -45,6 +45,8 @@ pub struct BlackBox {
     #[serde(skip)]
     seen_impacts: usize,
     #[serde(skip)]
+    seen_flood: usize,
+    #[serde(skip)]
     seen_struct: usize,
     #[serde(skip)]
     seen_breakup: bool,
@@ -64,6 +66,7 @@ impl BlackBox {
             frames: Vec::new(),
             events: Vec::new(),
             seen_impacts: 0,
+            seen_flood: 0,
             seen_struct: 0,
             seen_breakup: false,
             seen_orders: 0,
@@ -72,7 +75,7 @@ impl BlackBox {
 
     /// Записать кадр и новые события (удары, трещины, разрывы) из мира.
     pub fn record(&mut self, world: &ShipWorld) {
-        let gm = world.last_hydro.gm(world.mass.kg);
+        let gm = world.last_hydro.gm(world.loaded_mass().kg);
         let (fs, water) = match &world.flooding {
             Some(net) => (
                 free_surface_correction(net.free_surface_moment_sum(), world.last_hydro.volume),
@@ -115,6 +118,14 @@ impl BlackBox {
             }
         }
         if let Some(net) = &world.flooding {
+            for (time, message) in net.history.iter().skip(self.seen_flood) {
+                self.events.push(BlackBoxEvent {
+                    time_s: *time,
+                    kind: "flood".into(),
+                    message: message.clone(),
+                });
+            }
+            self.seen_flood = net.history.len();
             for r in net.impact_log.iter().skip(self.seen_impacts) {
                 self.events.push(BlackBoxEvent {
                     time_s: r.time_s,

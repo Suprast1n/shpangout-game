@@ -91,8 +91,8 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/acceptance"
 
-          for phase in 2 3 4 5; do
-            scene="res://tests/acceptance_phase${phase}.tscn"
+          for phase in phase2 phase3 phase4 phase5 phase6 walk comparison deep_flood shaped_hull profiled_decks liner_lesson save project_menu view_navigation blank_trace profile_underlay frame_pick_3d slipway hull_resistance passing maneuvering propeller added_inertia installed_drives telegraph port_trial storm_trial bar_trial storm_bar slam_spray weather_steel storm_visibility wave_interaction weather_deck profile_hatch bow_wave port_current port_mooring deck_scupper hull_comparison editor_controls free_sail cargo_steamer reactive_water working_hold coastal_depth coastal_current traffic_wake cape_mooring strait coal_crane coal_mooring promenade own_promenade promenade_saloon evening_sail; do
+            scene="res://tests/acceptance_${phase}.tscn"
             first="$RUNNER_TEMP/acceptance/phase${phase}-run1.log"
             second="$RUNNER_TEMP/acceptance/phase${phase}-run2.log"
 
@@ -112,3 +112,67 @@ jobs:
 
             python3 tools/diff_acceptance.py "$first" "$second"
           done
+
+      - name: Compile the automatic plating shader with an actual renderer
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v xvfb-run >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y xvfb xauth
+          fi
+          # Стальной корпус открывается в верстаке по умолчанию.
+          LIBGL_ALWAYS_SOFTWARE=1 timeout -k 5s 90s xvfb-run -a godot \
+            --rendering-method gl_compatibility --audio-driver Dummy \
+            --path shipyard-godot --quit-after 35 res://scenes/editor.tscn \
+            > "$RUNNER_TEMP/plating-render.log" 2>&1 || { cat "$RUNNER_TEMP/plating-render.log"; exit 1; }
+          cat "$RUNNER_TEMP/plating-render.log"
+          if ! grep -q '^OpenGL API' "$RUNNER_TEMP/plating-render.log" ||
+             grep -Ei 'SHADER ERROR|shader.*(fail|invalid)|SCRIPT ERROR' "$RUNNER_TEMP/plating-render.log"; then
+            exit 1
+          fi
+
+      - name: Check that the ocean does not render inside a dry pontoon
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/water-render.log"
+          LIBGL_ALWAYS_SOFTWARE=1 timeout -k 5s 90s xvfb-run -a godot \
+            --rendering-method gl_compatibility --audio-driver Dummy \
+            --path shipyard-godot res://tests/acceptance_water_render.tscn \
+            > "$log" 2>&1 || { cat "$log"; exit 1; }
+          cat "$log"
+          grep -q '^ACCEPTANCE WATER RENDER: PASS$' "$log"
+          if grep -Ei 'SHADER ERROR|shader.*(fail|invalid)|SCRIPT ERROR' "$log"; then
+            exit 1
+          fi
+
+      - name: Render the shaped steel hull and its water shaders with OpenGL
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/shaped-hull-render.log"
+          LIBGL_ALWAYS_SOFTWARE=1 timeout -k 5s 90s xvfb-run -a godot \
+            --rendering-method gl_compatibility --audio-driver Dummy \
+            --path shipyard-godot res://tests/acceptance_shaped_hull.tscn \
+            > "$log" 2>&1 || { cat "$log"; exit 1; }
+          cat "$log"
+          grep -q '^ACCEPTANCE SHAPED HULL: PASS$' "$log"
+          if grep -Ei 'SHADER ERROR|shader.*(fail|invalid)|SCRIPT ERROR|String formatting error' "$log"; then
+            exit 1
+          fi
+
+      - name: Render independent upper and lower decks and walk both with OpenGL
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/profiled-decks-render.log"
+          LIBGL_ALWAYS_SOFTWARE=1 timeout -k 5s 90s xvfb-run -a godot \
+            --rendering-method gl_compatibility --audio-driver Dummy \
+            --path shipyard-godot res://tests/acceptance_profiled_decks.tscn \
+            > "$log" 2>&1 || { cat "$log"; exit 1; }
+          cat "$log"
+          grep -q '^ACCEPTANCE PROFILED DECKS: PASS$' "$log"
+          if grep -Ei 'SHADER ERROR|shader.*(fail|invalid)|SCRIPT ERROR|String formatting error' "$log"; then
+            exit 1
+          fi

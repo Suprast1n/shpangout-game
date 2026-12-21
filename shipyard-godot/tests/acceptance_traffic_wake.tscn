@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://tests/acceptance_traffic_wake.gd" id="1_wake"]
+
+[node name="AcceptanceTrafficWake" type="Node"]
+script = ExtResource("1_wake")

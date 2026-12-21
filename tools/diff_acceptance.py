@@ -12,9 +12,9 @@
 import re
 import sys
 
-# Значимые строки приёмки Фаз 2–5 (детерминированный вывод).
+# Значимые строки приёмки Фаз 2–6 (детерминированный вывод).
 KEEP = re.compile(
-    r"^(draft|hash|tick|GM|mesh|outward|A:|B:|C:|P3:|determinism|ACCEPTANCE)"
+    r"^(draft|hash|tick|GM|mesh|outward|A:|B:|C:|P3:|P6:|WALK:|COMPARE:|SHAPED:|DECKS:|STORM TRIAL:|BAR TRIAL:|STORM BAR:|SLAM SPRAY:|WEATHER STEEL:|STORM VIS:|WAVE INTERACTION:|WEATHER DECK:|PROFILE HATCH:|BOW WAVE:|PORT CURRENT:|PORT MOORING:|DECK SCUPPER:|HULL COMPARISON:|EDITOR CONTROLS:|LINER LESSON:|determinism|ACCEPTANCE)"
 )
 VOLATILE = re.compile(r"(Godot Engine|OpenGL|Vulkan|WARNING|at: |ERROR)")
 
@@ -24,6 +24,9 @@ def significant(path: str) -> list[str]:
     with open(path, encoding="utf-8", errors="replace") as f:
         for raw in f:
             line = raw.strip()
+            if line.startswith(("ERROR:", "SCRIPT ERROR:", "FAIL:")):
+                print(f"ПРОВАЛ: {path}: {line}")
+                return []
             if not line or VOLATILE.search(line):
                 continue
             if KEEP.match(line):

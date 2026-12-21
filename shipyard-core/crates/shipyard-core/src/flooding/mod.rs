@@ -11,8 +11,26 @@
 //!   интегрируется по высоте в Фазе 4;
 //! * уровень моря один на судно (волновой профиль по длине — Фаза 4).
 
+mod air;
+mod build;
+mod doors;
+mod weather_deck;
+pub use doors::DoorSeal;
+mod hydraulics;
 mod impact;
+mod layout;
+mod overflow;
+mod shallow;
+mod sheet;
+mod sides;
+mod slosh;
 mod solver;
+mod surface;
+mod view;
+use crate::hydrostatics::Vec3;
+pub use layout::Layout;
+pub use surface::WaterSurface;
+pub use view::WaterVertex;
 
 pub use impact::{
     apply_impacts, compute_impacts, Fragment, HullStatus, ImpactEvent, ImpactField,
@@ -41,6 +59,8 @@ pub struct Compartment {
     pub height: f64,
     /// Объём воды, м³.
     pub water: f64,
+    #[serde(default)]
+    pub smoke_kg: f64,
     /// Сообщается с атмосферой (открытые люки/вентиляция).
     pub vented: bool,
     /// Показатель политропы воздуха (1.0 = изотерма, 1.4 = адиабата).
@@ -52,9 +72,15 @@ pub struct Compartment {
     /// По умолчанию 0.0 (обратная совместимость); задаётся билдером [`Compartment::at_x`].
     #[serde(default)]
     pub x_start: f64,
+    /// Поперечная координата центра, правый борт положителен.
+    #[serde(default)]
+    pub y_center: f64,
     /// Служебное: событие «отсек заполнен» уже выдано.
     #[serde(default)]
     pub full_reported: bool,
+    /// Ячейка настила за пределами расчётной обшивки.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub weather_deck: bool,
 }
 
 impl Compartment {
@@ -73,11 +99,14 @@ impl Compartment {
             base_z,
             height,
             water: 0.0,
+            smoke_kg: 0.,
             vented: true,
             gamma: AIR_GAMMA,
             air_volume0: volume,
             x_start: 0.0,
+            y_center: 0.,
             full_reported: false,
+            weather_deck: false,
         }
     }
 
@@ -215,8 +244,12 @@ pub enum OpeningKind {
     Hatch,
     Valve,
     Vent,
+    Window,
+    Gunwale,
+    Passage,
     /// Пролом сорванной переборки.
     BulkheadRupture,
+    Scupper,
 }
 
 impl OpeningKind {
@@ -228,6 +261,10 @@ impl OpeningKind {
             OpeningKind::Hatch => "hatch",
             OpeningKind::Valve => "valve",
             OpeningKind::Vent => "vent",
+            OpeningKind::Window => "window",
+            OpeningKind::Gunwale => "gunwale",
+            OpeningKind::Scupper => "scupper",
+            OpeningKind::Passage => "passage",
             OpeningKind::BulkheadRupture => "bulkhead_rupture",
         }
     }
@@ -235,6 +272,11 @@ impl OpeningKind {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Opening {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span_index: Option<usize>,
+    /// Одна крышка может соединять несколько пар расчётных ячеек.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_hatch: Option<usize>,
     pub name: String,
     pub a: Port,
     pub b: Port,
@@ -250,6 +292,31 @@ pub struct Opening {
     /// 0.0 = пробоина полностью заделана. Эффективная площадь = area * patch_factor.
     #[serde(default = "default_patch_factor")]
     pub patch_factor: f64,
+    /// Центр прохода в плане. Если отсутствует, берём середину смежных ячеек.
+    #[serde(default)]
+    pub xy: Option<[f64; 2]>,
+    /// Высота прямоугольного проёма вокруг z. Ноль — точечное отверстие.
+    #[serde(default)]
+    pub span: f64,
+    /// Пороги трещины и разрушения остекления, Па. Без них это обычный проход.
+    #[serde(default)]
+    pub glazing_pa: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door_seal: Option<DoorSeal>,
+    #[serde(default)]
+    pub cracked: bool,
+    #[serde(default)]
+    pub operable: bool,
+    #[serde(default)]
+    pub shattered: bool,
+    #[serde(default)]
+    pub component_id: Option<u32>,
+    #[serde(skip)]
+    pub wave: f64,
+    #[serde(skip)]
+    pub moved: f64,
+    #[serde(skip)]
+    pub first_flow: bool,
 }
 
 /// Значение `patch_factor` по умолчанию (без пластыря) для serde-совместимости.
@@ -267,6 +334,8 @@ impl Opening {
         kind: OpeningKind,
     ) -> Self {
         Self {
+            span_index: None,
+            profile_hatch: None,
             name: name.into(),
             a,
             b,
@@ -276,6 +345,17 @@ impl Opening {
             kind,
             open: true,
             patch_factor: 1.0,
+            xy: None,
+            span: 0.,
+            glazing_pa: None,
+            door_seal: None,
+            cracked: false,
+            operable: false,
+            shattered: false,
+            component_id: None,
+            wave: 0.,
+            moved: 0.,
+            first_flow: false,
         }
     }
 
@@ -291,7 +371,21 @@ impl Opening {
 
     /// Эффективная площадь отверстия с учётом пластыря, м² (ПАКЕТ 008).
     pub fn effective_area(&self) -> f64 {
-        self.area * self.patch_factor
+        if self.has_door_seal() {
+            return self
+                .door_leaks()
+                .iter()
+                .flatten()
+                .map(|o| o.effective_area())
+                .sum();
+        }
+        self.area
+            * self.patch_factor
+            * if self.cracked && !self.open {
+                0.005
+            } else {
+                1.
+            }
     }
 
     /// Билдер: множитель пластыря (доля остающейся площади, 0…1).
@@ -390,6 +484,37 @@ impl Pump {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FloodingNetwork {
     pub compartments: Vec<Compartment>,
+    /// Старые записи без геометрии проёмов воспроизводятся прежним решателем.
+    #[serde(default)]
+    pub spatial: bool,
+    /// Флаг входит в рецепт испытания. Старые ленты остаются квазистатическими.
+    #[serde(default)]
+    pub inertial: bool,
+    /// Старые записи содержат исходный граф без возбуждения от кромок.
+    #[serde(default)]
+    pub edge_inertia: bool,
+    /// Включается для новых сборок. Старые ленты сохраняют прежние проходы.
+    #[serde(default)]
+    pub shallow_water: bool,
+    /// Реакция корпуса на изменение относительного импульса воды.
+    #[serde(default)]
+    pub current_feedback: bool,
+    #[serde(skip)]
+    current_load: (Vec3, Vec3),
+    #[serde(skip)]
+    pub(crate) momentum: Vec<[f64; 2]>,
+    #[serde(skip)]
+    pub(crate) slosh: slosh::Slosh,
+    #[serde(skip, default = "Vec3::z")]
+    pub up: Vec3,
+    #[serde(skip)]
+    pub surfaces: Vec<WaterSurface>,
+    #[serde(skip)]
+    surface_keys: Vec<[u64; 4]>,
+    #[serde(skip)]
+    vent_cache: Vec<bool>,
+    #[serde(skip)]
+    pub history: Vec<(f64, String)>,
     /// Уровень моря в корабельной СК (Z), м.
     pub sea_level: f64,
     pub openings: Vec<Opening>,
@@ -411,9 +536,77 @@ pub struct FloodingNetwork {
 }
 
 impl FloodingNetwork {
+    /// Fit a dry training layout to a hull, preserving connections and equipment.
+    /// Each box has the integrated volume of its longitudinal slice.
+    pub fn fit_dry_layout(
+        &mut self,
+        hull: &crate::geometry::Hull,
+        draft: f64,
+    ) -> crate::Result<()> {
+        hull.validate()?;
+        let base = hull.min_y();
+        let height = hull.depth() - base;
+        if self.compartments.is_empty()
+            || height <= 0.0
+            || self.compartments.iter().any(|c| c.water != 0.0)
+        {
+            return Err(crate::CoreError::Invalid(
+                "нужна сухая схема отсеков и положительная высота",
+            ));
+        }
+        let length = hull.length() / self.compartments.len() as f64;
+        let sections: Vec<_> = hull
+            .frames
+            .iter()
+            .map(|f| (f.station, crate::geometry::area(&f.section)))
+            .collect();
+        for (i, c) in self.compartments.iter_mut().enumerate() {
+            let start = sections[0].0 + length * i as f64;
+            let mut volume = 0.0;
+            for pair in sections.windows(2) {
+                let [(x0, a0), (x1, a1)] = [pair[0], pair[1]];
+                let left = start.max(x0);
+                let right = (start + length).min(x1);
+                if right > left {
+                    let area = |x| a0 + (a1 - a0) * (x - x0) / (x1 - x0);
+                    volume += (right - left) * (area(left) + area(right)) * 0.5;
+                }
+            }
+            *c = Compartment::new(
+                c.name.clone(),
+                length,
+                volume / (length * height),
+                base,
+                height,
+            )
+            .at_x(start);
+        }
+        self.sea_level = draft;
+        for opening in &mut self.openings {
+            opening.z = base + opening.z.clamp(0.0, height);
+        }
+        for wall in &mut self.bulkheads {
+            wall.z = base + wall.z.clamp(0.0, height);
+        }
+        self.validate()
+    }
+
     pub fn new(sea_level: f64) -> Self {
         Self {
             compartments: Vec::new(),
+            spatial: false,
+            inertial: false,
+            edge_inertia: true,
+            shallow_water: false,
+            current_feedback: false,
+            current_load: Default::default(),
+            momentum: Vec::new(),
+            slosh: Default::default(),
+            up: Vec3::z(),
+            surfaces: Vec::new(),
+            surface_keys: Vec::new(),
+            vent_cache: Vec::new(),
+            history: Vec::new(),
             sea_level,
             openings: Vec::new(),
             bulkheads: Vec::new(),
@@ -482,6 +675,19 @@ impl FloodingNetwork {
         }
     }
 
+    /// Центр массы воды в связанных осях корпуса.
+    pub fn water_center(&self) -> Option<Vec3> {
+        let v = self.total_water();
+        if v <= 0. {
+            return None;
+        }
+        let mut moment = Vec3::zeros();
+        for (i, c) in self.compartments.iter().enumerate() {
+            moment += self.surface(i).centroid * c.water;
+        }
+        Some(moment / v)
+    }
+
     /// Суммарный объём воды в судне, м³.
     pub fn total_water(&self) -> f64 {
         self.compartments.iter().map(|c| c.water).sum()
@@ -520,25 +726,51 @@ impl FloodingNetwork {
     pub fn max_bulkhead_head_ratio(&self, comp: usize) -> f64 {
         self.bulkheads
             .iter()
-            .filter(|b| b.a == comp || b.b == comp)
-            .map(|b| {
-                let dh = (self.compartments[b.a].level() - self.compartments[b.b].level()).abs();
+            .enumerate()
+            .filter(|(_, b)| b.a == comp || b.b == comp)
+            .map(|(i, b)| {
+                let dh = self.wall_head(i).abs();
                 dh / b.limit_head.max(1e-9)
             })
             .fold(0.0, f64::max)
     }
 
+    fn exposes_air(&self, o: &Opening) -> bool {
+        o.open
+            && matches!(
+                o.kind,
+                OpeningKind::Vent | OpeningKind::Hatch | OpeningKind::Window | OpeningKind::Gunwale
+            )
+            && (!self.spatial || self.sea_level + o.wave < self.sill(o) + o.span * self.up.z.abs())
+    }
+
     /// Отсек вентилируется, если он сам открыт или есть открытый люк/вентиляция в море.
     pub fn is_vented(&self, comp: usize) -> bool {
-        if self.compartments[comp].vented {
-            return true;
-        }
-        self.openings.iter().any(|o| {
-            o.open
-                && matches!(o.kind, OpeningKind::Vent | OpeningKind::Hatch)
-                && (o.a == Port::Compartment(comp) || o.b == Port::Compartment(comp))
-                && (o.a == Port::Sea || o.b == Port::Sea)
+        self.vent_cache.get(comp).copied().unwrap_or_else(|| {
+            self.compartments[comp].vented
+                || self.openings.iter().any(|o| {
+                    ((o.a == Port::Compartment(comp) && o.b == Port::Sea)
+                        || (o.b == Port::Compartment(comp) && o.a == Port::Sea))
+                        && self.exposes_air(o)
+                })
         })
+    }
+
+    /// Граф и внешнее море неизменны между гидравлическими подшагами.
+    /// Вызываем после расчёта остекления, сбрасываем до выхода из step.
+    fn cache_vents(&mut self) {
+        self.vent_cache.clear();
+        self.vent_cache
+            .extend(self.compartments.iter().map(|c| c.vented));
+        for o in &self.openings {
+            if let (Port::Compartment(c), Port::Sea) | (Port::Sea, Port::Compartment(c)) =
+                (o.a, o.b)
+            {
+                if !self.vent_cache[c] && self.exposes_air(o) {
+                    self.vent_cache[c] = true;
+                }
+            }
+        }
     }
 
     /// Прогноз времени до заполнения отсека при текущем притоке, с (None = не заполняется).
@@ -574,13 +806,33 @@ impl FloodingNetwork {
                     "размеры отсека должны быть конечны и > 0",
                 ));
             }
-            if !(c.water >= 0.0 && c.water.is_finite()) {
+            if !(c.x_start.is_finite()
+                && c.y_center.is_finite()
+                && c.base_z.is_finite()
+                && c.smoke_kg.is_finite()
+                && c.smoke_kg >= 0.
+                && c.water >= 0.0
+                && c.water.is_finite()
+                && c.water <= c.volume() + 1e-9)
+            {
                 return Err(CoreError::Invalid(
                     "объём воды в отсеке должен быть конечен и >= 0",
                 ));
             }
         }
         for o in &self.openings {
+            if !o.z.is_finite()
+                || !(o.span >= 0. && o.span.is_finite())
+                || o.xy.is_some_and(|p| !p.iter().all(|v| v.is_finite()))
+                || o.door_seal
+                    .is_some_and(|s| o.kind != OpeningKind::Door || o.span <= 0. || !s.valid())
+                || o.glazing_pa
+                    .is_some_and(|[a, b]| !(a > 0. && b > a && b.is_finite()))
+            {
+                return Err(CoreError::Invalid(
+                    "неверная геометрия проёма или прочность окна",
+                ));
+            }
             if !port_ok(o.a) || !port_ok(o.b) {
                 return Err(CoreError::Invalid(
                     "отверстие ссылается на несуществующий отсек",
@@ -635,6 +887,22 @@ impl FloodingNetwork {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dry_layout_integrates_tapered_slices() {
+        let mut hull = crate::geometry::Hull::barge("test", 12.0, 4.0, 2.0, 3);
+        for p in &mut hull.frames[0].section {
+            p.x *= 0.5;
+        }
+        let mut net = FloodingNetwork::new(0.0);
+        net.compartments = vec![Compartment::new("test", 1., 1., 0., 1.); 3];
+        net.fit_dry_layout(&hull, 0.7).unwrap();
+        assert_eq!(net.compartments[0].x_start, -6.0);
+        assert_eq!(net.compartments[2].x_end(), 6.0);
+        assert!((net.compartments[0].volume() - 64.0 / 3.0).abs() < 1e-10);
+        let volume: f64 = net.compartments.iter().map(Compartment::volume).sum();
+        assert!((volume - hull.enclosed_volume()).abs() < 1e-10);
+    }
+
     use super::*;
 
     /// Демонстрационный граф баржи 20×6×3 (ПАКЕТ 009): 3 отсека, переборки,

@@ -38,7 +38,22 @@ impl Order {
         match self {
             Order::SetOpening { index, open } => {
                 let o = net.openings.get_mut(*index)?;
+                if o.shattered {
+                    return None;
+                }
                 o.open = *open;
+                let name = o.name.clone();
+                let component = o.component_id;
+                let profile = o.profile_hatch;
+                if component.is_some() || profile.is_some() {
+                    for slice in &mut net.openings {
+                        if (component.is_some() && slice.component_id == component)
+                            || (profile.is_some() && slice.profile_hatch == profile)
+                        {
+                            slice.open = *open;
+                        }
+                    }
+                }
                 Some(format!(
                     "{}: «{}»",
                     if *open {
@@ -46,7 +61,7 @@ impl Order {
                     } else {
                         "Закрыто"
                     },
-                    o.name
+                    name
                 ))
             }
             Order::SetPump { index, on } => {

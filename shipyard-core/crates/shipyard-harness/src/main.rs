@@ -7,15 +7,15 @@
 //! Запуск: `cargo run -p shipyard-harness`
 
 use shipyard_core::flooding::{
-    Bulkhead, Compartment, FloodingNetwork, HullStatus, ImpactEvent, ImpactField, ImpactMaterials,
-    ImpactShape, Opening, OpeningKind, Port, Pump,
+    Bulkhead, Compartment, DoorSeal, FloodingNetwork, HullStatus, ImpactEvent, ImpactField,
+    ImpactMaterials, ImpactShape, Opening, OpeningKind, Port, Pump,
 };
 use shipyard_core::geometry::{clip_half_plane, section_properties, HalfPlane, Hull, Point2D};
 use shipyard_core::hydrostatics::{
     self, compute, gz, solve_float, solve_heel, solve_sinkage, solve_trim, IntegrationRule,
     MassProperties, SeaSurface, WaterPlane,
 };
-use shipyard_core::simulation::{Damping, ShipWorld};
+use shipyard_core::simulation::{Damping, HullResistance, PassingMode, PassingTarget, PassingVessel, ShipWorld, WaveDrag};
 use shipyard_core::structure::{thin_wall_uniform, BeamModel, PointLoad};
 use shipyard_core::wave::WaveField;
 use shipyard_core::{AIR_GAMMA, GRAVITY, P_ATM, RHO_SEAWATER};
@@ -72,6 +72,926 @@ fn main() {
         });
     };
 
+    {
+        use shipyard_core::hydrostatics::Vec3;
+        let mut w = ShipWorld::at_equilibrium(
+            barge(), MassProperties::new(mass(), KG), RHO_SEAWATER, 1. / 120., RULE,
+        ).expect("равновесие баржи");
+        assert!(w.set_free_quay(&[[100.,-10.],[100.,10.]]));
+        assert!(w.set_cape_berth([0.,-4.]));
+        assert!(w.set_cape_mooring(1,true));
+        let dock = w.cape_moorings.as_ref().expect("мысовой причал");
+        let o = w.origin_world();
+        add("Мысовые швартовы", "Свободный трос после подачи", "Н",
+            dock.load(&w.body,o).0.norm(),0.,1e-12);
+        // Кормовой кнехт x=-13 1/3; клюз симметричной баржи x=-8.
+        // У исходного корпуса клюз над ватерлинией на 2 м.
+        let dx = 40./3. - 8.;
+        let dy = 4. + 1.8 - 3.;
+        let dz = 4.36 - 2.;
+        let length = |x: f64| (x*x+dy*dy+dz*dz).sqrt();
+        let displacement = 0.28;
+        w.body.position += Vec3::x()*displacement;
+        let pull = 1.8*mass()*(length(dx+displacement)-length(dx)-0.13);
+        add("Мысовые швартовы", "Реакция кормового троса при сдвиге", "Н",
+            -dock.load(&w.body,w.origin_world()).0.x,
+            pull*(dx+displacement)/length(dx+displacement),1e-7);
+    }
+
+    {
+        use shipyard_core::hydrostatics::Vec3;
+        use shipyard_core::simulation::{DepthChart, Strait, StraitSpec};
+        let bank=DepthChart { center:[0.,0.],half:[430.,132.],apron:[72.,51.],
+            channel:[-32.,30.,35.],depths:[44.,4.65,8.5] };
+        let s=Strait::new(StraitSpec{
+            bank, berths:[[1200.,-200.],[-1200.,-200.]],
+            shores:vec![vec![[-120.,-120.],[120.,-120.],[120.,120.],[-120.,120.]],
+                vec![[-1360.,-200.],[-1040.,-200.],[-1040.,-400.],[-1360.,-400.]]],
+        },&barge()).expect("пролив");
+        let u=Vec3::new(0.,-10.,0.);
+        // На оси тени в 270 м по ветру оба множителя продольной
+        // огибающей равны единице. Убирается ровно 64% скорости ветра.
+        add("Пролив", "Ветер за островом", "м/с",
+            s.sheltered_wind(Vec3::new(0.,-270.,0.),u).norm(),3.6,1e-12);
+        add("Пролив", "С наветренной стороны тени нет", "м/с",
+            s.sheltered_wind(Vec3::new(0.,270.,0.),u).norm(),10.0,1e-12);
+        add("Пролив", "Дно на оси прохода", "м",bank.depth(0.,-32.),8.5,1e-12);
+    }
+
+    {
+        use shipyard_core::simulation::TrafficWake;
+        let route = TrafficWake { start: [88.,62.], direction: [-1.,0.], length: 610., speed: 5.8 };
+        let arrive = 88. / 5.8 + 62. / 3.;
+        add("Кильватер", "До прихода волнового пакета", "м",
+            route.height(0., 0., arrive - 8.), 0., 1e-12);
+        add("Кильватер", "Гребень на 62 м от линии прохода", "м",
+            route.height(0., 0., arrive), 0.53 * (12. / 74.0_f64).sqrt(), 1e-12);
+    }
+
+    {
+        use shipyard_core::hydrostatics::Vec3;
+        use shipyard_core::simulation::CurrentChart;
+        let mut w = ShipWorld::at_equilibrium(
+            barge(), MassProperties::new(mass(), KG), RHO_SEAWATER, 1. / 120., RULE,
+        ).expect("равновесие баржи");
+        w.enable_hull_resistance().expect("сопротивление");
+        let flow = CurrentChart { center: [0., 0.], reach: [250., 100.], peak: [0., 0.5] };
+        assert!(w.set_coastal_current(flow));
+        // На половине ширины остаётся 9/16 скорости; в центре сила
+        // для неподвижной баржи: 0.5 * 1025 * 1.0 * (20 * 1) * 0.5².
+        add("Мысовой поток", "Скорость струи на половине ширины", "м/с",
+            w.current_at(Vec3::new(0., 50., 0.)).y, 0.28125, 1e-12);
+        add("Мысовой поток", "Сила струи поперёк стоящей баржи", "Н",
+            w.hull_resistance_force(w.last_hydro.volume).y, 2562.5, 1e-8);
+        w.body.velocity.y = 0.5;
+        add("Мысовой поток", "Унос со скоростью воды без боковой силы", "Н",
+            w.hull_resistance_force(w.last_hydro.volume).y, 0., 1e-12);
+    }
+
+    {
+        let w = ShipWorld::at_equilibrium(
+            barge(), MassProperties::new(mass(), KG), RHO_SEAWATER, 1. / 120., RULE,
+        ).expect("равновесие баржи");
+        let land = shipyard_core::simulation::CoastalLand::new_atlas(&w.hull,&[vec![
+            [10.,-50.],[100.,-50.],[100.,50.],[10.,50.],
+            [10.,15.],[45.,15.],[45.,-15.],[10.,-15.]
+        ]]).expect("бухта");
+        let o=w.origin_world();
+        add("Бухта", "Вода внутри вогнутого контура", "Н",
+            land.contact(&w.body,o+hydrostatics::Vec3::x()*20.).force.norm(),0.,1e-12);
+        // Нос на x=44,75 м. До дальней стенки остаётся 25 см.
+        add("Бухта", "Сжатие кранца у дальнего берега", "Н",
+            -land.contact(&w.body,o+hydrostatics::Vec3::x()*34.75).force.x,184_500.,1e-6);
+    }
+
+    {
+        let w = ShipWorld::at_equilibrium(
+            barge(), MassProperties::new(mass(), KG), RHO_SEAWATER, 1. / 120., RULE,
+        ).expect("равновесие баржи");
+        let land = shipyard_core::simulation::CoastalLand::new(
+            &w.hull, &[vec![[10.25,-8.],[20.25,-8.],[20.25,8.],[10.25,8.]]],
+        ).expect("район");
+        // До западной грани 25 см от носа; восточная грань действует в другую сторону.
+        let origin=w.origin_world();
+        add("Берег", "Сжатие на 20 см у западной грани", "Н",
+            -land.contact(&w.body,origin).force.x,184_500.,1e-6);
+        add("Берег", "Сжатие на 20 см у восточной грани", "Н",
+            land.contact(&w.body,origin+hydrostatics::Vec3::x()*30.50).force.x,184_500.,1e-6);
+    }
+
+    {
+        use shipyard_core::hydrostatics::Vec3;
+        let mut w = ShipWorld::at_equilibrium(
+            barge(), MassProperties::new(mass(), KG), RHO_SEAWATER, 1. / 120., RULE,
+        ).expect("равновесие баржи");
+        // До стенки 25 см от носа: сжато 20 см; сближение 0,4 м/с.
+        assert!(w.set_free_quay(&[[10.25,-5.],[10.25,5.]]));
+        w.body.velocity.x = 0.4;
+        let q = w.free_quay.as_ref().expect("кранцы");
+        let o = w.origin_world();
+        add("Причал", "Упругость и демпфер при сближении", "Н",
+            -q.contact(&w.body,o).force.x, 371_460., 1e-6);
+        w.body.velocity.x = -0.4;
+        add("Причал", "Демпфер не тянет корпус за уходящим бортом", "Н",
+            -q.contact(&w.body,o).force.x, 184_500., 1e-6);
+        add("Причал", "За торцом нет невидимой стенки", "Н",
+            q.contact(&w.body,o+Vec3::y()*12.).force.norm(), 0., 1e-12);
+    }
+
+    {
+        use shipyard_core::hydrostatics::Vec3;
+        let mut w = ShipWorld::at_equilibrium(
+            barge(), MassProperties::new(mass(), KG), RHO_SEAWATER, 1. / 120., RULE,
+        ).expect("равновесие баржи");
+        w.enable_hull_resistance().expect("сопротивление");
+        w.enable_port_trial();
+        let p = w.port_trial.as_ref().expect("порт");
+        let y = p.quay_y;
+        w.body.position.y = y-12.;
+        assert!(w.set_port_current(0., 0.5));
+        add("Течение", "Поперечная сила воды для стоящей баржи", "Н",
+            w.hull_resistance_force(w.last_hydro.volume).y, 2562.5, 1e-8);
+        w.body.velocity.y = 0.5;
+        add("Течение", "Унос вместе с водой без поперечной силы", "Н",
+            w.hull_resistance_force(w.last_hydro.volume).y, 0., 1e-12);
+        let p = w.port_trial.as_ref().expect("порт");
+        // На половине полосы у стенки (0.65×ширина) множитель 1/2.
+        add("Течение", "Нормальное течение стихает у стенки", "м/с",
+            p.current_at(Vec3::new(p.berth_x,y-0.65*B*0.5,0.)).y, 0.25, 1e-12);
+    }
+
+    {
+        let mut w = ShipWorld::at_equilibrium(
+            barge(), MassProperties::new(mass(), KG), RHO_SEAWATER, 1. / 120., RULE,
+        ).expect("равновесие баржи");
+        w.enable_port_trial();
+        assert!(w.set_port_mooring(0, true));
+        let p = w.port_trial.as_ref().expect("порт");
+        let before = p.mooring_samples(&w.body, w.origin_world(), w.water_level)[0];
+        let axis = (before.bollard - before.fairlead).normalize();
+        let static_tension = before.tension;
+        add("Швартов", "Слабина при креплении", "Н", static_tension, 0., 1e-12);
+        // Увели точку крепления на 18 см вдоль троса. После
+        // заданных 6 см слабины остаётся 12 см растяжения.
+        w.body.position -= axis * 0.18;
+        let rate_zero_force = p.mooring_load(&w.body, w.origin_world(), w.water_level).0;
+        add("Швартов", "Растяжение 12 см при нулевой скорости", "Н",
+            rate_zero_force.dot(&axis), 26_568., 1e-7);
+        w.body.velocity = axis * 0.03; // к тумбе, трос укорачивается
+        let (force, torque) = p.mooring_load(&w.body, w.origin_world(), w.water_level);
+        add("Швартов", "Демпфер при сближении 3 см/с", "Н", force.dot(&axis), 20_479.5, 1e-7);
+        let lever = before.fairlead - (w.body.position + axis * 0.18);
+        let predicted = (lever.x*axis.y - lever.y*axis.x)*20_479.5;
+        add("Швартов", "Момент натянутого троса на носу", "Н·м", torque.z, predicted, 1e-6);
+        w.body.velocity = axis;
+        add("Швартов", "Не толкает при быстром сближении", "Н",
+            p.mooring_load(&w.body, w.origin_world(), w.water_level).0.norm(), 0., 1e-12);
+    }
+
+    {
+        use shipyard_core::hydrostatics::Vec3;
+        let mut hull = Hull::from_json(include_str!(
+            "../../../../shipyard-godot/tests/fixtures/deck_scupper.json"
+        )).expect("чертёж фальшборта");
+        hull.deck_scuppers = true;
+        let mut n = FloodingNetwork::from_design(&hull, 0.).expect("сеть настила");
+        let o = n.openings.iter().find(|o| o.kind == OpeningKind::Scupper)
+            .expect("бортовой шпигат").clone();
+        let Port::Compartment(i) = o.a else { panic!("ячейка настила"); };
+        n.compartments[i].water = 0.08 * n.compartments[i].plan_area();
+        // Свободный сток из слоя толщиной 8 см: интеграл sqrt(h-z)
+        // от пола до поверхности, независимо от высоты пустой части створки.
+        let width = 0.24_f64.min(0.5*n.compartments[i].length);
+        let q = 0.7 * width * (2.*GRAVITY).sqrt() * (2./3.) * 0.08_f64.powf(1.5);
+        add("Шпигат", "Сток с палубы при слое 8 см", "м³/с", n.opening_flow(&o), q, 1e-10);
+        n.sample_sea(Vec3::z(), |_| 3.6);
+        let flooded = n.openings.iter().find(|o| o.kind == OpeningKind::Scupper).unwrap();
+        add("Шпигат", "Залитая снаружи створка не пускает море", "м³/с",
+            n.opening_flow(flooded), 0., 1e-12);
+    }
+
+    {
+        use shipyard_core::geometry::DeckHatch;
+        let mut h = Hull::from_json(include_str!(
+            "../../../../shipyard-godot/blueprints/deck_demo.json"
+        )).expect("чертёж наклонной палубы");
+        h.decks[0].hatch = Some(DeckHatch { x: [-0.5, 0.6], y: [-0.45, 0.5] });
+        let mut n = FloodingNetwork::from_design(&h, 0.1).expect("сеть профильного настила");
+        let mut rate = 0.;
+        let mut plan = 0.;
+        for k in 0..n.openings.len() {
+            if n.openings[k].profile_hatch != Some(0) { continue; }
+            let Port::Compartment(a) = n.openings[k].a else { panic!("верхняя ячейка"); };
+            let c = &mut n.compartments[a];
+            c.water = c.plan_area() * 0.08;
+            n.openings[k].open = true;
+            rate += n.opening_flow(&n.openings[k]);
+            plan += n.openings[k].area;
+        }
+        // Независимая площадь выреза: 1.10 × 0.95. Во всех верхних
+        // ячейках слой 8 см и один и тот же напор над местной кромкой.
+        add("Люк в профиле", "Сумма площадей участков выреза", "м²",plan,1.045,1e-10);
+        add("Люк в профиле", "Суммарный расход при напоре 8 см", "м³/с",rate,
+            0.7 * 1.045 * (2. * GRAVITY * 0.08).sqrt(),1e-10);
+    }
+
+    {
+        let design = Hull::from_json(include_str!(
+            "../../../../shipyard-godot/tests/fixtures/weather_deck.json"
+        )).expect("чертёж палубы");
+        let mut net = FloodingNetwork::from_design(&design, 0.1).expect("сеть настила");
+        let index = net.openings.iter().position(|o| o.kind == OpeningKind::Hatch)
+            .expect("носовой люк");
+        let Port::Compartment(deck) = net.openings[index].a else {
+            panic!("верхний порт — ячейка настила");
+        };
+        let hatch = &net.openings[index];
+        // 22.5 см воды над отверстием, оба объёма при атмосферном давлении.
+        // 1.08 м²=0.60×1.80; до открытия расход нулевой.
+        assert!((hatch.area - 1.08).abs()<1e-10);
+        let area = net.compartments[deck].plan_area();
+        net.compartments[deck].water = 0.225 * area;
+        add("Заливание", "Закрытый палубный люк", "м³/с",
+            net.opening_flow(&net.openings[index]), 0., 1e-10);
+        net.openings[index].open = true;
+        add("Заливание", "Открытый люк под 22.5 см воды", "м³/с",
+            net.opening_flow(&net.openings[index]), 0.7 * 1.08 * (2. * GRAVITY * 0.225).sqrt(), 1e-10);
+    }
+
+    {
+        use shipyard_core::hydrostatics::Vec3;
+        use shipyard_core::simulation::{PortTrial, RigidBody6};
+        let h = barge();
+        let mut b = RigidBody6::new(120_000.,Vec3::repeat(100_000.));
+        let p = PortTrial::new(&h,&b,Vec3::zeros());
+        // От стенки оставлено 0.20 м: 0.25 м сжатия, сближение 0.10 м/с.
+        b.position.y=p.quay_y-3.0-0.20;
+        b.velocity.y=0.10;
+        let (f, yaw)=p.contact(&b,b.position);
+        add("Порт", "Сжатие кранца при сближении", "Н",f.y,-270_600.,1e-7);
+        add("Порт", "Момент параллельного касания", "Н·м",yaw,0.,1e-7);
+    }
+
+    {
+        use shipyard_core::hydrostatics::Vec3;
+        use shipyard_core::simulation::{InstalledDrive,Propeller};
+        let propeller = Propeller {
+            center: Vec3::new(-8.,2.,1.), diameter: 2., max_thrust: 15_744.,
+            max_rps: 2., rps: 2.,
+        };
+        let drive = InstalledDrive { id: 2, shaft_id:Some(1), channel:1, axis:Vec3::x(),
+            propeller, pitch_ratio:1.0,blades:4,left_hand:false };
+        let plane=WaterPlane::upright(3.);
+        let load = drive.sample(0.,1025.,&plane);
+        // Симметричное перо D=2, n=2; плечо до ДП ровно 2 м.
+        add("Движители", "Момент бортового винта при полном погружении", "Н·м",
+            propeller.center.cross(&(drive.axis*load.thrust)).z,-31_488.,1e-8);
+        let mut port_drive = drive;
+        port_drive.propeller.center.y = -2.;
+        port_drive.channel = 0;
+        let mut starboard_drive = drive;
+        starboard_drive.propeller.rps = -port_drive.propeller.rps;
+        starboard_drive.channel = 2;
+        let pair_force = |d: InstalledDrive| d.axis*d.sample(0.,1025.,&plane).thrust;
+        let fp = pair_force(port_drive);
+        let fs = pair_force(starboard_drive);
+        add("Телеграф", "Противоположные винты не дают продольной суммы", "Н",
+            (fp+fs).x,0.,1e-8);
+        // Два плеча по 2 м и по 15744 Н: оба вклада в одну сторону.
+        add("Телеграф", "Момент противоположной тяги двух бортов", "Н·м",
+            port_drive.propeller.center.cross(&fp).z+starboard_drive.propeller.center.cross(&fs).z,
+            62976.,1e-8);
+        let disconnected = InstalledDrive { shaft_id:None,..drive };
+        add("Движители", "Отсоединённый вал не передаёт тягу", "Н",
+            disconnected.sample(0.,1025.,&plane).thrust,0.,1e-12);
+    }
+
+    {
+        use shipyard_core::hydrostatics::Vec3;
+        use shipyard_core::simulation::{AddedInertia, RigidBody6};
+        let m = AddedInertia::from_hull(&barge(),&WaterPlane::upright(1.),1025.);
+        let expected = 4.0 * std::f64::consts::PI * 1025.0;
+        add("Инерция воды", "Прямоугольная призма, боковой ход", "кг", m.sway_kg, expected, 1e-8);
+        add("Инерция воды", "Прямоугольная призма, рыскание", "кг·м²",
+            m.yaw_center_kg_m2,expected*400.0/12.0,1e-7);
+        let coupled = AddedInertia { sway_kg:50., center_x:2., yaw_center_kg_m2:100. };
+        let rigid=RigidBody6::new(100.,Vec3::new(60.,80.,200.));
+        let (f, t)=coupled.equivalent_wrench(&rigid,0.,Vec3::new(0.,10.,0.),Vec3::zeros());
+        // 150 ay + 100 α = 10, 100 ay + 500 α = 0.
+        add("Инерция воды", "Связанное боковое ускорение", "м/с²",f.y/100.,1./13.,1e-10);
+        add("Инерция воды", "Связанное угловое ускорение", "рад/с²",t.z/200.,-1./65.,1e-10);
+    }
+
+    {
+        use shipyard_core::hydrostatics::Vec3;
+        use shipyard_core::simulation::Propeller;
+        let p = Propeller {
+            center: Vec3::new(-8.,0.,1.), diameter: 2., max_thrust: 15_744.,
+            max_rps: 2., rps: 2.,
+        };
+        let plane = WaterPlane::upright(3.);
+        // 1025 × 2² × 2⁴ × .24. При Va=2 м/с J=.5 и остаётся 70% тяги.
+        let zero = p.sample(0.,1025.,&plane);
+        add("Винт", "Статическая тяга на месте", "Н",zero.thrust,15_744.,1e-8);
+        add("Винт", "Тяга при числе поступи 0.5", "Н",p.sample(2.,1025.,&plane).thrust,11_020.8,1e-8);
+        // Площадь диска равна π м². Баланс импульса на месте даёт
+        // квадрат прироста скорости дальней струи = 2T/(ρπ).
+        add("Винт", "Скорость струи в швартовном режиме", "м/с",
+            zero.jet_delta,(30.72 / std::f64::consts::PI).sqrt(),1e-10);
+    }
+
+    {
+        use shipyard_core::hydrostatics::Vec3;
+        use shipyard_core::simulation::{Rudder, Windage};
+        use std::f64::consts::PI;
+        let wind = Windage::from_hull(&barge(),WaterPlane::upright(1.));
+        let (f, m) = wind.load(Vec3::new(0.,10.,0.),Vec3::new(-1.,0.,1.));
+        // Прямоугольная баржа: надводный борт 20×2, центр на 1 м
+        // выше и на 1 м впереди заданного ЦТ. q=61.25 Па, Cd=1.05.
+        add("Парусность", "Сила ветра на прямоугольный борт", "Н", f.y, 2572.5, 1e-8);
+        add("Парусность", "Кренящий момент бокового ветра", "Н·м", m.x, -2572.5, 1e-8);
+        let r = Rudder { center: Vec3::new(-9.,0.,0.5), span: 1., area: 2., angle: PI / 6. };
+        let force = r.force(Vec3::new(2.,0.,0.),1025.,&WaterPlane::upright(1.0));
+        // При 30° sin=1/2, нормальный коэффициент 0.790625 и qA=4100 Н.
+        add("Руль", "Нормальная сила полного пера на ходу", "Н", force.norm(), 3241.5625, 1e-8);
+        add("Руль", "Стоячая вода и нулевой ход", "Н",
+            r.force(Vec3::zeros(),1025.,&WaterPlane::upright(1.0)).norm(), 0., 1e-12);
+    }
+
+    {
+        use shipyard_core::hydrostatics::Vec3;
+        use shipyard_core::wave::WaveComponent;
+        use std::f64::consts::PI;
+        let model = WaveDrag { length: 100., beam: 10., bow_length: 10. };
+        let wave = WaveField::new(vec![WaveComponent::from_wavelength(20., PI, 0.5, 0., 0.)]);
+        // Для A=0.5 дисперсия 1/8 м²; B/Lb=1, в полном встречном положении.
+        add("Встречная волна", "Отражение короткой волны", "Н",
+            model.force(&wave, Vec3::x(), 3., 1025.), 1025. * GRAVITY * 10. / 8., 1e-8);
+        let target = PassingTarget {
+            position: Vec3::zeros(), forward: Vec3::x(), length: 40., beam: 6.,
+            draft: 1.4, height: 3.,
+        };
+        let mut vessel = PassingVessel::new(PassingMode::NearDeep, target, 0);
+        vessel.start.x = 0.0;
+        vessel.speed = 2.0;
+        let slow = vessel.sample(0, 1. / 120., target, 1025.);
+        vessel.speed = 4.0;
+        let fast = vessel.sample(0, 1. / 120., target, 1025.);
+        add("Расхождение", "Квадрат скорости проходящего судна", "×", fast.force.y / slow.force.y, 4., 1e-10);
+        vessel.start.y = -vessel.start.y;
+        let mirror = vessel.sample(0, 1. / 120., target, 1025.);
+        add("Расхождение", "Симметрия бортовых сил", "Н", fast.force.y + mirror.force.y, 0., 1e-8);
+    }
+
+    {
+        let r = HullResistance::from_hull(&barge(), WaterPlane::upright(1.))
+            .expect("подводная часть контрольной баржи");
+        // Независимая геометрия прямоугольной призмы: днище 20×6,
+        // борта 2×20×1, торцы 2×6×1. Поперёк работает один борт.
+        add("Ход", "Смоченная поверхность баржи", "м²", r.wetted_area, 172.0, 1e-8);
+        // U=5.95 м/с даёт Re=10⁸, C_F=1/480. Носовая площадь
+        // 6 м² и C_D=0.24; поперечная площадь 20 м² и C_D=1.
+        let [fx, fy] = r.force(5.95, -2.0, 1025.0);
+        add("Ход", "Сопротивление продольному ходу", "Н", fx, -32628.56661458333, 1e-8);
+        add("Ход", "Сопротивление поперечному сносу", "Н", fy, 41000.0, 1e-8);
+    }
+
+    {
+        // Малое возмущение распадается на две волны. В бассейне длиной
+        // 20 м правая половина проходит ct, после отражения — 20−ct.
+        let dx = 0.125;
+        let mut n = FloodingNetwork::new(0.);
+        n.spatial = true;
+        n.shallow_water = true;
+        for i in 0..160 {
+            let x = i as f64 * dx - 10.;
+            let h = 1. + 1e-4 * (-0.5 * ((x + 0.5 * dx) / 0.4).powi(2)).exp();
+            n.add_compartment(
+                Compartment::new("Канал", dx, 1., 0., 2.)
+                    .at_x(x)
+                    .with_water(h * dx),
+            );
+            if i > 0 {
+                let mut o = Opening::new(
+                    "Проход",
+                    Port::Compartment(i - 1),
+                    Port::Compartment(i),
+                    2.,
+                    1.,
+                    OpeningKind::Passage,
+                );
+                o.span = 2.;
+                o.xy = Some([x, 0.]);
+                n.add_opening(o);
+            }
+        }
+        let v = n.total_water();
+        for (dt, name, x, tol) in [
+            (1.5, "Прямая волна", 1.5 * GRAVITY.sqrt(), 0.012),
+            (3., "Отражённая волна", 20. - 4.5 * GRAVITY.sqrt(), 0.04),
+        ] {
+            n.run(dt, 1. / 120.);
+            let mut first = 0.;
+            let mut excess = 0.;
+            for c in &n.compartments[80..] {
+                first += c.center().x * (c.water - dx);
+                excess += c.water - dx;
+            }
+            add("Мелкая вода", name, "м", first / excess, x, tol);
+        }
+        add(
+            "Мелкая вода",
+            "Объём после отражения",
+            "м³",
+            n.total_water(),
+            v,
+            1e-10,
+        );
+        // В начальной ступени глубин 1 м и 0,5 м при нулевой скорости
+        // сила на единицу плотности и ширины равна g(1²−0,5²)/2.
+        for (i, c) in n.compartments.iter_mut().enumerate() {
+            c.water = if i < 80 { dx } else { 0.5 * dx };
+        }
+        let mut fresh = FloodingNetwork::new(0.);
+        fresh.spatial = true;
+        fresh.shallow_water = true;
+        fresh.current_feedback = true;
+        fresh.compartments = n.compartments;
+        fresh.openings = n.openings;
+        fresh.step(1. / 120.);
+        // Смещённая точка отчёта на метр выше оси Z=0 и на 2 м правее.
+        let point = hydrostatics::Vec3::new(0., 2., 1.);
+        let (force, torque) = fresh.current_load_at(point);
+        let expected = -0.375 * GRAVITY * fresh.rho;
+        add(
+            "Реакция воды",
+            "Отдача при разгоне",
+            "Н",
+            force.x,
+            expected,
+            1e-8,
+        );
+        add(
+            "Реакция воды",
+            "Рыскание относительно смещённой точки",
+            "Н·м",
+            torque.z,
+            2. * expected,
+            1e-8,
+        );
+        let p = fresh
+            .compartments
+            .iter()
+            .enumerate()
+            .map(|(i, c)| fresh.current(i)[0] * c.water)
+            .sum::<f64>();
+        add(
+            "Мелкая вода",
+            "Импульс от перепада",
+            "м⁴/с",
+            p,
+            0.375 * GRAVITY / 120.,
+            1e-10,
+        );
+    }
+    {
+        // Два прямоугольных бассейна по 2 × 1 м с глубинами 0,8 и 0,2 м.
+        // Независимое интегрирование высот треугольников относительно пола.
+        let mut n = FloodingNetwork::new(0.);
+        n.spatial = true;
+        n.add_compartment(
+            Compartment::new("Слева", 2., 1., 0., 2.)
+                .at_x(-2.)
+                .with_water(1.6),
+        );
+        n.add_compartment(Compartment::new("Справа", 2., 1., 0., 2.).with_water(0.4));
+        let mut door = Opening::new(
+            "Свободный проход",
+            Port::Compartment(0),
+            Port::Compartment(1),
+            2.,
+            1.,
+            OpeningKind::Door,
+        );
+        door.xy = Some([0., 0.]);
+        door.span = 2.;
+        n.add_opening(door);
+        let mut v = [0.; 2];
+        for t in n.water_triangles().chunks(3).filter(|t| t[0].uv[1] == 1.) {
+            let [a, b, c] = [0, 1, 2].map(|i| t[i].position);
+            let side = usize::from(a.x + b.x + c.x > 0.);
+            v[side] += (b - a).cross(&(c - a)).z.abs() * (a.z + b.z + c.z) / 6.;
+        }
+        add("Проём", "Объём до стыка", "м³", v[0], 1.6, 1e-10);
+        add("Проём", "Объём за стыком", "м³", v[1], 0.4, 1e-10);
+    }
+    {
+        use shipyard_core::hydrostatics::Vec3;
+        let mut n = FloodingNetwork::new(1.);
+        n.spatial = true;
+        n.add_compartment(Compartment::new("Сечение", 4., 4., 0., 3.).with_water(16.));
+        // Глубина от 0,5 до 1,5 м. Две трапеции длиной 4 м каждая.
+        n.sample_sea(Vec3::new(0., -0.25, 1.).normalize(), |_| 0.);
+        let [left, right] = n.water_by_side();
+        add("По бортам", "ЛБ при крене вправо", "м³", left, 6., 1e-10);
+        add("По бортам", "ПБ при крене вправо", "м³", right, 10., 1e-10);
+        let mut rim = Opening::new(
+            "Правая кромка",
+            Port::Sea,
+            Port::Compartment(0),
+            4.,
+            3.5,
+            OpeningKind::Gunwale,
+        );
+        rim.span = 1.;
+        rim.xy = Some([2., 2.]);
+        n.add_opening(rim);
+        add(
+            "По бортам",
+            "кромка ПБ над морем",
+            "м",
+            n.gunwale_clearance()[1].unwrap_or(f64::NAN),
+            10. / 17_f64.sqrt() - 1.,
+            1e-10,
+        );
+        // Кромка справа. При смоченном дне момент добавленного объёма
+        // относительно ДП равен объёму, умноженному на плечо 2 м.
+        n.inertial = true;
+        n.sea_level = 3.1;
+        n.sample_sea(Vec3::z(), |_| 0.);
+        n.step(1. / 120.);
+        let moment = n.total_water() * n.surface(0).centroid.y;
+        add(
+            "По бортам",
+            "первый момент притока",
+            "м⁴",
+            moment,
+            2. * (n.total_water() - 16.),
+            1e-9,
+        );
+    }
+    {
+        // Ступень крена. Через половину затухающего периода достигается
+        // первый экстремум. Эталон по логарифмическому декременту.
+        use shipyard_core::hydrostatics::Vec3;
+        let mut n = FloodingNetwork::new(0.);
+        n.spatial = true;
+        n.inertial = true;
+        n.add_compartment(Compartment::new("Трюм", 4., 6., 0., 3.).with_water(24.));
+        n.step(1. / 120.);
+        n.sample_sea(Vec3::new(0., -0.06, 1.).normalize(), |_| 0.);
+        let zeta = 0.12_f64;
+        let pi = std::f64::consts::PI;
+        let period = (4. * pi * 6. / (GRAVITY * (pi / 6.).tanh() * (1. - zeta * zeta))).sqrt();
+        let ratio = (-pi * zeta / (1. - zeta * zeta).sqrt()).exp();
+        let y = 6. * 6. * 0.06 / 12.;
+        n.run(period * 0.5, period / 480.);
+        add(
+            "Инерция воды",
+            "центр Y · первый максимум",
+            "м",
+            n.surface(0).centroid.y,
+            y * (1. + ratio),
+            1e-10,
+        );
+        // Высота центра клина меняется на B²(s²−s₀²)/(24h).
+        let slope = 0.06 * (1. + ratio);
+        let dz = 36. * (slope.powi(2) - 0.06_f64.powi(2)) / 24.;
+        add(
+            "Инерция воды",
+            "добавочный момент при первом набеге",
+            "Н·м",
+            n.slosh_roll_nm(),
+            24. * RHO_SEAWATER * GRAVITY * (y * ratio + 0.06 * dz) / 1.0036_f64.sqrt(),
+            1e-6,
+        );
+        n.run(period * 0.5, period / 480.);
+        add(
+            "Инерция воды",
+            "центр Y · первый минимум",
+            "м",
+            n.surface(0).centroid.y,
+            y * (1. - ratio.powi(2)),
+            1e-10,
+        );
+        n.run(120., 1. / 120.);
+        add(
+            "Инерция воды",
+            "момент от поперечного смещения в покое",
+            "Н·м",
+            n.surface(0).centroid.y * n.total_water() * n.rho * GRAVITY * n.up.z,
+            y * 24. * RHO_SEAWATER * GRAVITY * n.up.z,
+            1e-4,
+        );
+    }
+
+    {
+        use shipyard_core::geometry::{panel_load, Part, Stock, Tool};
+        let floor = Part {
+            kind: Tool::Floor,
+            a: [0., 0., 1.],
+            b: [4., 2., 1.],
+            material: Stock::Steel,
+        };
+        let stairs = Part {
+            kind: Tool::Stairs,
+            b: [1., 1., 1.],
+            ..floor
+        };
+        let (m, moment) = panel_load(&[floor, stairs]);
+        add("план", "стальная палуба с вырезом", "кг", m, 219.8, 1e-10);
+        add(
+            "план",
+            "смещение центра из-за выреза",
+            "м",
+            moment[1] / m,
+            7.5 / 7.,
+            1e-10,
+        );
+    }
+
+    // Два одинаковых затопленных отверстия последовательно, на каждое
+    // приходится половина общего перепада уровней (2 м).
+    {
+        let mut net = FloodingNetwork::new(4.);
+        net.spatial = true;
+        net.add_compartment(Compartment::new("нижняя", 1., 1., 0., 1.).with_water(1.));
+        net.add_compartment(Compartment::new("верхняя", 1., 1., 1., 3.).with_water(1.));
+        net.breach(0, 0.1, 0.);
+        net.add_opening(Opening::new(
+            "шахта",
+            Port::Compartment(0),
+            Port::Compartment(1),
+            0.1,
+            1.,
+            OpeningKind::Passage,
+        ));
+        net.step(0.001);
+        add(
+            "подпор",
+            "два отверстия последовательно",
+            "м³/с",
+            net.openings[0].moved,
+            0.07 * (2. * GRAVITY).sqrt(),
+            1e-10,
+        );
+    }
+
+    {
+        use shipyard_core::geometry::{Block, Component, Stock, Workbench};
+        let b = Block {
+            decor_profile: None,
+            drive: None,
+            id: 1,
+            kind: Component::Block,
+            gauge_mm: 6,
+            tip: [0; 2],
+            door_gap_mm: 0,
+            at: [100, 0, 0],
+            size: [25, 100, 100],
+            axes: [1, 2, 3],
+            material: Stock::Steel,
+            colors: std::array::from_fn(|_| "838383".into()),
+            glow: [false; 6],
+            name: String::new(),
+            limit: 90.,
+            active: false,
+        };
+        add("верфь", "лист стали 4 мм, 1 м²", "кг", b.mass(), 31.4, 1e-9);
+        let beam = Block {
+            decor_profile: None,
+            kind: Component::Beam,
+            at: [-10, -300, 270],
+            size: [20, 600, 30],
+            axes: [2, -1, 3],
+            gauge_mm: 10,
+            ..b.clone()
+        };
+        let column = Block {
+            decor_profile: None,
+            drive: None,
+            id: 2,
+            kind: Component::Pillar,
+            at: [-5, -5, 0],
+            size: [10, 10, 270],
+            axes: [3, 2, -1],
+            gauge_mm: 5,
+            ..b.clone()
+        };
+        let mut crest = FloodingNetwork::new(0.);
+        crest.spatial = true;
+        let a = crest.add_compartment(Compartment::new("трюм", 2., 2., 0., 3.).with_water(6.004));
+        let b_id =
+            crest.add_compartment(Compartment::new("гребень", 0.02, 2., 1., 2.).with_water(0.02));
+        crest.add_opening(Opening::new(
+            "проход",
+            Port::Compartment(a),
+            Port::Compartment(b_id),
+            1.,
+            1.,
+            OpeningKind::Passage,
+        ));
+        crest.step(1. / 120.);
+        add(
+            "перелив",
+            "уровень над переборкой",
+            "м",
+            crest.compartments[b_id].level(),
+            6.064 / 4.04,
+            1e-10,
+        );
+        let mut test = Hull::barge("проба набора", 20., 6., 3., 11);
+        test.workbench = Some(Workbench {
+            spans: vec![],
+            bounds: [4000, 2000, 1000],
+            step_cm: 25,
+            blocks: vec![beam.clone(), column],
+            links: vec![],
+        });
+        // Две полки по 200×10 и стенка 280×10 мм, независимая сумма прямоугольников.
+        let i = (2. * (200. * 10_f64.powi(3) / 12. + 2000. * 145_f64.powi(2))
+            + 10. * 280_f64.powi(3) / 12.)
+            * 1e-12;
+        let result = test.check_member(1, 10000.).unwrap();
+        add("набор", "масса двутавра", "кг", beam.mass(), 320.28, 1e-8);
+        let inertia = beam.profile().unwrap().unwrap().inertia(beam.mass());
+        let weak = (2. * 10. * 200_f64.powi(3) + 280. * 10_f64.powi(3)) / 12. * 1e-12;
+        add(
+            "набор",
+            "инерция бимса вокруг Y",
+            "кг·м²",
+            inertia[1],
+            7850. * 6. * (i + weak),
+            1e-9,
+        );
+        add(
+            "набор",
+            "инерция бимса вокруг X",
+            "кг·м²",
+            inertia[0],
+            320.28 * 3. + 7850. * 6. * i,
+            1e-9,
+        );
+        add(
+            "набор",
+            "прогиб бимса, пролёт 3 м",
+            "мм",
+            result.deflection_mm,
+            5. * 10000. * 81. * 1000. / (384. * 210e9 * i),
+            1e-9,
+        );
+        add(
+            "набор",
+            "напряжение в полке",
+            "МПа",
+            result.stress_mpa,
+            11250. * 0.15 / i * 1e-6,
+            1e-9,
+        );
+        // Площадь трубы 1900 мм². На длине 2,7 м ограничивает текучесть.
+        add(
+            "набор",
+            "предел пиллерса",
+            "кН",
+            test.check_member(2, 0.).unwrap().axial_capacity_kn,
+            475.,
+            1e-8,
+        );
+        test.workbench.as_mut().unwrap().blocks[1].size[2] = 600;
+        let euler = std::f64::consts::PI.powi(2) * 210000. * (100_f64.powi(4) - 90_f64.powi(4))
+            / 12.
+            / 6000_f64.powi(2);
+        add(
+            "набор",
+            "устойчивость длинной стойки",
+            "кН",
+            test.check_member(2, 0.).unwrap().axial_capacity_kn,
+            euler / 1000.,
+            1e-8,
+        );
+        let mut hull = Hull::barge("тест", 20., 6., 3., 11);
+        hull.workbench = Some(Workbench {
+            spans: vec![],
+            bounds: [4000, 2000, 1000],
+            step_cm: 25,
+            blocks: vec![b],
+            links: vec![],
+        });
+        let (_, mp) = hydrostatics::design_float(&hull).unwrap();
+        let world = ShipWorld::at_equilibrium(hull, mp, RHO_SEAWATER, 1. / 120., RULE).unwrap();
+        let base = 129150.;
+        let expected = base * 45. / 12. + 31.4 * 2. / 12. + base * 31.4 / (base + 31.4) * 1.25;
+        add(
+            "верфь",
+            "инерция крена с блоком",
+            "кг·м²",
+            world.body.inertia_body.x,
+            expected,
+            1e-7,
+        );
+    }
+
+    {
+        let mut n = FloodingNetwork::new(-1.);
+        n.spatial = true;
+        n.add_compartment(Compartment::new("каюта", 1., 1., 0., 2.));
+        n.add_opening(Opening::new(
+            "проём",
+            Port::Sea,
+            Port::Compartment(0),
+            1.,
+            2.,
+            OpeningKind::Passage,
+        ));
+        n.smoke_test(0);
+        n.step(2.);
+        add(
+            "воздух",
+            "вынос примеси за 2 с",
+            "г",
+            1000. * n.compartments[0].smoke_kg,
+            10. * (-0.15_f64).exp(),
+            1e-10,
+        );
+    }
+
+    // Эталон интеграла Торричелли: 1 м ширины, нижние 0.5 м двери под водой.
+    {
+        let mut net = FloodingNetwork::new(1.);
+        net.spatial = true;
+        net.add_compartment(Compartment::new("помещение", 4., 2., 0., 3.));
+        let mut door = Opening::new(
+            "дверь",
+            Port::Sea,
+            Port::Compartment(0),
+            2.,
+            1.5,
+            OpeningKind::Door,
+        );
+        door.span = 2.;
+        let expected = 0.7 * (2. * GRAVITY).sqrt() * 2. / 3. * 0.5_f64.powf(1.5);
+        add(
+            "заливание",
+            "частично погружённая дверь",
+            "м³/с",
+            net.opening_flow(&door),
+            expected,
+            1e-10,
+        );
+        // Полотно шириной 1 м; напор 1 м в начале щели. Верх сухой,
+        // косяки дают суммарно 6 мм ширины выше порога.
+        door.open = false;
+        door.z = 1.;
+        door.xy = Some([0., 0.]);
+        door.door_seal = Some(DoorSeal::new(true, 1, [-0.5, 0.5, 0., 2.]));
+        let expected =
+            0.7 * (2. * GRAVITY).sqrt() * 2. / 3. * (1. - 0.994 * (1. - 0.012_f64).powf(1.5));
+        add(
+            "заливание",
+            "щели каютной двери",
+            "м³/с",
+            net.opening_flow(&door),
+            expected,
+            1e-10,
+        );
+        net.compartments[0].water = 4.;
+        let up = hydrostatics::Vec3::new(0., -1., 1.).normalize();
+        let c = Compartment::new("клин", 4., 2., 0., 2.).with_water(8.);
+        let wet = c.water_surface(up);
+        add(
+            "заливание",
+            "поперечный центр клина",
+            "м",
+            wet.centroid.y,
+            1. / 3.,
+            1e-9,
+        );
+        add(
+            "заливание",
+            "высота центра клина",
+            "м",
+            wet.centroid.z,
+            2. / 3.,
+            1e-9,
+        );
+        net.sea_level = 1.8;
+        let vent = Opening::new(
+            "вентиляция",
+            Port::Sea,
+            Port::Compartment(0),
+            0.1,
+            1.6,
+            OpeningKind::Vent,
+        );
+        add(
+            "заливание",
+            "напор над вентиляцией",
+            "м³/с",
+            net.opening_flow(&vent),
+            0.07 * (2. * GRAVITY * 0.2).sqrt(),
+            1e-10,
+        );
+    }
     // ---------- ГЕОМЕТРИЯ ----------
     let rect = vec![
         Point2D::new(-3.0, 0.0),

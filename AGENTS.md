@@ -3,9 +3,10 @@
 > Файл читается агентом ПЕРЕД любой правкой. Цель: не сканировать репозиторий.
 > Полный контекст продукта: `docs/CONTEXT.md` (база v1) + `docs/CONTEXT_SUPPLEMENTS.md` (v2–v11).
 
-## Текущий статус (одной строкой)
+## Текущий статус
 
-**Фаза 0 закрыта**: Rust-ядро `shipyard-core` стоит (geometry / hydrostatics / structure / flooding / simulation / wave), **200 юнит-тестов** зелёные, differential harness **83/83** сходится с аналитикой. **Фаза 2 закрыта** (`v0.2-phase2`, коммит `f06b649`): gdext-мост `shipyard-gdext` + проект `shipyard-godot`, приёмка PASS на Windows/Godot 4.5 (осадка 1.000 м, GM 2.0, tick 7200, хеш `b17deaa8baf4ec81`, меш 264 вершины). **ПАКЕТ 002 — `WaveField` готов** (ядро): спектр PM/JONSWAP-lite → компоненты Герстнера, единый источник η для физики и шейдера, seed в реплее. **ПАКЕТ 003 — `ImpactField` готов** (ядро): энергия→радиус пробоя, детерминированный конус осколков, «время смерти» через очередь пробоев в `ShipWorld::tick_damage`; затопление топит судно (добавленный вес), лента попаданий в DTO; ADR-0007; регрессия хеша Фазы 2 защищена тестом. **ПАКЕТ 004 — связка балки с симуляцией, разлом, replay, «чёрный ящик» готов** (ядро): разлом при `σ > ultimate` → пробоина → затопление, replay покадрово, `BlackBox`; ADR-0008. **ПАКЕТ 005 — обломки (L1-динамика фрагментов) готов** (ядро): после разлома фрагменты живут как самостоятельные тела (своя плавучесть, затопление, осадка), сохранение массы/воды/импульса, replay через разлом; ADR-0009; контакты обломков (L2/Rapier) — v9. **ПАКЕТ 007 — приказы с задержкой готов** (ядро): `Order`/`queue_order`/`tick_orders`, двери/насосы исполняются через задержку (5/10 с), детерминизм и replay, события в «чёрном ящике»; ADR-0010. **ПАКЕТ 008 — пластырь готов** (ядро): `Order::PatchBreach`, `Opening.patch_factor`/`effective_area()`, приток × фактор (Торричелли), задержка 60 с, валидация kind/factor; ADR-0011. **ПАКЕТ 009 — Damage Control Console готов** (Фаза 4, код + контракт): мост `attach_flooding`/`queue_impact`/`make_breach`/`order_opening|pump|patch`/`flooding_report`, DTO `openings`/`pumps` в `FloodingSnapshot`, `FloodingNetwork::validate()`, консоль `scenes/damage_control.tscn` (основная сцена), граф `blueprints/barge_flooding.json`, приёмка `tests/acceptance_phase4.tscn` (scene-mode; запуск на машине >1 ГБ / CI), таймлайн защищён тестом ядра `phase4_dc_console_scenario_timeline`; ADR-0012; регрессии Фазы 2/003–008 защищены. **ПАКЕТ 010 — Фаза 5 в Godot готова** (код + контракт): мост `attach_structure`/`enable_breakup`/`structural_report`/`debris_report`/`debris_mesh`/`debris_transform`/`blackbox_report`/`causal_chain`/`gz_curve_report`/`replay_ticks|log|verify`, запись входов сессии (удары/тяга/приказы/груз/пробоина/море) и покадровые хеши, поправка свободных поверхностей в `hydro_report` (`gm_fluid_m`), панель прочности + окно «Почему это произошло?» с эпюрами M/V/GZ и рядами самописца, рендер обломков, демо разлома F10; приёмка `tests/acceptance_phase5.tscn` (×2 + diff, машина >1 ГБ / CI), сценарий защищён тестом ядра `phase5_breakup_scenario_simpson`; регрессии Фазы 2/003–009 защищены. **ПАКЕТ 011 — редактор v1 готов** (Фаза 3, код + контракт): `geometry::presets` — 5 корпусов (баржа/понтон/траулер/катер/шлюпка, симметрия `mirror_starboard_half`), `hydrostatics::design_float` — проектная проба (масса 0.35·ρ·V, KG = D/2, трапеции; единый источник CLI `json`/`presets` и панели жизнеспособности), мост `preset_names`/`preset_json`/`validate_blueprint`/`normalize_blueprint`/`design_hydro_report`/`design_waterline_report`/`mirror_section`/`edit_blueprint`, редактор `scenes/editor.tscn` (виды сечение/бок/полуширота на миллиметровке blueprint-lite, снапы, симметрия, undo/redo, панель жизнеспособности с debounce 100 мс, save/load бит-в-бит, «Проба 60 с», передача чертежа в симуляцию, F11); приёмка `tests/acceptance_phase3.tscn` (×2 + diff, машина >1 ГБ / CI); регрессии Фазы 2/003–010 защищены. **ПАКЕТ 001b — CI**: acceptance ×2 на ubuntu-latest (`.github/workflows/ci.yml` в корне git-репо, working-directory `repo/`). Доска пакетов — `tasks/BOARD.md`.
+Ядро Rust, мост Godot, редактор и разбор аварий работают. Фаза 6 в работе: стапель, прогулка, портовые и штормовые пробы, сравнение версий корпуса.
+Актуальные статусы: [доска пакетов](tasks/BOARD.md) и [дорожная карта](docs/roadmap.md). Точные счётчики проверок берите из вывода команд ниже.
 
 ## Структура репозитория
 
@@ -21,7 +22,7 @@ docs/
   wave_uniforms.md            контракт юниформов WaveField → шейдер (v6 §9.7)
   decisions/ADR-*.md          принятые решения (менять только новым ADR)
 tasks/                        task-пакеты для агента (готовые задания с приёмкой)
-  BOARD.md                    доска статусов пакетов (001/001b/002/003/004/005)
+  BOARD.md                    доска статусов пакетов
 tools/
   bootstrap_rust.sh           установка тулчейна (песочница/CI)
   check.sh                    fmt + clippy + test + harness одним запуском
@@ -38,7 +39,7 @@ shipyard-core/                Rust-workspace
     src/wave/                 WaveField: спектр PM/JONSWAP-lite, Герстнер, юниформы (ПАКЕТ 002)
     src/materials.rs          дерево/сталь/алюминий
   crates/shipyard-cli/        консольный прототип (Фаза 0): barge|beam|flood|sim|json
-  crates/shipyard-harness/    differential harness: ядро против аналитических эталонов (64)
+  crates/shipyard-harness/    differential harness: ядро против аналитических эталонов
   crates/shipyard-gdext/      gdext-мост ShipSim (вне workspace; сборка >1 ГБ RAM)
 shipyard-godot/               проект Godot 4 (геймплей, редактор, UI, вода)
   scenes/damage_control.tscn  основная сцена: greybox + Damage Control Console (ПАКЕТ 009)
@@ -46,7 +47,6 @@ shipyard-godot/               проект Godot 4 (геймплей, редак
   blueprints/barge_flooding.json  граф затопления баржи (3 отсека, дверь, клапан, 2 насоса)
   tests/acceptance_phase2.tscn  каноническая приёмка Фазы 2 (scene-mode, ADR-0006)
   tests/acceptance_phase4.tscn  приёмка Фазы 4: удар/пластырь/дверь/насос/клапан + детерминизм
-  .godot/extension_list.cfg   закоммичен (git add -f) — загрузка GDExtension в headless
 .github/workflows/ci.yml      CI (корень git-репо): ядро + приёмка Фаз 2/4 ×2 + diff
 ```
 
@@ -56,22 +56,24 @@ shipyard-godot/               проект Godot 4 (геймплей, редак
 # 0. Тулчейн (песочница сбрасывает /tmp — выполнять каждый раз после перезапуска)
 bash tools/bootstrap_rust.sh && eval "$(bash tools/bootstrap_rust.sh --env)"
 
-# 1. Тесты ядра (200 тестов, ~1 с)
-cargo test -p shipyard-core                       # из shipyard-core/
-cargo test -p shipyard-core --features parallel   # проверка детерминизма rayon
+# 1. Тесты ядра
+cargo test --manifest-path shipyard-core/Cargo.toml -p shipyard-core
+cargo test --manifest-path shipyard-core/Cargo.toml -p shipyard-core --features parallel
 
-# 2. Differential harness (83 проверки против аналитики; код возврата 1 при провале)
-cargo run -p shipyard-harness
+# 2. Differential harness (118 проверок против аналитики; код возврата 1 при провале)
+cargo run --manifest-path shipyard-core/Cargo.toml -p shipyard-harness
 
 # 3. Консольный прототип
-cargo run -p shipyard-cli -- all                  # barge | beam | flood | sim | json <file>
+cargo run --manifest-path shipyard-core/Cargo.toml -p shipyard-cli -- all
 
-# 4. Всё сразу (ПАКЕТ 006: полный гейт зелёный — fmt + clippy -D warnings + тесты + harness + CLI)
-bash tools/check.sh            # полный гейт; --quick = только тесты + harness
+# 4. Всё сразу (fmt + clippy -D warnings + тесты + harness + CLI)
+bash tools/check.sh            # --quick пропускает clippy и CLI
 
 # 5. Приёмка Фазы 2 в Godot (канон — scene-mode; нужен собранный .so в bin/)
 bash tools/build_gdext.sh                          # сборка моста (>1 ГБ RAM)
-godot --headless --path shipyard-godot --import    # скан расширений (ADR-0006)
+mkdir -p shipyard-godot/.godot
+printf '%s\n' 'res://shipyard_gdext.gdextension' > shipyard-godot/.godot/extension_list.cfg
+godot --headless --path shipyard-godot --import
 godot --headless --path shipyard-godot res://tests/acceptance_phase2.tscn
 
 # 6. Детерминизм acceptance: два прогона + сравнение (как в CI)
@@ -80,7 +82,7 @@ python3 tools/diff_acceptance.py run1.log run2.log
 
 > **GDExtension в headless (ADR-0006)**: Godot грузит расширения только через
 > `res://.godot/extension_list.cfg`, который создаёт редактор при скане проекта.
-> Файл закоммичен (`git add -f`, одна строка `res://shipyard_gdext.gdextension`).
+> Файл генерируется локально и в CI; в Git его не добавляем.
 > В CI/новой копии: создать файл вручную **или** выполнить `godot --headless --path
 > shipyard-godot --import`. Без него `ClassDB.instantiate("ShipSim")` вернёт null.
 > Каноническая приёмка — scene-mode `res://tests/acceptance_phase2.tscn` (не `--script`).

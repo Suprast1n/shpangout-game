@@ -6,7 +6,10 @@
 
 use super::debris::DebrisField;
 use super::orders::{Order, OrderRecord, ScheduledOrder};
-use super::{box_inertia, FixedClock, RigidBody6};
+use super::{
+    box_inertia, AddedInertia, FixedClock, HullResistance, InstalledDrive, PassingLoad, PassingMode, PassingTarget, PassingVessel,
+    PortTrial, Propeller, PropellerSample, RigidBody6, Rudder, WaveDrag, Windage,
+};
 use crate::error::{CoreError, Result};
 use crate::flooding::{
     compute_impacts, FloodingNetwork, HullStatus, ImpactEvent, ImpactField, ImpactMaterials,
@@ -18,7 +21,7 @@ use crate::hydrostatics::{
     MassProperties, SeaSurface, Vec3, WaterPlane,
 };
 use crate::structure::{AnalysisReport, BeamModel, DamageKind, PointLoad};
-use crate::wave::WaveField;
+use crate::wave::{Spectrum, WaveField};
 use crate::GRAVITY;
 use nalgebra::UnitQuaternion;
 use serde::{Deserialize, Serialize};
@@ -53,7 +56,7 @@ impl Damping {
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Controls {
-    /// Тяга, Н (вдоль ДП в нос).
+    /// Тяга, Н. Для винта — задание статической тяги, прежде — фактическая сила.
     pub thrust_n: f64,
     /// Угол руля, рад (+ вправо).
     pub rudder_rad: f64,
@@ -131,6 +134,31 @@ pub struct ShipWorld {
     /// `sea` остаётся упрощением (Calm/Sine) для обратной совместимости.
     pub wave_field: Option<WaveField>,
     pub damping: Damping,
+    pub hull_resistance: Option<HullResistance>,
+    pub wave_drag: Option<WaveDrag>,
+    pub wave_side: Option<super::WaveSideLoad>,
+    pub rudder: Option<Rudder>,
+    pub propeller: Option<Propeller>,
+    pub installed_drives: Option<Vec<InstalledDrive>>,
+    pub telegraph: Option<[f64; 3]>,
+    pub port_trial: Option<PortTrial>,
+    pub cape_moorings: Option<super::CapeMoorings>,
+    pub free_quay: Option<super::FreeQuay>,
+    pub working_hold: super::WorkingHold,
+    pub coastal_land: Option<super::CoastalLand>,
+    pub coastal_atlas: Option<super::CoastalLand>,
+    pub coastal_depth: Option<super::CoastalDepth>,
+    pub strait: Option<super::Strait>,
+    pub coastal_current: Option<super::CurrentChart>,
+    pub traffic_wake: Option<super::TrafficWake>,
+    traffic_radius: f64,
+    pub bar_trial: Option<super::BarTrial>,
+    pub slam_monitor: Option<super::SlamMonitor>,
+    pub slam_loads: Option<super::SlamLoads>,
+    pub added_inertia: Option<AddedInertia>,
+    pub wind_world: Vec3,
+    pub windage: Option<Windage>,
+    pub passing: Option<PassingVessel>,
     pub controls: Controls,
     pub rule: IntegrationRule,
     pub clock: FixedClock,
@@ -181,7 +209,45 @@ impl ShipWorld {
         rule: IntegrationRule,
         st: FloatState,
     ) -> Self {
-        let inertia = box_inertia(mass.mass, hull.length(), hull.breadth(), hull.depth());
+        let mut inertia = box_inertia(mass.mass, hull.length(), hull.breadth(), hull.depth());
+        if let Some(w) = &hull.workbench {
+            let parallel =
+                |r: Vec3, m: f64| (Vec3::repeat(r.norm_squared()) - r.component_mul(&r)) * m;
+            let mut base_mass = mass.mass;
+            let mut base_moment = mass.cg() * mass.mass;
+            for b in &w.blocks {
+                let [x, y, z] = b.dimensions();
+                let m = b.mass();
+                let center = Vec3::from(b.center());
+                base_mass -= m;
+                base_moment -= center * m;
+                let local = match b.profile() {
+                    Ok(Some(p)) if b.tip != [0; 2] => {
+                        let dx = f64::from(b.tip[0]) * 0.01;
+                        let dy = f64::from(b.tip[1]) * 0.01;
+                        let mut local = Vec3::from(p.inertia(m));
+                        local.x -= m * dx * dx / 12.;
+                        local.y -= m * dy * dy / 12.;
+                        local.z += m * (dx * dx + dy * dy) / 12.;
+                        local
+                    }
+                    Ok(Some(p)) => Vec3::from(p.inertia(m)),
+                    _ => box_inertia(m, x, y, z),
+                };
+                inertia += local + parallel(center - mass.cg(), m)
+                    - box_inertia(m, hull.length(), hull.breadth(), hull.depth());
+            }
+            for span in w.span_boxes().unwrap_or_default() {
+                let center = Vec3::from(span.center);
+                base_mass -= span.mass;
+                base_moment -= center * span.mass;
+                inertia += Vec3::from(span.inertia()) + parallel(center - mass.cg(), span.mass)
+                    - box_inertia(span.mass, hull.length(), hull.breadth(), hull.depth());
+            }
+            if base_mass > 0. && !hull.block_hull {
+                inertia += parallel(base_moment / base_mass - mass.cg(), base_mass);
+            }
+        }
         let mut body = RigidBody6::new(mass.mass, inertia);
         // R = Rx(−крен)·Ry(дифферент) — конвенция ADR-0001.
         let qx = UnitQuaternion::from_axis_angle(&Vec3::x_axis(), -st.heel);
@@ -199,6 +265,31 @@ impl ShipWorld {
             sea: SeaSurface::Calm,
             wave_field: None,
             damping: Damping::default(),
+            hull_resistance: None,
+            wave_drag: None,
+            wave_side: None,
+            rudder: None,
+            propeller: None,
+            installed_drives: None,
+            telegraph: None,
+            port_trial: None,
+            cape_moorings: None,
+            free_quay: None,
+            working_hold: super::WorkingHold::default(),
+            coastal_land: None,
+            coastal_atlas: None,
+            coastal_depth: None,
+            strait: None,
+            coastal_current: None,
+            traffic_wake: None,
+            traffic_radius: 0.0,
+            bar_trial: None,
+            slam_monitor: None,
+            slam_loads: None,
+            added_inertia: None,
+            wind_world: Vec3::zeros(),
+            windage: None,
+            passing: None,
             controls: Controls::default(),
             rule,
             clock: FixedClock::new(dt),
@@ -228,9 +319,12 @@ impl ShipWorld {
     }
 
     /// Подключить корпусную балку (ПАКЕТ 004). `cargo` — план точечных грузов, Н.
-    /// Балка пересобирается каждый тик по текущей ватерлинии/волне и весу
-    /// (конструкция + груз + затопленная вода); повреждения накапливаются.
+    /// Эпюры обновляются каждый тик по ватерлинии и весу; сухой набор
+    /// неизменен в пределах рейса, повреждения накапливаются.
     pub fn with_structure(mut self, cargo: Vec<PointLoad>) -> Result<Self> {
+        if self.working_hold.manifest.is_some() {
+            return Err(CoreError::Invalid("сначала разгрузите трюм"));
+        }
         let plane = self.plane_now();
         let xs = self.hull.stations();
         let elevations = self
@@ -280,6 +374,31 @@ impl ShipWorld {
             sea: SeaSurface::Calm,
             wave_field: None,
             damping: Damping::default(),
+            hull_resistance: None,
+            wave_drag: None,
+            wave_side: None,
+            rudder: None,
+            propeller: None,
+            installed_drives: None,
+            telegraph: None,
+            port_trial: None,
+            cape_moorings: None,
+            free_quay: None,
+            working_hold: super::WorkingHold::default(),
+            coastal_land: None,
+            coastal_atlas: None,
+            coastal_depth: None,
+            strait: None,
+            coastal_current: None,
+            traffic_wake: None,
+            traffic_radius: 0.0,
+            bar_trial: None,
+            slam_monitor: None,
+            slam_loads: None,
+            added_inertia: None,
+            wind_world: Vec3::zeros(),
+            windage: None,
+            passing: None,
             controls: Controls::default(),
             rule,
             clock: FixedClock::new(dt),
@@ -307,33 +426,44 @@ impl ShipWorld {
         if self.structure.is_none() {
             return;
         }
-        let plane = self.plane_now();
-        let xs = self.hull.stations();
-        let elevations = self
-            .sea_profile_now()
-            .unwrap_or_else(|| xs.iter().map(|&x| self.sea.elevation(x)).collect());
+        let Ok(sections) = self.current_sections() else {
+            return;
+        };
         // Груз = постоянный план + вес затопленной воды в отсеках.
         let mut loads = self.structure.as_ref().unwrap().cargo.clone();
         if let Some(net) = &self.flooding {
-            for c in &net.compartments {
+            for (i, c) in net.compartments.iter().enumerate() {
                 if c.water > 0.0 {
                     loads.push(PointLoad::from_mass(
-                        c.x_start + 0.5 * c.length,
+                        net.surface(i).centroid.x,
                         c.water * net.rho,
                     ));
                 }
             }
         }
-        let mut beam = match BeamModel::from_hull_profile(
-            &self.hull,
-            &plane,
-            &elevations,
-            &loads,
-            self.rho,
-            self.rule,
-        ) {
-            Ok(b) => b,
-            Err(_) => return,
+        let state = self.structure.as_ref().unwrap();
+        let mut beam = if loads.len() == state.cargo.len() {
+            // На сухом судне сечения набора и его вес не меняются. Пересчёт
+            // связей сотен деталей на каждом тике нужен только при загрузке,
+            // а не при смене ватерлинии. После откачки возвращаем сухие веса.
+            let mut beam = state.beam.clone();
+            let buoyancy = crate::hydrostatics::buoyancy_per_meter(&sections, self.rho);
+            for ((station, weight), buoy) in beam
+                .stations
+                .iter_mut()
+                .zip(&state.dry_weight_per_m)
+                .zip(buoyancy)
+            {
+                station.weight_per_m = *weight;
+                station.buoyancy_per_m = buoy;
+            }
+            beam
+        } else {
+            // С водой сохраняем прежний расчёт, включая порядок сложения.
+            match BeamModel::from_sections(&self.hull, &sections, &loads, self.rho, self.rule) {
+                Ok(beam) => beam,
+                Err(_) => return,
+            }
         };
         let t = self.clock.time();
         let mut new_ruptures: Vec<f64> = Vec::new();
@@ -504,6 +634,12 @@ impl ShipWorld {
         }
         match order {
             Order::SetOpening { index, .. } => {
+                if net.openings.get(index).is_some_and(|o| {
+                    matches!(o.kind, OpeningKind::Gunwale | OpeningKind::Passage)
+                        || (o.kind == OpeningKind::Window && (!o.operable || o.shattered))
+                }) {
+                    return Err(CoreError::Invalid("у проёма нет управляемой створки"));
+                }
                 if index >= net.openings.len() {
                     return Err(CoreError::Invalid("индекс приказа вне диапазона графа"));
                 }
@@ -573,16 +709,12 @@ impl ShipWorld {
         };
         let mut mass = 0.0;
         let mut moment = Vec3::zeros();
-        for c in &net.compartments {
+        for (i, c) in net.compartments.iter().enumerate() {
             let wm = c.water * net.rho;
             if wm <= 0.0 {
                 continue;
             }
-            let centroid = Vec3::new(
-                c.x_start + 0.5 * c.length,
-                0.0,
-                0.5 * (c.base_z + c.level()),
-            );
+            let centroid = net.surface(i).centroid;
             mass += wm;
             moment += centroid * wm;
         }
@@ -595,6 +727,72 @@ impl ShipWorld {
         let force = Vec3::new(0.0, 0.0, -mass * GRAVITY);
         let torque = (centroid_world - self.body.position).cross(&force);
         (force, torque)
+    }
+
+    /// Мгновенная масса корпуса с водой для отчётов об остойчивости.
+    pub fn loaded_mass(&self) -> MassProperties {
+        let Some(n) = self.flooding.as_ref().filter(|n| n.spatial) else {
+            return self.mass;
+        };
+        let Some(center) = n.water_center() else {
+            return self.mass;
+        };
+        let water = n.rho * n.total_water();
+        let mass = self.mass.mass + water;
+        let cg = (self.mass.cg() * self.mass.mass + center * water) / mass;
+        MassProperties {
+            mass,
+            lcg: cg.x,
+            tcg: cg.y,
+            kg: cg.z,
+        }
+    }
+
+    /// На один шаг фиксируем воду в найденных центрах и переносим уравнения
+    /// к общему ЦТ. Положение сухого корпуса остаётся опорой между шагами.
+    fn integrate_loaded(&mut self, dt: f64, force: Vec3, torque: Vec3, displaced: f64) {
+        let added = self.added_inertia.filter(|_| displaced > 1e-8);
+        let Some(net) = self
+            .flooding
+            .as_ref()
+            .filter(|n| n.spatial && n.total_water() > 0.)
+        else {
+            let (f, m) = added.map_or((force, torque), |a| {
+                a.equivalent_wrench(&self.body, self.mass.cg().x, force, torque)
+            });
+            self.body.integrate(dt, f, m);
+            return;
+        };
+        let dry = self.mass.cg();
+        let total = self.body.mass + net.total_water() * net.rho;
+        let mut offset = Vec3::zeros();
+        for (i, c) in net.compartments.iter().enumerate() {
+            offset += (net.surface(i).centroid - dry) * (c.water * net.rho / total);
+        }
+        let parallel = |r: Vec3, m: f64| (Vec3::repeat(r.norm_squared()) - r.component_mul(&r)) * m;
+        let mut loaded = self.body;
+        loaded.mass = total;
+        loaded.inertia_body += parallel(offset, self.body.mass);
+        for (i, c) in net.compartments.iter().enumerate() {
+            if c.water > 0. {
+                let m = c.water * net.rho;
+                loaded.inertia_body += parallel(net.surface(i).centroid - dry - offset, m)
+                    + box_inertia(m, c.length, c.breadth, c.water / c.plan_area());
+            }
+        }
+        let arm = loaded.orientation.transform_vector(&offset);
+        loaded.position += arm;
+        loaded.velocity += loaded.angular_velocity.cross(&arm);
+        let total_torque = torque - arm.cross(&force);
+        let (f, m) = added.map_or((force, total_torque), |a| {
+            a.equivalent_wrench(&loaded, dry.x + offset.x, force, total_torque)
+        });
+        loaded.integrate(dt, f, m);
+        let arm = loaded.orientation.transform_vector(&offset);
+        self.body.position = loaded.position - arm;
+        self.body.velocity = loaded.velocity - loaded.angular_velocity.cross(&arm);
+        self.body.orientation = loaded.orientation;
+        self.body.angular_velocity = loaded.angular_velocity;
     }
 
     /// Шаг повреждений (ПАКЕТ 003): обработка очереди пробоев в модельном времени,
@@ -620,6 +818,8 @@ impl ShipWorld {
         });
         // Уровень моря в корабельной СК = текущая осадка (судно тонет — ватерлиния растёт).
         let draft = self.draft();
+        let origin = self.origin_world();
+        let traffic = self.near_traffic_wake();
         if let Some(net) = self.flooding.as_mut() {
             for b in &opened {
                 net.add_opening(
@@ -644,6 +844,19 @@ impl ShipWorld {
             }
             // 2. Синхронизация уровня моря с осадкой.
             net.sea_level = draft;
+            if net.spatial {
+                net.sample_sea(self.body.up_in_body(), |p| {
+                    let pos = origin + self.body.orientation.transform_vector(&p);
+                    let base = self.wave_field
+                        .as_ref()
+                        .map_or_else(|| self.sea.elevation(p.x), |f| f.elevation(pos.x, pos.y, t));
+                    if let Some(route) = traffic {
+                        base + route.height(pos.x, pos.y, t)
+                    } else {
+                        base
+                    }
+                });
+            }
             // 3. Шаг затопления.
             net.step(dt);
         }
@@ -682,7 +895,13 @@ impl ShipWorld {
         };
         self.hull_status = if reserve < crate::flooding::CRITICAL_RESERVE_FRACTION {
             HullStatus::Critical
-        } else if n_breached >= 2 {
+        } else if n_breached >= 2
+            || (net.spatial
+                && net
+                    .openings
+                    .iter()
+                    .any(|o| o.cracked || o.kind == OpeningKind::Breach))
+        {
             HullStatus::Compromised
         } else {
             HullStatus::Intact
@@ -703,7 +922,70 @@ impl ShipWorld {
         )
     }
 
+    pub(super) fn current_sections(&self) -> Result<Vec<crate::hydrostatics::SubmergedSection>> {
+        let plane = self.plane_now();
+        let wake = self.near_traffic_wake();
+        let field = self.wave_field.as_ref().filter(|_| {
+            wake.is_some() || self.flooding.as_ref().is_some_and(|n| n.spatial)
+        });
+        if field.is_some() || wake.is_some() {
+            let origin = self.origin_world();
+            let z = self.draft().clamp(self.hull.min_y(), self.hull.depth());
+            let mut offsets = Vec::with_capacity(self.hull.frames.len());
+            let mut slopes = Vec::with_capacity(self.hull.frames.len());
+            for frame in &self.hull.frames {
+                let b = crate::geometry::bounds(&frame.section);
+                let eta = |y| {
+                    let p = origin
+                        + self
+                            .body
+                            .orientation
+                            .transform_vector(&Vec3::new(frame.station, y, z));
+                    let t = self.clock.time();
+                    let base = field.map_or_else(
+                        || self.sea.elevation(frame.station),
+                        |f| f.elevation(p.x, p.y, t),
+                    );
+                    if let Some(route) = wake { base + route.height(p.x, p.y, t) } else { base }
+                };
+                let left = eta(b.min.x);
+                let slope = (eta(b.max.x) - left) / b.width().max(1e-9);
+                offsets.push(left - slope * b.min.x);
+                slopes.push(slope);
+            }
+            return crate::hydrostatics::sections_with_slopes(
+                &self.hull,
+                &plane,
+                &offsets,
+                Some(&slopes),
+            );
+        }
+        let heights = self.sea_profile_now().unwrap_or_else(|| {
+            self.hull
+                .frames
+                .iter()
+                .map(|f| self.sea.elevation(f.station))
+                .collect()
+        });
+        crate::hydrostatics::submerged_sections_with_profile(&self.hull, &plane, &heights)
+    }
+
     pub fn hydrostatics_now(&self) -> Hydrostatics {
+        if (self.wave_field.is_some() && self.flooding.as_ref().is_some_and(|n| n.spatial))
+            || self.near_traffic_wake().is_some()
+        {
+            return self
+                .current_sections()
+                .and_then(|sections| {
+                    crate::hydrostatics::compute_from_sections(
+                        &self.hull,
+                        &self.plane_now(),
+                        sections,
+                        self.rule,
+                    )
+                })
+                .unwrap_or_default();
+        }
         match self.sea_profile_now() {
             Some(profile) => {
                 compute_with_profile(&self.hull, &self.plane_now(), &profile, self.rule)
@@ -739,13 +1021,40 @@ impl ShipWorld {
     }
 
     /// Задать полное волновое поле (имеет приоритет над `sea`).
+    pub fn set_spectrum(&mut self, spectrum: &Spectrum) {
+        self.set_wave_field(spectrum.generate());
+        let (sin, cos) = spectrum.mean_direction.sin_cos();
+        self.wind_world = Vec3::new(cos, sin, 0.) * spectrum.wind_speed.clamp(0., 60.);
+    }
+
+    pub fn set_wind_only(&mut self, speed: f64, radians: f64) -> bool {
+        if self.windage.is_none() || !speed.is_finite() || !(0.0..=60.0).contains(&speed)
+            || !radians.is_finite()
+        {
+            return false;
+        }
+        self.clear_wave_field();
+        self.sea = SeaSurface::Calm;
+        let (sin, cos) = radians.sin_cos();
+        self.wind_world = Vec3::new(cos, sin, 0.) * speed;
+        true
+    }
+
     pub fn set_wave_field(&mut self, field: WaveField) {
+        if let Some(monitor) = &mut self.slam_monitor {
+            monitor.reset_contact();
+        }
+        self.wind_world = Vec3::zeros();
         self.wave_field = Some(field);
         self.last_hydro = self.hydrostatics_now();
     }
 
     /// Вернуться к упрощённой поверхности `sea` (Calm/Sine).
     pub fn clear_wave_field(&mut self) {
+        if let Some(monitor) = &mut self.slam_monitor {
+            monitor.reset_contact();
+        }
+        self.wind_world = Vec3::zeros();
         self.wave_field = None;
         self.last_hydro = self.hydrostatics_now();
     }
@@ -763,6 +1072,372 @@ impl ShipWorld {
     /// Осадка на миделе, м.
     pub fn draft(&self) -> f64 {
         self.water_level - self.origin_world().z
+    }
+
+    pub fn enable_hull_resistance(&mut self) -> Result<()> {
+        self.hull_resistance = Some(HullResistance::from_hull(&self.hull, self.plane_now())?);
+        Ok(())
+    }
+
+    pub fn enable_maneuvering(&mut self) {
+        self.rudder = Some(Rudder::from_hull(&self.hull, self.draft() - self.hull.min_y()));
+        self.windage = Some(Windage::from_hull(&self.hull, self.plane_now()));
+    }
+
+    pub fn nominal_trial_thrust(&self) -> f64 {
+        if self.hull_resistance.is_some() {
+            (0.03 * self.mass.mass).clamp(750.0, 1_800_000.0)
+        } else {
+            20_000.0
+        }
+    }
+
+    pub fn enable_added_inertia(&mut self) {
+        self.added_inertia = Some(AddedInertia::from_hull(&self.hull, &self.plane_now(), self.rho));
+    }
+
+    pub fn enable_propeller(&mut self) {
+        self.propeller = Some(Propeller::from_hull(
+            &self.hull, self.draft() - self.hull.min_y(), self.rho, self.nominal_trial_thrust(),
+        ));
+    }
+
+    pub fn enable_installed_drives(&mut self) {
+        self.installed_drives = InstalledDrive::from_hull(&self.hull, self.rho, self.nominal_trial_thrust());
+        if self.installed_drives.is_some() {
+            self.propeller = None;
+        }
+    }
+
+    /// Команды левого борта, середины и правого борта, от полного
+    /// заднего (−1) до полного переднего (+1). None возвращает общий ход.
+    pub fn set_telegraph(&mut self, orders: Option<[f64; 3]>) -> bool {
+        if let Some(orders) = orders {
+            let powered = self.installed_drives.as_ref()
+                .is_some_and(|drives| drives.iter().any(|d| d.shaft_id.is_some()));
+            if self.debris.is_some() || !powered
+                || orders.into_iter().any(|x| !x.is_finite() || !(-1.0..=1.0).contains(&x))
+            {
+                return false;
+            }
+        }
+        self.telegraph = orders;
+        true
+    }
+
+    /// Задать течение только для учебного порта. Предел защищает
+    /// задаваемый игроком сценарий и входы сохранённых повторов.
+    pub fn set_port_current(&mut self, vx: f64, vy: f64) -> bool {
+        if self.debris.is_some() || self.hull_resistance.is_none()
+            || !vx.is_finite() || !vy.is_finite() || vx.hypot(vy) > 1.5
+        {
+            return false;
+        }
+        let Some(port) = self.port_trial.as_mut() else { return false; };
+        port.flow = Vec3::new(vx, vy, 0.);
+        true
+    }
+
+    pub fn set_port_mooring(&mut self, end: usize, secure: bool) -> bool {
+        if self.debris.is_some() { return false; }
+        let origin = self.origin_world();
+        self.port_trial.as_mut().is_some_and(|p|
+            p.set_mooring(end, secure, &self.body, origin, self.water_level))
+    }
+
+    pub fn velocity_through_water(&self) -> Vec3 {
+        self.velocity_relative_to_water_at(self.body.velocity, self.body.position)
+    }
+
+    pub fn current_at(&self, position: Vec3) -> Vec3 {
+        if let Some(port) = &self.port_trial {
+            return port.current_at(position);
+        }
+        self.coastal_current.map_or_else(Vec3::zeros, |flow| flow.at(position))
+    }
+
+    pub fn set_traffic_wake(&mut self, route: super::TrafficWake) -> bool {
+        if self.traffic_wake.is_some() || self.bar_trial.is_some() || self.port_trial.is_some()
+            || !route.valid()
+        {
+            return false;
+        }
+        // Геометрия неизменна в рейсе: не сканируем шпангоуты каждый тик.
+        self.traffic_radius = self.hull.frames.iter().map(|f| f.station.abs())
+            .fold(0., f64::max) + self.hull.breadth() + self.hull.depth();
+        self.traffic_wake = Some(route);
+        true
+    }
+
+    fn near_traffic_wake(&self) -> Option<super::TrafficWake> {
+        self.traffic_wake.filter(|route| route.may_reach(
+            self.origin_world(),
+            self.traffic_radius,
+            self.clock.time(),
+        ))
+    }
+
+    pub fn set_coastal_current(&mut self, current: super::CurrentChart) -> bool {
+        if self.coastal_current.is_some() || self.port_trial.is_some()
+            || self.bar_trial.is_some() || self.hull_resistance.is_none() || !current.valid()
+        {
+            return false;
+        }
+        self.coastal_current = Some(current);
+        true
+    }
+
+    fn velocity_relative_to_water_at(&self, world_velocity: Vec3, position: Vec3) -> Vec3 {
+        let current = self.current_at(position);
+        if current == Vec3::zeros() {
+            world_velocity // Не меняем операции старых повторов в стоячей воде.
+        } else {
+            world_velocity - current
+        }
+    }
+
+    pub fn drive_sample(&self, drive: &InstalledDrive, volume: f64) -> PropellerSample {
+        if volume <= 1e-8 || self.debris.is_some() {
+            return PropellerSample::default();
+        }
+        let arm = self.body.orientation.transform_vector(&(drive.propeller.center - self.mass.cg()));
+        let velocity = self.velocity_relative_to_water_at(
+            self.body.velocity + self.body.angular_velocity.cross(&arm),
+            self.body.position + arm,
+        );
+        let advance = self.body.orientation.inverse_transform_vector(&velocity).dot(&drive.axis);
+        drive.sample(advance, self.rho, &self.plane_now())
+    }
+
+    pub fn propeller_sample(&self, volume: f64) -> PropellerSample {
+        let Some(p) = self.propeller.filter(|_| volume > 1e-8 && self.debris.is_none()) else {
+            return PropellerSample::default();
+        };
+        let arm = self.body.orientation.transform_vector(&(p.center - self.mass.cg()));
+        let velocity = self.velocity_relative_to_water_at(
+            self.body.velocity + self.body.angular_velocity.cross(&arm),
+            self.body.position + arm,
+        );
+        let advance = self.body.orientation.inverse_transform_vector(&velocity).x;
+        p.sample(advance, self.rho, &self.plane_now())
+    }
+
+    pub fn rudder_load(&self, volume: f64) -> (Vec3, Vec3) {
+        let Some(rudder) = self.rudder.filter(|_| volume > 1e-8 && self.debris.is_none()) else {
+            return (Vec3::zeros(), Vec3::zeros());
+        };
+        let arm = self.body.orientation.transform_vector(&(rudder.center - self.mass.cg()));
+        let velocity = self.velocity_relative_to_water_at(
+            self.body.velocity + self.body.angular_velocity.cross(&arm),
+            self.body.position + arm,
+        );
+        let mut local = self.body.orientation.inverse_transform_vector(&velocity);
+        if let Some(propeller) = &self.propeller {
+            let jet = self.propeller_sample(volume).jet_delta;
+            local.x = propeller.rudder_inflow(local.x, rudder.span, jet);
+        }
+        if let Some(drives) = &self.installed_drives {
+            let base = local.x;
+            for d in drives.iter().filter(|d| d.axis.x > 0.85) {
+                let separation = d.propeller.center - rudder.center;
+                let down = separation.dot(&d.axis);
+                let lateral = (separation - d.axis * down).norm();
+                if down > 0.0 && lateral < 0.60 * d.propeller.diameter + 0.10 * down {
+                    let jet = self.drive_sample(d,volume).jet_delta;
+                    local.x = local.x.max(d.propeller.rudder_inflow(base,rudder.span,jet));
+                }
+            }
+        }
+        let force = self.body.orientation.transform_vector(&rudder.force(local, self.rho, &self.plane_now()));
+        (force, arm.cross(&force))
+    }
+
+    pub fn windage_load(&self) -> (Vec3, Vec3) {
+        let Some(model) = self.windage.filter(|_| self.debris.is_none()) else {
+            return (Vec3::zeros(), Vec3::zeros());
+        };
+        if self.plane_now().offset > model.top + 0.25 {
+            return (Vec3::zeros(), Vec3::zeros());
+        }
+        let wind = self.strait.as_ref().map_or(self.wind_world, |s| s.sheltered_wind(self.body.position,self.wind_world));
+        let v = wind - Vec3::new(self.body.velocity.x, self.body.velocity.y, 0.);
+        let local = self.body.orientation.inverse_transform_vector(&v);
+        let (mut air_force, mut air_moment) = (Vec3::zeros(), Vec3::zeros());
+        // Проецируем каждую компоненту отдельно, чтобы момент точно
+        // соответствовал приложенной горизонтальной силе.
+        for axis in 0..2 {
+            let mut component = Vec3::zeros();
+            component[axis] = local[axis];
+            let (f, _) = model.load(component, self.mass.cg());
+            let mut world = self.body.orientation.transform_vector(&f);
+            world.z = 0.0;
+            let arm = self.body.orientation.transform_vector(&(model.center[axis] - self.mass.cg()));
+            air_force += world;
+            air_moment += arm.cross(&world);
+        }
+        (air_force, air_moment)
+    }
+
+    pub fn enable_wave_drag(&mut self) -> Result<()> {
+        self.wave_drag = Some(WaveDrag::from_hull(&self.hull, &self.plane_now())?);
+        Ok(())
+    }
+
+    fn forward_on_water(&self) -> Option<Vec3> {
+        let bow = self.body.orientation.transform_vector(&Vec3::x());
+        Vec3::new(bow.x, bow.y, 0.0).try_normalize(1e-6)
+    }
+
+    pub fn wave_drag_force(&self, volume: f64) -> Vec3 {
+        if volume <= 1e-8 || self.debris.is_some() {
+            return Vec3::zeros();
+        }
+        let (Some(model), Some(field), Some(bow)) =
+            (&self.wave_drag, &self.wave_field, self.forward_on_water())
+        else {
+            return Vec3::zeros();
+        };
+        let speed = self.velocity_through_water().dot(&bow);
+        // Для очень больших волн сила сама по себе не обращает знак хода.
+        let force = model.force(field, bow, speed, self.rho)
+            .min(0.25 * self.mass.mass * speed.max(0.0) / self.clock.dt);
+        -bow * force
+    }
+
+    fn passing_target(&self) -> Option<PassingTarget> {
+        let forward = self.forward_on_water()?;
+        let [length, beam, height] = self.passing.map_or_else(
+            || [self.hull.length(), self.hull.breadth(), self.hull.depth()], |p| p.target_size,
+        );
+        let station = self.hull.frames.first()?.station + 0.5 * length;
+        let center = self.origin_world() + self.body.orientation.transform_vector(&Vec3::new(station, 0., 0.));
+        Some(PassingTarget {
+            position: Vec3::new(center.x, center.y, 0.),
+            forward, length, beam, height,
+            draft: self.draft().clamp(0.0, height.max(0.0)),
+        })
+    }
+
+    pub fn set_coastal_depth(&mut self, chart: super::DepthChart) -> bool {
+        if self.coastal_depth.is_some() || self.bar_trial.is_some() || self.port_trial.is_some() {
+            return false;
+        }
+        self.coastal_depth = super::CoastalDepth::new(chart, &self.hull);
+        self.coastal_depth.is_some()
+    }
+
+    pub fn set_coastal_atlas(&mut self, shores: &[Vec<[f64; 2]>]) -> bool {
+        if self.coastal_atlas.is_some() || self.port_trial.is_some() {
+            return false;
+        }
+        self.coastal_atlas = super::CoastalLand::new_atlas(&self.hull, shores);
+        self.coastal_atlas.is_some()
+    }
+
+    pub fn set_coastal_land(&mut self, shores: &[Vec<[f64; 2]>]) -> bool {
+        if self.coastal_land.is_some() || self.port_trial.is_some() {
+            return false;
+        }
+        self.coastal_land = super::CoastalLand::new(&self.hull, shores);
+        self.coastal_land.is_some()
+    }
+
+    pub fn set_cape_berth(&mut self, center: [f64; 2]) -> bool {
+        if self.cape_moorings.is_some() || self.port_trial.is_some() || self.free_quay.is_none() {
+            return false;
+        }
+        self.cape_moorings = super::CapeMoorings::new(&self.hull, center);
+        self.cape_moorings.is_some()
+    }
+
+    pub fn set_cape_mooring(&mut self, end: usize, secure: bool) -> bool {
+        if self.debris.is_some() || (secure && self.strait.as_ref().is_some_and(|s| s.coal_moorings.attached())) {
+            return false;
+        }
+        let origin = self.origin_world();
+        self.cape_moorings.as_mut().is_some_and(|dock| dock.set_line(end, secure, &self.body, origin))
+    }
+
+    pub fn set_free_quay(&mut self, edge: &[[f64; 2]]) -> bool {
+        if self.free_quay.is_some() || self.port_trial.is_some() {
+            return false;
+        }
+        self.free_quay = super::FreeQuay::new(&self.hull, edge);
+        self.free_quay.is_some()
+    }
+
+    pub fn enable_port_trial(&mut self) {
+        self.port_trial = Some(PortTrial::new(&self.hull, &self.body, self.origin_world()));
+    }
+
+    pub fn set_passing(&mut self, mode: PassingMode) -> bool {
+        if mode == PassingMode::Stop {
+            self.passing = None;
+            return true;
+        }
+        if self.hull_resistance.is_none() || self.debris.is_some() {
+            return false;
+        }
+        if let Some(target) = self.passing_target().filter(|t| t.draft > 0.05 && t.length > 1.) {
+            self.passing = Some(PassingVessel::new(mode, target, self.clock.tick));
+            return true;
+        }
+        false
+    }
+
+    pub fn passing_load(&self) -> PassingLoad {
+        let (Some(p), Some(t)) = (&self.passing, self.passing_target()) else {
+            return PassingLoad::default();
+        };
+        p.sample(self.clock.tick, self.clock.dt, t, self.rho)
+    }
+
+    fn update_passing(&mut self, volume: f64) -> (Vec3, f64) {
+        let Some(p) = self.passing else {
+            return (Vec3::zeros(), 0.0);
+        };
+        if p.end != 0 { return (Vec3::zeros(), 0.0); }
+        let Some(target) = self.passing_target() else {
+            return (Vec3::zeros(), 0.0);
+        };
+        let load = p.sample(self.clock.tick, self.clock.dt, target, self.rho);
+        let near_contact = load.gap < 0.35 && load.separation.abs() < (p.length + target.length) * 0.5;
+        let timeout = self.clock.tick.saturating_sub(p.start_tick) as f64 * self.clock.dt
+            > (p.length + target.length) * 3.0 / p.speed;
+        if near_contact || volume <= 1e-8 || timeout || load.separation > 0.9 * (p.length + target.length) {
+            if let Some(passing) = self.passing.as_mut() {
+                passing.end = if near_contact { 2 } else { 1 };
+            }
+            return (Vec3::zeros(), 0.0);
+        }
+        let y = load.yaw + (target.position - self.body.position).cross(&load.force).z;
+        (load.force, y)
+    }
+
+    /// Сопротивление в мировых осях. Действует против вектора
+    /// скорости по курсу и поперёк курса, независимо от ориентации карты.
+    pub fn hull_resistance_force(&self, displaced_volume: f64) -> Vec3 {
+        let Some(model) = self.hull_resistance else {
+            return Vec3::zeros();
+        };
+        if displaced_volume <= 1e-8 || self.debris.is_some() {
+            return Vec3::zeros();
+        }
+        let bow = self.body.orientation.transform_vector(&Vec3::x());
+        let Some(forward) = Vec3::new(bow.x, bow.y, 0.0).try_normalize(1e-6) else {
+            return Vec3::zeros();
+        };
+        let side = Vec3::z().cross(&forward);
+        let velocity = self.velocity_through_water();
+        let u = velocity.dot(&forward);
+        let v = velocity.dot(&side);
+        let [fx, fy] = model.force(u, v, self.rho);
+        // Только для экстремальных скоростей: сопротивление не должно
+        // само менять знак скорости за явный фиксированный шаг.
+        let limit = 0.5 * self.mass.mass / self.clock.dt;
+        let x_cap = limit * u.abs();
+        let y_cap = limit * v.abs();
+        forward * fx.clamp(-x_cap, x_cap) + side * fy.clamp(-y_cap, y_cap)
     }
 
     /// Силы и моменты от воды (для отладочных графиков и «чёрного ящика»).
@@ -801,13 +1476,41 @@ impl ShipWorld {
         force += flood_f;
         torque += flood_t;
 
-        // Демпфирование (поступательное в мире, угловое в связанных осях).
+        // integrate_loaded сам переносит момент от сухого ЦТ к общему.
+        if let Some(net) = self.flooding.as_ref().filter(|n| n.current_feedback) {
+            let (f, m) = net.current_load_at(self.mass.cg());
+            force += self.body.orientation.transform_vector(&f);
+            torque += self.body.orientation.transform_vector(&m);
+        }
+
         let v = self.body.velocity;
-        force -= Vec3::new(
-            self.damping.linear.x * v.x + self.damping.quadratic.x * v.x.abs() * v.x,
-            self.damping.linear.y * v.y + self.damping.quadratic.y * v.y.abs() * v.y,
-            self.damping.linear.z * v.z + self.damping.quadratic.z * v.z.abs() * v.z,
-        );
+        if self.hull_resistance.is_some() {
+            force += self.hull_resistance_force(h.volume);
+            if self.wave_drag.is_some() {
+                force += self.wave_drag_force(h.volume);
+            }
+            force.z -= self.damping.linear.z * v.z + self.damping.quadratic.z * v.z.abs() * v.z;
+        } else {
+            // Старый рецепт: не переставляем операции, чтобы старые повторы совпадали.
+            force -= Vec3::new(
+                self.damping.linear.x * v.x + self.damping.quadratic.x * v.x.abs() * v.x,
+                self.damping.linear.y * v.y + self.damping.quadratic.y * v.y.abs() * v.y,
+                self.damping.linear.z * v.z + self.damping.quadratic.z * v.z.abs() * v.z,
+            );
+        }
+        if self.wave_side.is_some() {
+            let origin = self.origin_world();
+            let time = self.clock.time();
+            if let Some(side) = &mut self.wave_side {
+                if let Some(waves) = &self.wave_field {
+                    let (f, m) = side.loads(waves, &self.body, origin, self.water_level, time, self.rho);
+                    force += f;
+                    torque += m;
+                } else {
+                    side.last_side_n = 0.0;
+                }
+            }
+        }
         let w_body = self
             .body
             .orientation
@@ -815,26 +1518,211 @@ impl ShipWorld {
         let damp_body = Vec3::new(
             -self.damping.angular.x * w_body.x,
             -self.damping.angular.y * w_body.y,
-            -self.damping.angular.z * w_body.z,
+            if self.port_trial.is_some() {
+                -0.08 * self.damping.angular.z * w_body.z
+            } else {
+                -self.damping.angular.z * w_body.z
+            },
         );
         torque += self.body.orientation.transform_vector(&damp_body);
 
-        // Тяга и руль (MVP: тяга вдоль ДП, руль даёт момент по рысканью).
-        if self.controls.thrust_n != 0.0 {
+        // Новая тяга приложена в валу. Старый рецепт сохранён побитово.
+        if let Some(drives) = self.installed_drives.as_mut() {
+            let nominal = (0.03 * self.mass.mass).clamp(750.0, 1_800_000.0);
+            let order = (self.controls.thrust_n / nominal).clamp(-0.5, 1.0);
+            for drive in drives.iter_mut().filter(|d| d.shaft_id.is_some()) {
+                let setting = if let Some(orders) = self.telegraph {
+                    let lever = orders[drive.channel];
+                    if lever < 0.0 { lever * 0.5 } else { lever }
+                } else {
+                    order
+                };
+                drive.propeller.advance(setting * drive.propeller.max_thrust, dt);
+            }
+            if let Some(drives) = &self.installed_drives {
+                for drive in drives.iter().filter(|d| d.shaft_id.is_some()) {
+                    let load = self.drive_sample(drive, h.volume);
+                    let f = self.body.orientation.transform_vector(&(drive.axis * load.thrust));
+                    let arm = self.body.orientation.transform_vector(&(drive.propeller.center - self.mass.cg()));
+                    force += f;
+                    torque += arm.cross(&f);
+                }
+            }
+        } else if let Some(propeller) = self.propeller.as_mut() {
+            propeller.advance(self.controls.thrust_n, dt);
+            let center = propeller.center;
+            let load = self.propeller_sample(h.volume);
+            let f = self.body.orientation.transform_vector(&Vec3::new(load.thrust, 0., 0.));
+            let arm = self.body.orientation.transform_vector(&(center - self.mass.cg()));
+            force += f;
+            torque += arm.cross(&f);
+        } else if self.controls.thrust_n != 0.0 {
             let dir = self
                 .body
                 .orientation
                 .transform_vector(&Vec3::new(1.0, 0.0, 0.0));
             force += dir * self.controls.thrust_n;
-            let rudder_arm = 0.25 * self.hull.length();
-            let yaw = -self.controls.thrust_n * self.controls.rudder_rad.sin() * rudder_arm;
-            torque += self
-                .body
-                .orientation
-                .transform_vector(&Vec3::new(0.0, 0.0, yaw));
+            if self.rudder.is_none() {
+                let rudder_arm = 0.25 * self.hull.length();
+                let yaw = -self.controls.thrust_n * self.controls.rudder_rad.sin() * rudder_arm;
+                torque += self.body.orientation.transform_vector(&Vec3::new(0.0, 0.0, yaw));
+            }
         }
-
-        self.body.integrate(dt, force, torque);
+        if let Some(rudder) = self.rudder.as_mut() {
+            rudder.advance(self.controls.rudder_rad, dt);
+            let (f, m) = self.rudder_load(h.volume);
+            force += f;
+            torque += m;
+        }
+        if self.windage.is_some() {
+            let (f, m) = self.windage_load();
+            force += f;
+            torque += m;
+        }
+        if self.passing.is_some() {
+            let (lateral, yaw) = self.update_passing(h.volume);
+            force += lateral;
+            torque.z += yaw;
+        }
+        if let Some(port) = &self.port_trial {
+            let (f, m) = port.contact(&self.body, self.origin_world());
+            force += f;
+            torque.z += m + port.crossflow_yaw(&self.body, self.mass.cg().x, self.draft(), self.rho);
+            let (f, m) = port.mooring_load(&self.body, self.origin_world(), self.water_level);
+            force += f;
+            torque += m;
+        }
+        if let Some(current) = &self.coastal_current {
+            torque.z += current.yaw_load(&self.hull, &self.body, self.mass.cg().x, self.draft(), self.rho);
+        }
+        if let Some(land) = &self.coastal_atlas {
+            let c = land.contact(&self.body, self.origin_world());
+            force += c.force;
+            torque.z += c.yaw;
+        }
+        if let Some(land) = &self.coastal_land {
+            let c = land.contact(&self.body, self.origin_world());
+            force += c.force;
+            torque.z += c.yaw;
+        }
+        if self.strait.is_some() {
+            let origin = self.origin_world();
+            if let Some(strait) = self.strait.as_mut() {
+                let c = strait.land.contact(&self.body, origin);
+                force += c.force;
+                torque.z += c.yaw;
+                let (f, m) = strait.depth.step(&self.body, origin, self.water_level);
+                force += f;
+                torque += m;
+                if strait.coal_moorings.attached() {
+                    let (f, m) = strait.coal_moorings.load(&self.body, origin);
+                    force += f;
+                    torque += m;
+                }
+            }
+        }
+        if self.coastal_depth.is_some() {
+            let origin = self.origin_world();
+            if let Some(depth) = self.coastal_depth.as_mut() {
+                let (f, m) = depth.step(&self.body, origin, self.water_level);
+                force += f;
+                torque += m;
+            }
+        }
+        if let Some(dock) = &self.cape_moorings {
+            let (f, m) = dock.load(&self.body, self.origin_world());
+            force += f;
+            torque += m;
+        }
+        if let Some(quay) = &self.free_quay {
+            let c = quay.contact(&self.body, self.origin_world());
+            force += c.force;
+            torque.z += c.yaw;
+        }
+        if let Some(bar) = &self.bar_trial {
+            let (f, m) = bar.contact(&self.body, self.origin_world());
+            force += f;
+            torque += m;
+        }
+        if let Some(loads) = &mut self.slam_loads {
+            let (point, vertical) = loads.advance_pulse(dt);
+            if vertical > 0.0 {
+                let f = Vec3::new(0.0, 0.0, vertical);
+                force += f;
+                torque += self
+                    .body
+                    .orientation
+                    .transform_vector(&(point - self.mass.cg()))
+                    .cross(&f);
+            }
+        }
+        let before = self.body;
+        self.integrate_loaded(dt, force, torque, h.volume);
+        if let Some(net) = self.flooding.as_mut().filter(|n| n.inertial && n.spatial) {
+            let local = |v: Vec3| self.body.orientation.inverse_transform_vector(&v);
+            net.slosh.drive(
+                local((self.body.velocity - before.velocity) / dt),
+                local((self.body.angular_velocity - before.angular_velocity) / dt),
+                local(self.body.angular_velocity),
+                self.mass.cg(),
+            );
+        }
+        if self.port_trial.is_some() {
+            let origin = self.origin_world();
+            if let Some(port) = self.port_trial.as_mut() {
+                port.step(port.sample(&self.body, origin), dt);
+            }
+        }
+        if self.bar_trial.is_some() {
+            let origin = self.origin_world();
+            let time = self.clock.time() + dt;
+            if let Some(bar) = &mut self.bar_trial {
+                let (contact, finish) = bar.step(bar.measure(&self.body, origin), dt);
+                if let Some(net) = &mut self.flooding {
+                    if contact {
+                        net.history.push((
+                            time,
+                            format!("Касание дна на баре: X {:.1} м", bar.sample.point.x),
+                        ));
+                    }
+                    if finish {
+                        net.history.push((
+                            time,
+                            format!(
+                                "Бар пройден: минимум под килем {:.2} м, касаний {}",
+                                bar.minimum, bar.contacts
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        if self.slam_monitor.is_some() {
+            let origin = self.origin_world();
+            let time = self.clock.time() + dt;
+            let orientation = self.body.orientation;
+            if let (Some(monitor), Some(waves)) = (&mut self.slam_monitor, &self.wave_field) {
+                let groups = monitor.count;
+                let hit = monitor.sample(time, dt, self.rho, |p| {
+                    let p = origin + orientation.transform_vector(&p);
+                    p.z - waves.elevation(p.x, p.y, time)
+                });
+                if let Some(hit) = hit {
+                    if monitor.count != groups {
+                        let p = origin + orientation.transform_vector(&hit.point);
+                        let sea_z = waves.elevation(p.x, p.y, hit.time_s);
+                        monitor.note_visual(
+                            hit,
+                            Vec3::new(p.x, p.y, sea_z),
+                            orientation.transform_vector(&Vec3::x()),
+                        );
+                    }
+                    if let Some(loads) = &mut self.slam_loads {
+                        loads.receive(hit, monitor.count, self.mass.mass, self.flooding.as_mut());
+                    }
+                }
+            }
+        }
         self.clock.tick += 1;
         self.last_hydro = h;
         let (heel, trim) = self.attitude();
@@ -891,6 +1779,144 @@ impl ShipWorld {
             h ^= b as u64;
             h = h.wrapping_mul(0x100000001b3);
         }
+        if let Some(a) = self.added_inertia {
+            for v in [a.sway_kg, a.center_x, a.yaw_center_kg_m2] {
+                h ^= v.to_bits();
+                h = h.wrapping_mul(0x100000001b3);
+            }
+        }
+        if let Some(bar) = &self.bar_trial {
+            bar.hash_into(|v| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            });
+        }
+        if let Some(loads) = &self.slam_loads {
+            loads.hash_into(|v| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            });
+        }
+        if let Some(land) = &self.coastal_atlas {
+            h ^= 0x61_74_6c_61_73;
+            h = h.wrapping_mul(0x100000001b3);
+            land.hash_into(|v| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            });
+        }
+        if let Some(land) = &self.coastal_land {
+            land.hash_into(|v| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            });
+        }
+        if let Some(route) = self.traffic_wake {
+            route.hash_into(|v| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            });
+        }
+        if let Some(current) = &self.coastal_current {
+            current.hash_into(|v| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            });
+        }
+        if let Some(depth) = &self.coastal_depth {
+            depth.hash_into(|v| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            });
+        }
+        if let Some(strait) = &self.strait {
+            strait.hash_into(|v| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            });
+        }
+        self.working_hold.hash_into(|v| {
+            h ^= v;
+            h = h.wrapping_mul(0x100000001b3);
+        });
+        if let Some(dock) = &self.cape_moorings {
+            dock.hash_into(|v| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            });
+        }
+        if let Some(quay) = &self.free_quay {
+            quay.hash_into(|v| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            });
+        }
+        if let Some(port) = &self.port_trial {
+            for v in [port.stage as u64, port.dock_time.to_bits(), port.elapsed.to_bits(), u64::from(port.contacts),
+                u64::from(port.touching)] {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            if port.flow != Vec3::zeros() {
+                for v in [port.flow.x, port.flow.y] {
+                    h ^= v.to_bits();
+                    h = h.wrapping_mul(0x100000001b3);
+                }
+            }
+        }
+        if let Some(port) = &self.port_trial {
+            for (end, line) in port.moorings.iter().enumerate() {
+                if let Some(line) = line {
+                    for v in [0x6d6f6f72 + end as u64, line.rest_length.to_bits(),
+                        line.berth_end as u64, line.ship_side as u64]
+                    {
+                        h ^= v;
+                        h = h.wrapping_mul(0x100000001b3);
+                    }
+                }
+            }
+        }
+        if let Some(orders) = self.telegraph {
+            for order in orders {
+                h ^= order.to_bits();
+                h = h.wrapping_mul(0x100000001b3);
+            }
+        }
+        if let Some(drives) = &self.installed_drives {
+            h ^= drives.len() as u64;
+            h = h.wrapping_mul(0x100000001b3);
+            for d in drives {
+                for v in [u64::from(d.id), d.shaft_id.map_or(0,u64::from), d.propeller.rps.to_bits()] {
+                    h ^= v;
+                    h = h.wrapping_mul(0x100000001b3);
+                }
+            }
+        }
+        if let Some(p) = self.propeller {
+            h ^= p.rps.to_bits();
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        if let Some(rudder) = self.rudder {
+            h ^= rudder.angle.to_bits();
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        if self.windage.is_some() {
+            for v in [self.wind_world.x, self.wind_world.y] {
+                h ^= v.to_bits();
+                h = h.wrapping_mul(0x100000001b3);
+            }
+        }
+        if let Some(p) = &self.passing {
+            for v in [p.start.x, p.start.y, p.forward.x, p.forward.y, p.speed, p.length,
+                p.beam, p.draft, p.depth, p.target_size[0], p.target_size[1], p.target_size[2]] {
+                h ^= v.to_bits();
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            for v in [p.start_tick, u64::from(p.end)] {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+        }
         // Затопление учитываем только когда оно подключено: без него хеш остаётся
         // прежним (регрессия Фазы 2, эталон b17deaa8baf4ec81).
         if let Some(net) = &self.flooding {
@@ -900,11 +1926,28 @@ impl ShipWorld {
             };
             for c in &net.compartments {
                 mix(c.water.to_bits());
+                if c.smoke_kg > 0. {
+                    mix(c.smoke_kg.to_bits());
+                }
+            }
+            if net.inertial && net.spatial {
+                net.slosh.hash_into(&mut mix);
+            }
+            for q in &net.momentum {
+                mix(q[0].to_bits());
+                mix(q[1].to_bits());
             }
             mix(net.time.to_bits());
             mix(net.openings.len() as u64);
             for o in &net.openings {
                 mix(o.area.to_bits());
+                if net.spatial {
+                    mix(o.open as u64);
+                    mix(o.cracked as u64);
+                    if let Some(seal) = o.door_seal.filter(|s| s.jam_m > 0.) {
+                        mix(seal.jam_m.to_bits());
+                    }
+                }
             }
             mix(self.pending_impacts.len() as u64);
             mix(self.hull_status as u64);
@@ -964,6 +2007,44 @@ impl ShipWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cargo_steamer_dry_structure_matches_full_rebuild_after_flooding() {
+        let hull = Hull::from_json(include_str!(
+            "../../../../../shipyard-godot/blueprints/cargo_steamer.json"
+        ))
+        .unwrap();
+        let (_, mass) = crate::hydrostatics::design_float(&hull).unwrap();
+        let cargo = vec![PointLoad::from_mass(21.3, 10_000.)];
+        let rule = IntegrationRule::for_stations(&hull.stations());
+        let mut w = ShipWorld::at_equilibrium(hull, mass, crate::RHO_SEAWATER, 1. / 120., rule)
+            .unwrap()
+            .with_structure(cargo.clone())
+            .unwrap();
+
+        // Имитируем мокрый предыдущий тик: сухой шаг обязан восстановить веса.
+        for station in &mut w.structure.as_mut().unwrap().beam.stations {
+            station.weight_per_m += 1000.0;
+        }
+        for i in 0..24 {
+            w.body.position.z += 0.0007;
+            w.body.orientation *= UnitQuaternion::from_axis_angle(&Vec3::x_axis(), 0.0002);
+            let sections = w.current_sections().unwrap();
+            let mut expected =
+                BeamModel::from_sections(&w.hull, &sections, &cargo, w.rho, rule).unwrap();
+            let previous = &w.structure.as_ref().unwrap().beam.stations;
+            for (s, old) in expected.stations.iter_mut().zip(previous) {
+                s.damage = old.damage;
+            }
+            let report = expected.analyze(rule).unwrap();
+            expected.apply_damage(&report);
+            w.tick_structure();
+            let actual = w.structure.as_ref().unwrap();
+            assert_eq!(actual.beam, expected, "station values at sample {i}");
+            assert_eq!(actual.last_report.as_ref(), Some(&report), "report at sample {i}");
+        }
+    }
+
     use crate::wave::{Spectrum, SpectrumModel};
     use crate::RHO_SEAWATER;
 
@@ -971,6 +2052,26 @@ mod tests {
     const B: f64 = 6.0;
     const D: f64 = 3.0;
     const T: f64 = 1.0;
+
+    #[test]
+    fn slam_pulse_pushes_the_bow_up_in_the_fixed_step() {
+        let mut trial = world(0.25);
+        let mut reference = trial.clone();
+        let mut loads = super::super::SlamLoads::new(&trial.hull);
+        let hit = super::super::slamming::Slam {
+            time_s: 0.0,
+            station_m: 4.0,
+            closing_m_s: 2.5,
+            velocity_head_kpa: 3.2,
+            point: Vec3::new(4.0, 0.0, 0.0),
+            probe: 0,
+        };
+        loads.receive(hit, 1, trial.mass.mass, None);
+        trial.slam_loads = Some(loads);
+        assert!(trial.step().force_z > reference.step().force_z);
+        assert!(trial.body.velocity.z > reference.body.velocity.z);
+        assert!(trial.body.angular_velocity.y < reference.body.angular_velocity.y);
+    }
 
     fn world(damping_zeta: f64) -> ShipWorld {
         let hull = Hull::barge("Баржа", L, B, D, 11);
@@ -987,6 +2088,131 @@ mod tests {
         let c = Damping::heave_fraction(mass, RHO_SEAWATER, L * B, damping_zeta);
         w.damping.linear.z = c;
         w
+    }
+
+    #[test]
+    fn flow_below_cg_changes_roll_and_reverses_with_direction() {
+        use crate::flooding::Compartment;
+        let run = |enabled, dir: f64| {
+            let mut n = FloodingNetwork::new(1.);
+            n.spatial = true;
+            n.shallow_water = true;
+            n.current_feedback = enabled;
+            for sign in [-1., 1.] {
+                let mut c = Compartment::new("Проход", 2., 1., 0., 2.)
+                    .at_x(-1.)
+                    .with_water(1. - 0.5 * sign * dir);
+                c.y_center = sign * 0.5;
+                n.add_compartment(c);
+            }
+            let mut o = Opening::new(
+                "Проход",
+                Port::Compartment(0),
+                Port::Compartment(1),
+                4.,
+                1.,
+                OpeningKind::Passage,
+            );
+            o.xy = Some([0., 0.]);
+            o.span = 2.;
+            n.add_opening(o);
+            let mut w = world(0.).with_flooding(n, ImpactMaterials::default());
+            w.step();
+            w
+        };
+        let a = run(true, 1.);
+        let b = run(false, 1.);
+        let c = run(true, -1.);
+        assert!(a.body.velocity.y < b.body.velocity.y);
+        assert!(a.body.angular_velocity.x < b.body.angular_velocity.x);
+        assert!((a.body.angular_velocity.x + c.body.angular_velocity.x).abs() < 1e-11);
+        assert_eq!(a.loaded_mass().mass, b.loaded_mass().mass);
+        assert_eq!(run(true, 0.).body, run(false, 0.).body);
+    }
+
+    #[test]
+    fn slosh_alters_roll_and_matches_the_weight_moment() {
+        let run = |enabled| {
+            let mut n = FloodingNetwork::new(1.);
+            n.spatial = true;
+            n.inertial = enabled;
+            n.add_compartment(
+                crate::flooding::Compartment::new("Трюм", 6., 5.6, 0.1, 2.7)
+                    .at_x(-3.)
+                    .with_water(23.52),
+            );
+            let mut w = world(0.25).with_flooding(n, ImpactMaterials::default());
+            w.damping.angular = Vec3::new(3075000., 3075000., 1230000.);
+            w.set_wave_field(WaveField::monochromatic(
+                25.,
+                std::f64::consts::FRAC_PI_2,
+                0.3,
+                0.,
+                0.,
+            ));
+            w
+        };
+        let mut a = run(true);
+        let mut b = run(false);
+        let mut max_difference = 0.0_f64;
+        let mut max_moment = 0.0_f64;
+        for _ in 0..2400 {
+            a.step();
+            b.step();
+            let n = a.flooding.as_ref().unwrap();
+            assert_eq!(n.total_water(), 23.52);
+            let d = n.surface(0).centroid - n.compartments[0].water_surface(n.up).centroid;
+            let expected = (d.y * n.up.z - d.z * n.up.y) * 23.52 * RHO_SEAWATER * GRAVITY;
+            assert!((n.slosh_roll_nm() - expected).abs() < 1e-7);
+            max_moment = max_moment.max(expected.abs());
+            max_difference = max_difference.max((a.attitude().0 - b.attitude().0).abs());
+        }
+        assert!(max_difference > 0.005 && max_moment > 10000.);
+    }
+
+    #[test]
+    fn transverse_wave_gives_analytic_roll_moment() {
+        let mut net = FloodingNetwork::new(1.);
+        net.spatial = true;
+        let mut w = world(0.25).with_flooding(net, ImpactMaterials::default());
+        for sign in [-1., 1.] {
+            w.set_wave_field(WaveField::monochromatic(
+                12.,
+                sign * std::f64::consts::FRAC_PI_2,
+                0.2,
+                0.,
+                -std::f64::consts::FRAC_PI_2,
+            ));
+            let (_, torque, h) = w.buoyancy_force_torque();
+            let expected = sign * RHO_SEAWATER * GRAVITY * L * B.powi(3) / 12. * 0.4 / B;
+            assert!((torque.x - expected).abs() < 1e-6);
+            assert!((h.volume - L * B * T).abs() < 1e-8);
+        }
+    }
+
+    #[test]
+    fn equal_water_mass_port_center_starboard() {
+        use crate::flooding::Compartment;
+        let heel = |y| {
+            let mut net = FloodingNetwork::new(1.);
+            net.spatial = true;
+            let mut c = Compartment::new("проход", 16., 1., 0., 3.)
+                .at_x(-8.)
+                .with_water(6.);
+            c.y_center = y;
+            net.add_compartment(c);
+            let mut w = world(0.25).with_flooding(net, ImpactMaterials::default());
+            assert!((w.loaded_mass().mass - w.mass.mass - 6150.).abs() < 1e-9);
+            let (f, t) = w.flood_water_force_torque();
+            assert!((t.x - y * f.z).abs() < 1e-8);
+            w.damping.angular.x = 3e6;
+            w.run(15.);
+            w.attitude().0.to_degrees()
+        };
+        let (port, center, starboard) = (heel(-2.), heel(0.), heel(2.));
+        println!("Крен при 6 м³: {port:.5}°, {center:.5}°, {starboard:.5}°");
+        assert!(port < -0.5 && starboard > 0.5);
+        assert!(center.abs() < 1e-8 && (starboard + port).abs() < 1e-8);
     }
 
     /// Эталон: судно в равновесии стоит на аналитической осадке T = m/(ρLB).
@@ -1181,6 +2407,40 @@ mod tests {
 
     /// Регрессия Фазы 2: без затопления золотой хеш приёмки не изменился
     /// (dt=1/120, Simpson, демпфирование greybox-сцены, 60 с → tick 7200).
+    #[test]
+    fn harbor_current_advects_stationary_hull_and_vanishes_normal_to_wall() {
+        let hull = Hull::barge("Проба течения", 20., 6., 3., 11);
+        let mass = MassProperties::new(123_000., 1.5);
+        let mut w = ShipWorld::at_equilibrium(
+            hull, mass, 1025., 1. / 120., IntegrationRule::Trapezoid,
+        ).unwrap();
+        w.enable_hull_resistance().unwrap();
+        assert!(!w.set_port_current(0., 0.6));
+        w.enable_port_trial();
+        assert!(!w.set_port_current(f64::NAN, 0.) && !w.set_port_current(2., 0.));
+        let p = w.port_trial.as_ref().unwrap();
+        let probe = Vec3::new(p.berth_x, (p.quay_y + p.y_min) / 2., w.body.position.z);
+        let shore = p.quay_y;
+        w.body.position = probe;
+        let mut still = w.clone();
+        assert!(w.set_port_current(0.35, 0.6));
+        let p = w.port_trial.as_ref().unwrap();
+        assert_eq!(p.current_at(probe), Vec3::new(0.35, 0.6, 0.));
+        assert_eq!(p.current_at(Vec3::new(probe.x, shore, 0.)), Vec3::new(0.35, 0., 0.));
+        let f = w.hull_resistance_force(w.last_hydro.volume);
+        let expected = 0.5 * 1025. * 20. * 0.6 * 0.6;
+        assert!((f.y - expected).abs() < 1e-8 && f.x > 0.);
+        w.body.velocity = Vec3::new(0.35, 0.6, 0.);
+        assert_eq!(w.hull_resistance_force(w.last_hydro.volume), Vec3::zeros());
+        w.body.velocity = Vec3::zeros();
+        for _ in 0..600 {
+            w.step();
+            still.step();
+        }
+        assert!(w.body.position.y - still.body.position.y > 0.25);
+        assert!(w.body.velocity.y > 0.10 && w.body.velocity.y < 0.61);
+    }
+
     #[test]
     fn phase2_golden_hash_unchanged_without_flooding() {
         let hull = Hull::barge("Баржа", L, B, D, 11);
