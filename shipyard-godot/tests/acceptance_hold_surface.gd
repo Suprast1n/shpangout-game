@@ -63,7 +63,6 @@ func record() -> void:
 		else:
 			await capture(255,5.,1.)
 			await capture(465,1.25,1.28)
-		check(max_depth>0.04,"Вода в низкой части трюма")
 		if filming:
 			for tick in range(1070,1215,5):
 				await capture(tick,5.,1.0)
@@ -93,12 +92,18 @@ func capture(tick: int, x: float, distance: float) -> void:
 		var points: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
 		var uv: PackedVector2Array = a[Mesh.ARRAY_TEX_UV]
 		for k in range(0,points.size(),3):
-			if uv[k].y!=1. or absf(points[k].y-uv[k].x-4.86)>0.0001:
+			if uv[k].y not in [1.0,1.125] or absf(points[k].y-uv[k].x-4.86)>0.0001:
 				continue
 			var h: float = trial.hull.to_global(points[k]).y
 			for i in range(k,k+3):
-				max_error = maxf(max_error,absf(trial.hull.to_global(points[i]).y-h))
+				# 1.125 — переход между напорами. У него есть уклон по течению.
+				if uv[k].y==1.0:
+					max_error = maxf(max_error,absf(trial.hull.to_global(points[i]).y-h))
 				max_depth = maxf(max_depth,uv[i].x)
+		if tick==465:
+			check_low_side(points,uv)
+	elif tick==465:
+		check(false,"Нет поверхности в трюме при крене")
 	if before!=ship.state_hash():
 		check(false,"Отрисовка изменила состояние")
 	if not directory.is_empty():
@@ -109,3 +114,34 @@ func capture(tick: int, x: float, distance: float) -> void:
 			check(false,"Запись кадра")
 	print("HOLD FRAME ",frame_index," ",tick," ",ship.flood_volume_m3()," ",rad_to_deg(ship.rotation.x))
 	frame_index+=1
+
+## Независимо интегрируем видимую толщину над проекцией каждого треугольника.
+## Сравнение с отчётом Rust до обрезки обшивкой, допуск 0,001 л.
+func check_low_side(points: PackedVector3Array, uv: PackedVector2Array) -> void:
+	var volume := [0.0,0.0]
+	var peak := 0.0
+	var dry_side := 0.0
+	for k in range(0,points.size(),3):
+		if uv[k].y not in [1.0,1.125] or absf(points[k].y-uv[k].x-4.86)>0.0001:
+			continue
+		var p := points[k]
+		var q := points[k+1]
+		var r := points[k+2]
+		var center := (p+q+r)/3.0
+		if center.x<=-13.0 or center.x>=10.0:
+			continue
+		var area := absf((q-p).cross(r-p).y)*0.5
+		var v := area*(uv[k].x+uv[k+1].x+uv[k+2].x)/3.0
+		if center.z<=6.0:
+			dry_side += v
+			continue
+		volume[int(center.x>0.0)]+=v
+		peak = maxf(peak,maxf(uv[k].x,maxf(uv[k+1].x,uv[k+2].x)))
+	var report: Dictionary = JSON.parse_string(ship.flooding_report())
+	for i in 2:
+		var cell: int = [332,382][i]
+		var expected: float = report.compartments[cell].water_m3
+		print("HOLD VOLUME ",cell+1," mesh ",volume[i]," Rust ",expected)
+		check(expected>0.005 and absf(volume[i]-expected)<0.000001,"Объём №%d"%(cell+1))
+	print("HOLD LOW ",peak," other ",dry_side)
+	check(dry_side<0.000001 and peak>0.0,"Вода скопилась у низкого борта")

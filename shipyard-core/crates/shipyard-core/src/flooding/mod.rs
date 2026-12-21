@@ -16,6 +16,7 @@ mod build;
 mod doors;
 mod weather_deck;
 pub use doors::DoorSeal;
+mod hold;
 mod hydraulics;
 mod impact;
 mod jet;

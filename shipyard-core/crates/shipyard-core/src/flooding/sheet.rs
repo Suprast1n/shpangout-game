@@ -21,7 +21,7 @@ pub(crate) struct Sheet {
 // Углы в порядке обхода против часовой стрелки, начиная от (xmin,ymin).
 const EDGES: [(usize, usize); 4] = [(0, 1), (1, 2), (2, 3), (3, 0)];
 
-fn root(parent: &mut [usize], mut i: usize) -> usize {
+pub(super) fn root(parent: &mut [usize], mut i: usize) -> usize {
     while parent[i] != i {
         parent[i] = parent[parent[i]];
         i = parent[i];

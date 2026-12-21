@@ -7,7 +7,7 @@ pub struct WaterVertex {
     pub position: Vec3,
     pub normal: Vec3,
     /// Для объёма — глубина под зеркалом (стенка) либо высота над полом
-    /// (зеркало); второй компонент — тип (0 стенка, 1 зеркало).
+    /// (зеркало); второй компонент — тип (0 стенка, 1 зеркало, 1.125 переход в трюме).
     /// Для струи — путь вдоль потока и 2..3 поперёк него.
     /// Метка +4: палубная вода над пределами гидростатической оболочки.
     /// 8..9 — сток за борт, UV.x — относительный путь струи 0..1.
@@ -37,16 +37,19 @@ impl FloodingNetwork {
     ) -> Vec<WaterVertex> {
         let mut out = Vec::new();
         let sheets = self.sheets();
+        let pool = hold.map(|(floor, up)| super::hold::Hold::new(self, floor, up));
         for (i, c) in self.compartments.iter().enumerate() {
             if c.water > 0. {
                 let start = out.len();
                 // В грузовом трюме показываем горизонтальное зеркало. Берём
                 // фактический запас ячейки и штатный расчёт уровня с мировой
                 // вертикалью. Инерционную нормаль решателя не перезаписываем.
-                if let Some((_, up)) = hold.filter(|(floor, _)| {
-                    !c.weather_deck && (c.base_z - floor).abs() < 1e-6
-                }) {
-                    clip_cell(&mut out, c, up, c.water_surface(up).elevation);
+                if let Some((_, up)) =
+                    hold.filter(|(floor, _)| !c.weather_deck && (c.base_z - floor).abs() < 1e-6)
+                {
+                    if !pool.as_ref().is_some_and(|p| p.draw(i, c, &mut out)) {
+                        clip_cell(&mut out, c, up, c.water_surface(up).elevation);
+                    }
                 } else if let Some(s) = sheets.get(i).filter(|s| s.active()) {
                     s.draw(c, &mut out);
                 } else {
@@ -64,7 +67,10 @@ impl FloodingNetwork {
                 }
             }
         }
-        self.visit_streams(|o, jet| {
+        self.indexed_streams(|index, o, jet| {
+            if pool.as_ref().is_some_and(|p| p.joined(index)) {
+                return;
+            }
             if let Some(mut j) = jet {
                 if let Some(y) = side_y(o) {
                     j.lip.y = y;
@@ -250,7 +256,14 @@ fn clip_cell(out: &mut Vec<WaterVertex>, c: &Compartment, up: Vec3, head: f64) {
     }
 }
 
-fn fan(out: &mut Vec<WaterVertex>, face: &[Vec3], up: Vec3, head: f64, floor: f64, kind: f32) {
+pub(super) fn fan(
+    out: &mut Vec<WaterVertex>,
+    face: &[Vec3],
+    up: Vec3,
+    head: f64,
+    floor: f64,
+    kind: f32,
+) {
     for pair in face.windows(2).skip(1) {
         let Some(normal) = (pair[0] - face[0])
             .cross(&(pair[1] - face[0]))

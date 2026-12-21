@@ -140,18 +140,22 @@ impl FloodingNetwork {
     /// У щелей одной двери разные отметки. Не направляем суммарный дебит
     /// через сухие косяки. Широкое сообщение уже отрисовано единым зеркалом.
     pub fn visit_streams(&self, mut visit: impl FnMut(&Opening, Option<WaterJet>)) {
-        for o in &self.openings {
+        self.indexed_streams(|_, o, j| visit(o, j));
+    }
+
+    pub(super) fn indexed_streams(&self, mut visit: impl FnMut(usize, &Opening, Option<WaterJet>)) {
+        for (index, o) in self.openings.iter().enumerate() {
             if o.has_door_seal() {
                 if o.seal_moved.iter().any(|q| q.abs() > 1e-8) {
                     for (band, q) in o.door_leaks().into_iter().zip(o.seal_moved) {
                         if let Some(mut slot) = band.filter(|_| q.abs() > 1e-8) {
                             slot.moved = q;
-                            visit(&slot, self.jet(&slot));
+                            visit(index, &slot, self.jet(&slot));
                         }
                     }
                 }
             } else if o.moved.abs() > 1e-8 && self.channel(o).is_none() {
-                visit(o, self.jet(o));
+                visit(index, o, self.jet(o));
             }
         }
     }
