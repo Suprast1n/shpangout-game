@@ -283,7 +283,7 @@ impl FloodingNetwork {
         }
         let (mut lo, mut hi) = (0., 4.);
         if !outside && self.deck_flow.contains(i) {
-            hi = jet.until_post(self.floor_posts.as_deref().unwrap_or_default(), hi);
+            hi = jet.until_post(self.posts_at(c.base_z).unwrap_or_default(), hi);
         }
         for _ in 0..24 {
             let mid = (lo + hi) * 0.5;

@@ -31,10 +31,13 @@ pub(super) fn floor_link(net: &FloodingNetwork, o: &Opening, floor: f64) -> Opti
     }
     let close = |x: f64, y: f64| (x - y).abs() < 1e-7;
     let (p, q) = (&net.compartments[a], &net.compartments[b]);
-    if !close(o.z - o.span * 0.5, floor)
+    let multiple = !net.flow_levels.is_empty();
+    let sill = if multiple { p.base_z.max(q.base_z) } else { floor };
+    let allowed = |z| if multiple { net.posts_at(z).is_some() } else { close(z, floor) };
+    if !close(o.z - o.span * 0.5, sill)
         || [p, q]
             .iter()
-            .any(|c| c.weather_deck || !close(c.base_z, floor) || c.free_volume() <= 1e-10)
+            .any(|c| c.weather_deck || !allowed(c.base_z) || c.free_volume() <= 1e-10)
     {
         return None;
     }
@@ -84,6 +87,11 @@ fn join(net: &FloodingNetwork, o: &Opening, floor: f64, up: Vec3) -> Option<Join
     let link = floor_link(net, o, floor)?;
     let [a, b] = link.ids;
     let (p, q) = (&net.compartments[a], &net.compartments[b]);
+    // Резервный меш одного настила не сглаживает ступень при
+    // отключении подробного расчёта из-за размера чертежа.
+    if (p.base_z - floor).abs() > 1e-7 || (q.base_z - floor).abs() > 1e-7 {
+        return None;
+    }
     if p.water <= 0. && q.water <= 0. {
         return None;
     }

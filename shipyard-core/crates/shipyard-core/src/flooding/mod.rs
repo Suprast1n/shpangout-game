@@ -15,6 +15,7 @@ mod air;
 mod build;
 mod doors;
 mod deck_flow;
+pub use deck_flow::levels::FlowLevel;
 mod weather_deck;
 pub use doors::DoorSeal;
 mod hold;
@@ -508,6 +509,9 @@ pub struct FloodingNetwork {
     /// Отметка открытого настила новых рейсов. Отсутствует у прежних лент.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow_floor: Option<f64>,
+    /// Дополнительные настилы и ступени. У старых рейсов список пуст.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flow_levels: Vec<FlowLevel>,
     /// Следы пиллерсов [x0, y0, x1, y1] в метрах. None сохраняет прежний
     /// режим дверей и разбиение настила для уже начатых рейсов.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -634,6 +638,7 @@ impl FloodingNetwork {
             edge_inertia: true,
             shallow_water: false,
             flow_floor: None,
+            flow_levels: vec![],
             floor_posts: None,
             deck_flow: Default::default(),
             current_feedback: false,
@@ -847,11 +852,12 @@ impl FloodingNetwork {
             return Err(CoreError::Invalid("граф затопления: нет отсеков"));
         }
         if self.flow_floor.is_some_and(|z| !z.is_finite())
-            || self.floor_posts.as_ref().is_some_and(|posts| {
-                self.flow_floor.is_none() || posts.iter().any(|p| {
+            || (!self.flow_levels.is_empty() && self.flow_floor.is_none())
+            || self.flow_levels.iter().any(|l| !l.z.is_finite())
+            || self.floor_posts.iter().chain(self.flow_levels.iter().map(|l| &l.posts))
+                .any(|posts| self.flow_floor.is_none() || posts.iter().any(|p| {
                     p.iter().any(|v| !v.is_finite()) || p[0] >= p[2] || p[1] >= p[3]
-                })
-            })
+                }))
         {
             return Err(CoreError::Invalid("неверная отметка настила или габарит пиллерса"));
         }

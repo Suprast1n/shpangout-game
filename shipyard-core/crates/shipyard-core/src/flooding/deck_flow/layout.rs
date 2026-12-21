@@ -1,5 +1,5 @@
 //! Разметка настила в координатах корпуса. Габариты стойки добавляют
-//! линии только на этом уровне, номера отсеков и проёмов не меняются.
+//! линии на связанных уровнях. Стойка занимает площадь только там, где пересекает пол.
 use super::{Floor, Patch, Tile, Vec3, MAX_TILES, SPACING, WALL};
 use crate::geometry::{Component, Hull};
 
@@ -156,9 +156,11 @@ impl Floor {
                 o.open
                     && o.patch_factor == 1.
                     && gate.pairs.iter().all(|&(i, j)| {
-                        [i, j]
-                            .iter()
-                            .all(|&k| self.water[k].v < o.span * self.tiles[k].area)
+                        let sill = self.tiles[i].center.z.max(self.tiles[j].center.z);
+                        [i, j].iter().all(|&k| {
+                            let t = self.tiles[k];
+                            self.water[k].v < (o.span + (sill - t.center.z)) * t.area
+                        })
                     })
             });
             if open == self.managed[gate.k] {

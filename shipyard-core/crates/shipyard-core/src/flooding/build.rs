@@ -127,8 +127,6 @@ impl FloodingNetwork {
                 .map(|h| h.floor_z)
                 .or_else(|| super::deck_flow::layout::interior_level(hull));
         }
-        net.floor_posts = net.flow_floor.map(|z| super::deck_flow::layout::posts(hull, z));
-        net.current_feedback = net.shallow_water || net.flow_floor.is_some();
         let mut geometry = hull.parts.clone();
         if let Some(w) = &hull.workbench {
             let from_workbench = geometry.len();
@@ -143,6 +141,9 @@ impl FloodingNetwork {
                 }
             }
         }
+        let steps = super::deck_flow::levels::compile(&mut net, hull, &mut geometry);
+        net.floor_posts = net.flow_floor.map(|z| super::deck_flow::layout::posts(hull, z));
+        net.current_feedback = net.shallow_water || net.flow_floor.is_some();
         geometry.retain(|p| p.a[2] <= hull.depth() && p.b[2] >= hull.min_y());
         let parts = &geometry;
         let points = hull
@@ -226,6 +227,9 @@ impl FloodingNetwork {
                     }
                     let (l, h) = (x[1] - x[0], z[1] - z[0]);
                     let z_mid = (z[0] + z[1]) * 0.5;
+                    if steps.iter().any(|s| s.contains(xy, z_mid)) {
+                        continue;
+                    }
                     if deck_slabs.iter().any(|&(_, a, b)| z_mid > a && z_mid < b) {
                         continue;
                     }

@@ -54,7 +54,18 @@ void fragment() {
 	ROUGHNESS = 0.21;
 	SPECULAR = 0.357;
 	if (dot(NORMAL,VIEW)<0.0) { NORMAL = -NORMAL; }
-	if (UV.y >= 13.5) {
+	if (UV.y >= 17.5) {
+		// Время от кромки вдоль параболы и положение поперёк листа.
+		vec2 q = vec2(UV.y*6.0+local.y*0.3, (UV.x-sim_time)*12.0);
+		q += 1.8*noise2(local.xz*4.7+vec2(local.y,sim_time*0.8));
+		float grain = noise2(q)*0.68+noise2(q*vec2(2.4,1.8))*0.32;
+		float glint = smoothstep(0.52,0.93,grain)*smoothstep(0.0,0.095,UV.x);
+		NORMAL = normalize(NORMAL+(grain-0.5)*(along_x+along_z)*0.23);
+		float rim = pow(1.0-abs(dot(VIEW,NORMAL)),2.0);
+		ALBEDO = mix(vec3(0.038,0.165,0.20),vec3(0.39,0.60,0.64),glint);
+		EMISSION = vec3(0.022,0.055,0.065)+vec3(0.11,0.18,0.21)*(glint+rim);
+		ROUGHNESS = 0.19;
+	} else if (UV.y >= 13.5) {
 		vec2 q = vec2(UV.y*42.0,UV.x*5.0-sim_time*9.0);
 		float edge = noise2(q)*0.6+noise2(q*2.9)*0.4;
 		if (UV.x>0.46+edge*0.57) { discard; }
@@ -113,9 +124,10 @@ void fragment() {
 				smoothstep(0.28,0.84,foam));
 		}
 #ifdef HOLD_REFRACTION
-	} else if (kind>0.5 && !weather_deck && abs(local.y-UV.x-hold_base)<0.001) {
+	} else if (kind>0.5 && !weather_deck && (kind>1.2 || abs(local.y-UV.x-hold_base)<0.001)) {
 		// Только верхние треугольники трюма. Глубина от Rust в метрах.
-		if (UV.x<=0.0 || (kind>1.2 && UV.x<0.00005) || !loft_contains(vec3(local.x,hold_base,local.z))) { discard; }
+		if (UV.x<=0.0 || (kind>1.2 && UV.x<0.00005) ||
+			(loft_frames>0 && !loft_contains(vec3(local.x,local.y-UV.x,local.z)))) { discard; }
 		vec2 p = local.xz;
 		float t = sim_time;
 		vec4 rings = hold_rings(p,t);
@@ -145,8 +157,11 @@ void fragment() {
 		}
 		float fresnel = water_fresnel(mu);
 		vec3 transmission = exp(-WATER_SIGMA*path)*(1.0-fresnel);
-		vec4 reflected = hold_reflection(hold_z,hold_scene,VERTEX,reflect(-VIEW,NORMAL),PROJECTION_MATRIX,
-			INV_PROJECTION_MATRIX,transpose(mat3(along_x,cross(along_z,along_x),along_z)),local);
+		vec4 reflected = vec4(0.0);
+		if (loft_frames>0) {
+			reflected = hold_reflection(hold_z,hold_scene,VERTEX,reflect(-VIEW,NORMAL),PROJECTION_MATRIX,
+				INV_PROJECTION_MATRIX,transpose(mat3(along_x,cross(along_z,along_x),along_z)),local);
+		}
 		float line = 1.0-smoothstep(0.0,max(0.0002,2.1*fwidth(UV.x)),UV.x);
 		// В движущейся плёнке субмиллиметровая глубина постепенно
 		// открывает настил. Микроскопический хвост не даёт белую полосу.
@@ -222,7 +237,9 @@ void fragment() {
 		}
 	} else {
 		// В осмотре нужны боковые грани объёма, в обычном виде и при прогулке это не поверхность воды.
-		if (surface_only) { discard; }
+		// Нижняя грань мелкой воды лежит точно на настиле. В разрезе
+		// при малой толщине она иначе светится сквозь прозрачный край.
+		if (surface_only || (UV.x<=0.0 && roof<0.5)) { discard; }
 		// У заполненной до потолка ячейки нет свободной кромки на потолке.
 		float depth = mix(max(0.0,UV.x),0.18,roof);
 		float rim = 1.0 - smoothstep(0.0,max(0.035,fwidth(depth)*1.5),depth);

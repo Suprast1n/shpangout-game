@@ -144,7 +144,10 @@ func _controls() -> void:
 	var back := Button.new()
 	back.text = "Меню"
 	back.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
-	for button in [view,seal,pause,reset,back]:
+	var stairs := Button.new()
+	stairs.text = "Вода на трапе"
+	stairs.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/stair_lab.tscn"))
+	for button in [view,seal,pause,reset,stairs,back]:
 		button.focus_mode = Control.FOCUS_NONE
 		row.add_child(button)
 	readout.add_theme_color_override("font_color",Color("d6edf0"))

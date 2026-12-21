@@ -112,12 +112,15 @@ impl Floor {
                     let (wa, wb) = (self.water[a], self.water[b]);
                     let mid = (ta.center + tb.center) * 0.5;
                     let gravity = GRAVITY * net.up[axis] + net.slosh.acceleration(mid)[axis];
-                    let dz = (tb.center[axis] - ta.center[axis]) * gravity / g;
+                    // Настоящая ступень экранирует воду ниже кромки. В отличие
+                    // от наклона непрерывного пола не ускоряем её сквозь порог.
+                    let bed = tb.center.z - ta.center.z;
+                    let dz = bed + (tb.center[axis] - ta.center[axis]) * gravity / g;
                     // При толщине меньше перепада высот ступенчатое дно
                     // экранирует часть ускорения. На непрерывном настиле
                     // оставшийся уклон действует на воду выше по склону.
                     let drop = dz.abs() - (wa.v / ta.area).max(wb.v / tb.area);
-                    if drop > 0. {
+                    if drop > 0. && bed == 0. {
                         let top = if dz > 0. { b } else { a };
                         delta[top].p[axis] -=
                             step * gravity * (drop / dz.abs()) * self.water[top].v;
@@ -129,6 +132,9 @@ impl Floor {
                     }
                     let (q, p) = flux(l, r, wa.speed(), wb.speed(), axis, g);
                     let dv = scale * q;
+                    if bed.abs() > 1e-7 && dv != 0. {
+                        *self.falls.entry((a, b)).or_default() += dv / full_dt;
+                    }
                     delta[a].v -= dv;
                     delta[b].v += dv;
                     for k in 0..2 {

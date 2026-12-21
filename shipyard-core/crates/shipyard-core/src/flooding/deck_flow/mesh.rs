@@ -21,7 +21,7 @@ impl Floor {
         for (i, t) in self.tiles.iter().enumerate() {
             for axis in 0..2 {
                 let j = t.near[axis];
-                if j == WALL {
+                if j == WALL || (self.tiles[j].center.z - t.center.z).abs() > 1e-7 {
                     continue;
                 }
                 let (a, b) = EDGE[axis];
@@ -83,13 +83,70 @@ impl Floor {
             };
             for (dir, (a, b)) in EDGE.into_iter().enumerate() {
                 face([points[a], points[b], center], true);
-                if t.near[dir] == WALL {
+                if t.near[dir] == WALL
+                    || (t.center.z - self.tiles[t.near[dir]].center.z).abs() > 1e-7
+                {
                     face([foot(points[a]), foot(points[b]), points[b]], false);
                     face([foot(points[a]), points[b], points[a]], false);
                 }
             }
             face([foot(points[0]), foot(points[2]), foot(points[1])], false);
             face([foot(points[0]), foot(points[3]), foot(points[2])], false);
+            for (dir, (a, b)) in EDGE.into_iter().enumerate() {
+                let j = t.near[dir];
+                if j == WALL || self.tiles[j].center.z >= t.center.z - 1e-7 {
+                    continue;
+                }
+                let flow = if dir < 2 {
+                    self.falls.get(&(i, j)).copied().unwrap_or(0.)
+                } else {
+                    -self.falls.get(&(j, i)).copied().unwrap_or(0.)
+                };
+                if flow > 1e-8 {
+                    self.curtain(out, [points[a], points[b]], j, flow, up);
+                }
+            }
+        }
+    }
+
+    // Геометрия листа воды на перепаде. Весь объём уже в решателе.
+    // Скорость на кромке получаем из фактически перенесённого расхода.
+    fn curtain(&self, out: &mut Vec<WaterVertex>, edge: [Vec3; 2], j: usize, flow: f64, up: Vec3) {
+        let t = self.tiles[j];
+        let mid = (edge[0] + edge[1]) * 0.5;
+        let mut delta = t.center - mid;
+        delta.z = 0.;
+        let reach = delta.norm();
+        if reach < 1e-8 {
+            return;
+        }
+        let forward = delta / reach;
+        let width = (edge[0] - edge[1]).xy().norm();
+        let bottom = t.center.z + self.water[j].v / t.area;
+        let drop = mid.z - bottom;
+        if drop <= 1e-5 || width < 1e-8 {
+            return;
+        }
+        let gravity = crate::GRAVITY * up.z;
+        let time = (2. * drop / gravity).sqrt();
+        // Критическая глубина на свободной кромке: q² = g h³.
+        let speed = (gravity * flow / width).cbrt();
+        let distance = (speed * time).min(reach * 1.7);
+        let point = |u: f64, side: usize| {
+            let mut position = edge[side] + forward * (distance * u);
+            position.z += (bottom - position.z) * u * u;
+            let normal = (forward * (2. * drop * u) + Vec3::z() * distance).normalize();
+            WaterVertex {
+                position,
+                normal,
+                uv: [(u * time) as f32, 18. + side as f32],
+            }
+        };
+        for k in 0..6 {
+            let (a, b) = (k as f64 / 6., (k + 1) as f64 / 6.);
+            for (u, s) in [(a, 0), (a, 1), (b, 0), (b, 0), (a, 1), (b, 1)] {
+                out.push(point(u, s));
+            }
         }
     }
 }

@@ -582,6 +582,38 @@ fn main() {
     }
 
     {
+        // Уступ 18 см поперёк канала шириной метр. Приёмник ниже кромки
+        // не влияет на начальный расход. Выше кромки возможен подпор.
+        let basin = |upper: f64, lower: f64| {
+            let mut n = FloodingNetwork::new(0.);
+            n.spatial = true;
+            n.flow_floor = Some(0.);
+            n.flow_levels.push(shipyard_core::flooding::FlowLevel { z: 0.18, posts: vec![] });
+            n.add_compartment(Compartment::new("Верх", 2., 1., 0.18, 2.).at_x(0.).with_water(2. * upper));
+            n.add_compartment(Compartment::new("Низ", 2., 1., 0., 2.18).at_x(2.).with_water(2. * lower));
+            let mut o = Opening::new("Уступ", Port::Compartment(0), Port::Compartment(1),
+                2., 1.18, OpeningKind::Passage);
+            o.span = 2.;
+            o.xy = Some([2., 0.]);
+            n.add_opening(o);
+            n
+        };
+        let dt = 1. / 240.;
+        let mut n = basin(0.30, 0.);
+        n.step(dt);
+        let q = (4. * 0.30 / 9.) * (2. * (GRAVITY * 0.30).sqrt() / 3.);
+        add("Трап", "Начальный расход с кромки", "м³/с", n.compartments[1].water / dt, q, 1e-10);
+        n.run(1., dt);
+        add("Трап", "Баланс на двух уровнях", "м³", n.total_water(), 0.6, 1e-10);
+        let mut n = basin(0., 0.17);
+        n.run(1., dt);
+        add("Трап", "Подпор на 1 см ниже кромки", "м³", n.compartments[0].water, 0., 1e-12);
+        let mut n = basin(0.20, 0.38);
+        n.run(1., dt);
+        add("Трап", "Общее зеркало над уступом", "м³", n.compartments[0].water, 0.4, 1e-10);
+    }
+
+    {
         // Малое возмущение распадается на две волны. В бассейне длиной
         // 20 м правая половина проходит ct, после отражения — 20−ct.
         let dx = 0.125;

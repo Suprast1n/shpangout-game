@@ -371,3 +371,34 @@ fn jet_hits_thin_post_before_it_can_land_on_the_far_side() {
     assert!((jet.landing().y + 0.15).abs() < 1e-6);
     assert!(jet.landing().z > 0.8);
 }
+
+#[test]
+fn step_allows_backwater_only_above_the_lip() {
+    let basin = |left, right| {
+        let mut n = lane(2);
+        n.flow_levels.push(levels::FlowLevel { z: 0.18, posts: vec![] });
+        n.compartments[0].base_z = 0.18;
+        n.compartments[1].height = 2.18;
+        n.openings[0].z = 1.18;
+        n.compartments[0].water = left;
+        n.compartments[1].water = right;
+        n
+    };
+    let sheet = |n: &FloodingNetwork| n.water_triangles().iter().any(|v| v.uv[1] >= 18.);
+    let mut n = basin(0., 0.34);
+    n.run(1., 1. / 120.);
+    assert_eq!(n.compartments[0].water, 0.);
+    assert!(!sheet(&n));
+    let mut n = basin(0., 0.8);
+    n.run(0.5, 1. / 120.);
+    assert!(n.compartments[0].water > 0.01);
+    assert!(!sheet(&n));
+    assert!((n.total_water() - 0.8).abs() < 1e-10);
+    let mut n = basin(0.6, 0.);
+    n.step(1. / 120.);
+    assert!(sheet(&n));
+    let mut n = basin(0.4, 0.76);
+    n.run(0.5, 1. / 120.);
+    assert!(!sheet(&n));
+    assert!(n.current(0)[0].abs() < 1e-12);
+}

@@ -2,6 +2,7 @@
 //! остаются прежними. Подробное поле живёт только в новом рейсе.
 use super::{hold, FloodingNetwork, OpeningKind, Port, Vec3, WaterSurface};
 pub(super) mod layout;
+pub(crate) mod levels;
 mod mesh;
 mod transport;
 
@@ -77,6 +78,8 @@ pub(crate) struct Floor {
     passages: Vec<usize>,
     gates: Vec<layout::Gate>,
     managed: Vec<bool>,
+    // Подписанный расход на гранях со скачком дна за текущий тик.
+    falls: std::collections::BTreeMap<(usize, usize), f64>,
     wet: bool,
     stopped: bool,
 }
@@ -103,16 +106,23 @@ impl Floor {
                 links.push((k, link));
             }
         }
-        let posts = net.floor_posts.as_deref().unwrap_or_default();
-        let cuts = layout::cuts(posts);
+        // Общие линии поперёк стыка сохраняют совпадение граней.
+        let all: Vec<_> = net
+            .floor_posts
+            .iter()
+            .chain(net.flow_levels.iter().map(|l| &l.posts))
+            .flatten()
+            .copied()
+            .collect();
+        let cuts = layout::cuts(&all);
         f.managed.resize(net.openings.len(), false);
         for (i, c) in net.compartments.iter().enumerate() {
             f.patches.push(None);
-            if c.weather_deck
-                || !c.vented
-                || (c.base_z - z).abs() > 1e-7
-                || c.length.min(c.breadth) < 0.04
-            {
+            let Some(posts) = net.posts_at(c.base_z) else {
+                continue;
+            };
+            let z = c.base_z;
+            if c.weather_deck || !c.vented || c.length.min(c.breadth) < 0.04 {
                 continue;
             }
             let width = widths[i].max(c.breadth);
@@ -401,6 +411,7 @@ impl FloodingNetwork {
         if self.deck_flow.patches.is_empty() {
             self.deck_flow = Floor::build(self, z);
         }
+        self.deck_flow.falls.clear();
         self.deck_flow.update_gates(&self.openings);
         if self.up.z < 0.5
             || self.deck_flow.passages.iter().any(|&k| {
