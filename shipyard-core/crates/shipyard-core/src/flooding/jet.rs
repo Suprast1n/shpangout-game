@@ -182,7 +182,12 @@ impl FloodingNetwork {
 
     pub(super) fn indexed_streams(&self, mut visit: impl FnMut(usize, &Opening, Option<WaterJet>)) {
         for (index, o) in self.openings.iter().enumerate() {
-            if self.deck_flow.handles(index) {
+            if self.deck_flow.handles(index)
+                || (!self.profile_steps.is_empty()
+                    && o.profile_hatch.is_some()
+                    && o.moved > 0.
+                    && self.deck_flow.wettable(o.b))
+            {
                 continue;
             }
             if o.has_door_seal() {

@@ -25,6 +25,7 @@ mod jet;
 pub use jet::WaterJet;
 mod layout;
 mod overflow;
+mod profile;
 mod shallow;
 mod sheet;
 mod sides;
@@ -515,6 +516,9 @@ pub struct FloodingNetwork {
     /// В рейсах до введения времени полёта перелив происходит за один подшаг.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub falling_streams: bool,
+    /// Проступи под люком профильной палубы. Не делят корпус на новые отсеки.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profile_steps: Vec<crate::geometry::Part>,
     #[serde(skip)]
     landing_n: f64,
     /// Следы пиллерсов [x0, y0, x1, y1] в метрах. None сохраняет прежний
@@ -645,6 +649,7 @@ impl FloodingNetwork {
             flow_floor: None,
             flow_levels: vec![],
             falling_streams: false,
+            profile_steps: vec![],
             landing_n: 0.,
             floor_posts: None,
             deck_flow: Default::default(),
@@ -860,6 +865,15 @@ impl FloodingNetwork {
         use crate::CoreError;
         if self.compartments.is_empty() {
             return Err(CoreError::Invalid("граф затопления: нет отсеков"));
+        }
+        for step in &self.profile_steps {
+            step.validate()?;
+            if !self.falling_streams
+                || self.flow_floor.is_none()
+                || step.kind != crate::geometry::Tool::Floor
+            {
+                return Err(CoreError::Invalid("неверная проступь под люком"));
+            }
         }
         if self.flow_floor.is_some_and(|z| !z.is_finite())
             || (!self.flow_levels.is_empty() && self.flow_floor.is_none())

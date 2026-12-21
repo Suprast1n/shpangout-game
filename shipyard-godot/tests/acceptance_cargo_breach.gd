@@ -5,6 +5,7 @@ var trial
 var ship
 var camera := Camera3D.new()
 var ok := true
+var admitted := 0.
 var opening: int
 var anchor := Vector3.ZERO
 
@@ -99,7 +100,8 @@ func run_case() -> void:
 			await sample(t)
 	await sample(1215)
 	var volume: float = ship.flood_volume_m3()
-	check(absf(volume-0.066216)<0.000001 and ship.opening_sample(opening)[0]>0.03,"Вторая волна перед заделкой")
+	check(absf(admitted-volume)<1e-9 and ship.deck_water_m3()==0., "Весь объём пришёл через пробоину №383")
+	check(absf(volume-0.066226)<0.000001 and ship.opening_sample(opening)[0]>0.03,"Вторая волна перед заделкой")
 	if OS.get_environment("CARGO_SEAL_UI")=="1":
 		# Штатная задержка бригады. Пластыря не должно быть до исполнения.
 		trial._update_hud()
@@ -133,7 +135,12 @@ func run_case() -> void:
 	tree.quit(0 if ok else 1)
 
 func sample(tick: int) -> void:
-	ship.advance_ticks(tick-ship.tick())
+	# Вплоть до ремонта интегрируем именно расход пробоины по каждому тику.
+	for _step in range(ship.tick(), mini(1215, tick)):
+		ship.advance_ticks(1)
+		admitted += ship.opening_sample(opening)[0] / 120.
+	if tick > ship.tick():
+		ship.advance_ticks(tick-ship.tick())
 	var before: String = ship.state_hash()
 	trial._process(0.0)
 	trial.inside.refresh(true)

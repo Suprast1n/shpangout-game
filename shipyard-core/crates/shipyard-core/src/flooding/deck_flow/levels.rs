@@ -121,6 +121,36 @@ pub(in crate::flooding) fn compile(
                     && (p.a[2] < end[2] - 1e-7 || (!cut && p.a[2] <= end[2] + 1e-7))
                     && (0..2).all(|a| p.a[a] < end[a] && at[a] < p.b[a])
             });
+            // Марш внутри грузового люка не создаёт сквозных разрезов
+            // по всему судну. Его профиль поднимает только местный пол.
+            if !blocked && net.flow_floor.is_some_and(|z| (z - at[2]).abs() < 1e-6) {
+                let profile = hull.decks.iter().find(|d| {
+                    d.hatch.as_ref().is_some_and(|h| {
+                        h.contains(at[0], at[1])
+                            && end[0] <= h.x[1] + 1e-7
+                            && end[1] <= h.y[1] + 1e-7
+                    })
+                });
+                if let Some(deck) = profile {
+                    let march = flight(b);
+                    if march.iter().all(|t| {
+                        let p = &t.top;
+                        let x = (p.a[0] + p.b[0]) * 0.5;
+                        let y = (p.a[1] + p.b[1]) * 0.5;
+                        p.a[2] <= deck.height_on(hull, x, y) - deck.thickness + 1e-7
+                            && !hull.decks.iter().any(|d| {
+                                let z = d.height_on(hull, x, y);
+                                d.span(Some(hull), x)
+                                    .is_some_and(|(lo, hi)| lo <= y && y <= hi)
+                                    && z > at[2] + 1e-7
+                                    && z < p.a[2]
+                            })
+                    }) {
+                        net.profile_steps.extend(march.into_iter().map(|t| t.top));
+                        continue;
+                    }
+                }
+            }
             if (!cut && !landing) || blocked {
                 continue;
             }

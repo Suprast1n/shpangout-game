@@ -26,6 +26,9 @@ impl FloodingNetwork {
             result[0] += port;
             result[1] += c.water - port;
         }
+        for (p, volume) in self.falling_water() {
+            result[usize::from(p.y >= 0.)] += volume;
+        }
         result
     }
 

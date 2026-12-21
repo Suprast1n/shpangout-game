@@ -54,7 +54,27 @@ void fragment() {
 	ROUGHNESS = 0.21;
 	SPECULAR = 0.357;
 	if (dot(NORMAL,VIEW)<0.0) { NORMAL = -NORMAL; }
-	if (UV.y >= 17.5) {
+	if (UV.y >= 19.5) {
+		// Вода на просвет под люком. Возмущения следуют за порцией:
+		// разность времени полёта и времени мира постоянна вдоль её пути.
+		float age = UV.x;
+		vec2 q = vec2(dot(local.xz,vec2(16.0,17.0)),(age-sim_time)*17.0);
+		float grain = noise2(q)*0.63 + 0.37*noise2(q*vec2(3.1,1.8));
+		float spray = smoothstep(0.38,0.83,grain+age*0.15);
+		NORMAL = normalize(NORMAL+(grain-0.5)*(along_x+along_z)*0.35);
+		float rim = 1.0-clamp(abs(dot(NORMAL,VIEW)),0.0,1.0);
+		vec3 light = mix(vec3(0.065,0.19,0.23),vec3(0.64,0.78,0.81),spray);
+		EMISSION = light*(0.78+0.20*rim);
+#ifdef HOLD_REFRACTION
+		vec2 uv = SCREEN_UV + NORMAL.xy*(0.007+grain*0.016);
+		float z = textureLod(hold_z,uv,0.0).r;
+		if (surface_only && z>0.000001 && sea_view_position(uv,z,INV_PROJECTION_MATRIX).z<VERTEX.z) {
+			EMISSION = mix(textureLod(hold_scene,uv,0.0).rgb,EMISSION,0.42+0.52*spray);
+		}
+#endif
+		ALBEDO = light*0.28;
+		ROUGHNESS = 0.13+0.28*spray;
+	} else if (UV.y >= 17.5) {
 		// Время от кромки вдоль параболы и положение поперёк листа.
 		vec2 q = vec2(UV.y*6.0+local.y*0.3, (UV.x-sim_time)*12.0);
 		q += 1.8*noise2(local.xz*4.7+vec2(local.y,sim_time*0.8));
@@ -213,7 +233,7 @@ void fragment() {
 #ifdef HOLD_REFRACTION
 		// Подводная часть луча ограничена непрозрачным полом или набором.
 		// В осмотре сквозь борт цвет наружной сцены в трюм не подмешивается.
-		if (!weather_deck && surface_only && mu>0.04) {
+		if (surface_only && mu>0.04) {
 			vec2 uv = SCREEN_UV + tilt*min(0.055,path*0.22);
 			float raw = textureLod(hold_z,uv,0.0).r;
 			if (raw>0.000001 && all(greaterThan(uv,vec2(0.0))) && all(lessThan(uv,vec2(1.0)))) {
@@ -234,6 +254,14 @@ void fragment() {
 			float edge = 1.0-smoothstep(0.008,0.09,UV.x);
 			vec3 sheet = mix(vec3(0.035,0.16,0.23),vec3(0.085,0.33,0.39),waves);
 			ALBEDO = mix(sheet,vec3(0.70,0.82,0.82),clamp(0.60*foam+0.20*edge,0.0,0.75));
+#ifdef HOLD_REFRACTION
+			// В тонком слое видны доски, через более глубокую воду
+			// проходит только часть света от мокрой палубы.
+			float cover = smoothstep(0.00025,0.012,UV.x);
+			EMISSION = mix(textureLod(hold_scene,SCREEN_UV,0.0).rgb,
+				EMISSION*exp(-path*3.0)+ALBEDO*0.22,cover);
+			ALBEDO *= cover;
+#endif
 		}
 	} else {
 		// В осмотре нужны боковые грани объёма, в обычном виде и при прогулке это не поверхность воды.

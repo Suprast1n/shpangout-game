@@ -1,0 +1,161 @@
+extends Node
+## Полный пароход в свободном рейсе. WATER_FRAMES — каталог для двух камер.
+var ok := true
+var ship
+var directory := OS.get_environment("WATER_FRAMES")
+var camera: Camera3D
+
+func _ready() -> void:
+	exercise.call_deferred()
+
+func check(value: bool, label: String) -> void:
+	if not value:
+		ok = false
+		push_error(label)
+
+func exercise() -> void:
+	var tree := get_tree()
+	tree.current_scene = null
+	tree.change_scene_to_file(TrialSession.EDITOR)
+	await tree.scene_changed
+	var editor = tree.current_scene
+	if not editor.load_preset("Грузовой пароход · 136 м"):
+		printerr(editor._status.text)
+		tree.quit(1)
+		return
+	editor.find_child("ProjectMenu",true,false).get_popup().id_pressed.emit(10)
+	await tree.scene_changed
+	var trial = tree.current_scene
+	trial.slipway.start.pressed.emit()
+	trial.slipway._process(trial.slipway.duration)
+	ship = trial.ship
+	ship.process_mode = Node.PROCESS_MODE_DISABLED
+	ship.advance_ticks(120)
+	var hold: Dictionary = JSON.parse_string(ship.working_hold_report())
+	check(trial.free_sail != null and trial.working_hold != null and not hold.hatches.is_empty(), "Свободный рейс с грузовым люком")
+	if not ok:
+		tree.quit(1)
+		return
+	var initial: String = ship.trial_save()
+	check(ship.flood_volume_m3() == 0., "Сухой пароход перед штормом")
+	check(ship.order_opening(hold.hatches[0].index, true, 0.), "Открыть люк")
+	trial._set_weather(26., 90., 235)
+	var snapshot := ""
+	var first_deck := 0
+	var first_air := 0
+	var first_contact := 0
+	var first_sheet := 0
+	var peak := 0.
+	var max_error := 0.
+	var treads := {}
+	var floor_wet := false
+	var crossed := 0.
+	for tick in range(1,721):
+		ship.advance_ticks(1)
+		var deck: float = ship.deck_water_m3()
+		var air: PackedFloat64Array = ship.falling_water_sample()
+		var total: float = ship.flood_volume_m3()
+		var q := 0.
+		for gate in hold.hatches:
+			q += ship.opening_sample(gate.index)[0]
+		crossed += q / 120.
+		max_error = maxf(max_error, maxf(absf(ship.flood_balance()[5]), absf(crossed - (total-deck))))
+		if first_deck == 0 and deck > 1e-8:
+			first_deck = tick
+		if first_sheet == 0 and q > 1e-6:
+			first_sheet = tick
+		if first_air == 0 and air[0] > 1e-8:
+			first_air = tick
+		if first_contact == 0 and air[1] > 1e-7:
+			first_contact = tick
+		peak = maxf(peak, air[0])
+		if tick == 300:
+			snapshot = ship.trial_save()
+		if tick % 60 == 0:
+			floor_wet = sample_floor(treads) or floor_wet
+			print("STORM ",tick," deck ",deck," hatch ",q," air ",air[0]," landed ",total-deck-air[0]," steps ",treads.size())
+		if not directory.is_empty() and tick % 24 == 0:
+			await capture(trial, tick / 24)
+	var expected: String = ship.state_hash()
+	print("STORM wet elevations cm ",treads.keys())
+	print("STORM first ",[first_deck, first_sheet, first_air, first_contact]," peak ",peak," residual ",max_error," hash ",expected)
+	check(first_deck > 0 and first_sheet > first_deck and absi(first_air - first_sheet) <= 1 and first_contact > first_air, "Палуба, перелив, удар")
+	check(floor_wet and treads.size() >= 2, "Намокли и проступи, и настил")
+	check(max_error < 1e-8 and crossed > 0.1, "Расход через люк и баланс всей воды")
+	check(ship.load_trial(snapshot), "Загрузка в момент перелива")
+	ship.advance_ticks(420)
+	check(ship.state_hash() == expected, "Продолжение с водой в полёте")
+	var replay: Dictionary = JSON.parse_string(ship.replay_verify())
+	check(replay.ok and replay.ticks_compared == 840, "Повтор шторма")
+	# В момент закрытия часть воды уже прошла створку и должна долететь.
+	check(ship.load_trial(snapshot), "Возврат к открытому люку")
+	var passed: float = ship.flood_volume_m3() - ship.deck_water_m3()
+	var flying: float = ship.falling_water_sample()[0]
+	check(ship.order_opening(hold.hatches[0].index, false, 0.), "Закрыть люк под волной")
+	ship.advance_ticks(240)
+	var after: float = ship.flood_volume_m3() - ship.deck_water_m3()
+	check(absf(after - passed) < 1e-8 and flying > 0.1 and ship.falling_water_sample()[0] < 0.01,
+		"После закрытия падают только ранее выпущенные порции")
+	print("STORM closing ",passed," flying ",flying," after ",after)
+	check(ship.load_trial(initial), "Возврат к закрытому люку")
+	trial._set_weather(26., 90., 235)
+	var washed := false
+	var leak := 0.
+	for tick in 720:
+		ship.advance_ticks(1)
+		var deck: float = ship.deck_water_m3()
+		washed = washed or deck > 1.
+		leak = maxf(leak, absf(ship.flood_volume_m3()-deck))
+	check(washed and leak < 1e-9, "Через закрытый люк нет перелива")
+	print("STORM shut ",leak," hash ",ship.state_hash())
+	var closed_hash: String = ship.state_hash()
+	var old := OS.get_environment("STORM_LEGACY")
+	if not old.is_empty():
+		check(ship.load_trial(FileAccess.get_file_as_string(old)), "Рейс ed5a9f9")
+		check(ship.state_hash() == "4ff1ec6d3e223680", "Шесть секунд старого шторма")
+		print("STORM legacy ",ship.state_hash())
+	print("ACCEPTANCE CARGO STORM ",expected," ",closed_hash," PASS" if ok else " FAIL")
+	tree.quit(0 if ok else 1)
+
+func sample_floor(treads: Dictionary) -> bool:
+	var mesh = ship.flood_mesh()
+	if not mesh:
+		return false
+	var data: Array = mesh.surface_get_arrays(0)
+	var xyz: PackedVector3Array = data[Mesh.ARRAY_VERTEX]
+	var uv: PackedVector2Array = data[Mesh.ARRAY_TEX_UV]
+	var wet := false
+	for i in uv.size():
+		if uv[i].y != 1.25 or uv[i].x < 0.00005:
+			continue
+		var bed := roundi((xyz[i].y - uv[i].x) * 100.)
+		if bed == 486:
+			wet = true
+		elif xyz[i].x >= 24.39 and xyz[i].x <= 32.88 and xyz[i].z >= 1.76 and xyz[i].z <= 3.28:
+			treads[bed] = true
+	return wet
+
+func capture(trial, frame: int) -> void:
+	if not camera:
+		camera = Camera3D.new()
+		trial.hull.add_child(camera)
+		camera.near = 0.02
+		camera.far = 6200.
+		trial.water_foam.button_pressed = false
+		for node in trial.get_children():
+			if node is CanvasLayer or node is Control:
+				node.hide()
+		camera.make_current()
+		trial.onboard.set_openings(JSON.parse_string(trial.ship.flooding_report()).openings)
+	trial._process(0.)
+	trial.inside.refresh(true)
+	await snap(trial, "deck", frame, Vector3(34,14,11), Vector3(28,9,2), 53.)
+	await snap(trial, "hold", frame, Vector3(23.3,6.85,7.36), Vector3(28.3,6.75,2.4), 55.)
+
+func snap(trial, side: String, frame: int, eye: Vector3, aim: Vector3, fov: float) -> void:
+	camera.fov = fov
+	camera.position = eye
+	camera.look_at(trial.hull.to_global(aim), trial.hull.global_basis.y)
+	await RenderingServer.frame_post_draw
+	var img := get_viewport().get_texture().get_image()
+	check(img.save_png(directory.path_join("%s-%03d.png" % [side,frame])) == OK, "Снимок")

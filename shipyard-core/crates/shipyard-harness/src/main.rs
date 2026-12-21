@@ -647,6 +647,84 @@ fn main() {
     }
 
     {
+        // Люк открыт один тик. Известны напор над отверстием и высота
+        // падения до проступи (не до дна отсека). После закрытия люка
+        // выпущенная порция продолжает лететь, затем останавливается.
+        use shipyard_core::geometry::{Part, Stock, Tool};
+        let mut n = FloodingNetwork::new(0.);
+        n.spatial = true;
+        n.current_feedback = true;
+        n.flow_floor = Some(0.);
+        n.floor_posts = Some(vec![]);
+        n.falling_streams = true;
+        n.profile_steps.push(Part {
+            kind: Tool::Floor,
+            material: Stock::Steel,
+            a: [0., -0.5, 0.5],
+            b: [1., 0.5, 0.5],
+        });
+        let mut top = Compartment::new("Палуба", 1., 1., 2., 1.)
+            .at_x(0.)
+            .with_water(0.01);
+        top.weather_deck = true;
+        n.add_compartment(top);
+        n.add_compartment(Compartment::new("Трюм", 1., 1., 0., 2.).at_x(0.));
+        let mut hatch = Opening::new(
+            "Люк",
+            Port::Compartment(0),
+            Port::Compartment(1),
+            1.,
+            2.,
+            OpeningKind::Hatch,
+        );
+        hatch.profile_hatch = Some(0);
+        hatch.xy = Some([0.5, 0.]);
+        n.add_opening(hatch);
+        let dt = 1. / 120.;
+        let v = 0.7 * (2. * GRAVITY * 0.01).sqrt() * dt;
+        n.step(dt);
+        n.openings[0].open = false;
+        add(
+            "Люк",
+            "Объём в свободном падении",
+            "м³",
+            n.airborne_volume(),
+            v,
+            1e-12,
+        );
+        let ticks = ((2. * 1.5 / GRAVITY).sqrt() / dt).ceil() as usize;
+        for _ in 1..ticks {
+            n.step(dt);
+        }
+        add(
+            "Люк",
+            "До касания проступи",
+            "м³",
+            n.compartments[1].water,
+            0.,
+            1e-12,
+        );
+        n.step(dt);
+        add(
+            "Люк",
+            "На проступи после закрытия",
+            "м³",
+            n.compartments[1].water,
+            v,
+            1e-12,
+        );
+        add(
+            "Люк",
+            "Импульс на проступи",
+            "Н·с",
+            n.landing_force() * dt,
+            n.rho * v * (2. * GRAVITY * 1.5).sqrt(),
+            1e-10,
+        );
+        add("Люк", "Полный объём", "м³", n.total_water(), 0.01, 1e-12);
+    }
+
+    {
         // Малое возмущение распадается на две волны. В бассейне длиной
         // 20 м правая половина проходит ct, после отражения — 20−ct.
         let dx = 0.125;

@@ -1,6 +1,6 @@
 //! Порция перелива между кромкой и соседней проступью.
 //! До касания она не создаёт напора и недоступна насосам.
-use super::{FloodingNetwork, Floor, Vec3, Water};
+use super::{FloodingNetwork, Floor, Port, Vec3, Water};
 use crate::flooding::WaterVertex;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -14,6 +14,8 @@ pub(super) struct Flight {
     age: f64,
     duration: f64,
     skin: f64,
+    // Ширина полосы горизонтального люка. Ноль у перелива со ступени.
+    strip: f64,
 }
 
 impl Flight {
@@ -83,8 +85,68 @@ impl Floor {
             age: 0.,
             duration: dt,
             skin: self.water[from].v / a.area,
+            strip: 0.,
         });
         true
+    }
+
+    // Вода из горизонтального люка свободно падает до местного зеркала
+    // либо до проступи. Делим фактический расход поровну между полосами
+    // проёма. Доля над затопленным приёмником поступает сразу.
+    pub(in crate::flooding) fn hatch_drop(
+        &mut self,
+        port: Port,
+        center: Vec3,
+        size: [f64; 2],
+        v: f64,
+        dt: f64,
+        g: f64,
+    ) -> f64 {
+        let Port::Compartment(i) = port else {
+            return 0.;
+        };
+        let Some(p) = self.patches.get(i).and_then(Option::as_ref) else {
+            return 0.;
+        };
+        // На длинной стороне отбираем воду с шагом настила, чтобы струя
+        // не перескакивала через несколько соседних проступей.
+        let cross = usize::from(size[1] > size[0]);
+        let mut bands = size.map(|s| (s / 1.5).ceil().clamp(1., 8.) as usize);
+        bands[cross] = (size[cross] / super::SPACING).ceil().clamp(1., 16.) as usize;
+        let [nx, ny] = bands;
+        let count = nx * ny;
+        let mut emitted = 0;
+        for j in 0..count {
+            let mut lip = center;
+            lip.x += size[0] * ((j % nx) as f64 + 0.5) / nx as f64 - size[0] * 0.5;
+            lip.y += size[1] * ((j / nx) as f64 + 0.5) / ny as f64 - size[1] * 0.5;
+            let Some(target) = p.free_index(&self.tiles, lip) else {
+                continue;
+            };
+            let b = self.tiles[target];
+            if b.center.z + self.water[target].v / b.area >= lip.z - 1e-7 {
+                continue;
+            }
+            self.air.push(Flight {
+                target,
+                axis: 1 - cross,
+                lip,
+                v: v / count as f64,
+                speed: 0.,
+                g,
+                age: 0.,
+                duration: dt,
+                skin: 0.,
+                strip: size[cross] / bands[cross] as f64,
+            });
+            emitted += 1;
+        }
+        self.wet |= emitted != 0;
+        if emitted == count {
+            v
+        } else {
+            v * (emitted as f64 / count as f64)
+        }
     }
 
     pub(super) fn drift(&mut self, dt: f64, delta: &mut [Water]) {
@@ -116,7 +178,16 @@ impl Floor {
         for f in &self.air {
             let cross = 1 - f.axis;
             let target = self.tiles[f.target];
-            let width = target.size[cross];
+            let vertical = f.strip > 0.;
+            // Напор задаёт расход в люке, а толщина свободной струи
+            // уменьшается при разгоне. У самой кромки ширина ограничена.
+            let width = if vertical {
+                let speed = (f.g * (f.age - 0.5 * f.duration)).max(0.1);
+                // Плоская лента с отношением ширины к толщине до 25:1.
+                (25. * f.v / (f.duration * speed)).sqrt().min(f.strip)
+            } else {
+                target.size[cross]
+            };
             // Как и у плёнки на настиле, не рисуем численный хвост тоньше
             // 0,05 мм сплошной завесой. В балансе остаётся весь расход.
             let speed = f.speed.hypot(f.g * (f.age - 0.5 * f.duration));
@@ -128,16 +199,23 @@ impl Floor {
             // Участок расчётной траектории идёт от самой кромки. Видна
             // верхняя сторона потока, плавно сходящая к зеркалу приёмника.
             let slope = 1. + f.skin / drop;
+            if vertical && (width < 0.001 || f.age == 0.) {
+                continue;
+            }
             let vertex = |t: f64, side: f64| {
                 let mut position = f.position(t);
                 position.z = (f.lip.z + f.skin - 0.5 * f.g * t * t * slope).max(bottom);
                 position[cross] += width * (side - 0.5);
                 let mut normal = Vec3::z() * f.speed.abs();
-                normal[f.axis] = f.speed.signum() * f.g * t * slope;
+                normal[f.axis] = if vertical {
+                    1.
+                } else {
+                    f.speed.signum() * f.g * t * slope
+                };
                 WaterVertex {
                     position,
                     normal: normal.normalize(),
-                    uv: [t as f32, 18. + side as f32],
+                    uv: [t as f32, (if vertical { 20. } else { 18. }) + side as f32],
                 }
             };
             let (a, b) = ((f.age - f.duration).max(0.), f.age);

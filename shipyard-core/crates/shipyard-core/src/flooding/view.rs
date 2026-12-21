@@ -14,6 +14,7 @@ pub struct WaterVertex {
     /// 10..11 и 12..13 — свободная струя внутрь и наружу, UV.x — время полёта.
     /// 14..15 и 16..17 — место падения внутри и снаружи.
     /// 18..19 — поперёк перелива со ступени, UV.x — время от кромки, с.
+    /// 20..21 — поперёк свободной струи из горизонтального люка.
     pub uv: [f32; 2],
 }
 
@@ -37,13 +38,30 @@ impl FloodingNetwork {
         hold: Option<(f64, Vec3)>,
     ) -> Vec<WaterVertex> {
         let mut out = Vec::new();
+        // Над открытым вырезом нет сплошного настила. Остаток напора
+        // на входе в люк нельзя показывать висящим в воздухе зеркалом.
+        let mut cut = vec![false; self.compartments.len()];
+        if !self.profile_steps.is_empty() {
+            for o in &self.openings {
+                if o.profile_hatch.is_some()
+                    && o.open
+                    && o.effective_area() > 0.
+                    && self.deck_flow.wettable(o.b)
+                    && o.moved >= 0.
+                {
+                    if let Port::Compartment(i) = o.a {
+                        cut[i] = true;
+                    }
+                }
+            }
+        }
         let sheets = self.sheets();
         self.deck_flow.draw(&mut out, self.up);
         let pool = hold
             .filter(|_| !self.deck_flow.active())
             .map(|(floor, up)| super::hold::Hold::new(self, floor, up));
         for (i, c) in self.compartments.iter().enumerate() {
-            if c.water > 0. && !self.deck_flow.contains(i) {
+            if c.water > 0. && !cut[i] && !self.deck_flow.contains(i) {
                 let start = out.len();
                 // В грузовом трюме показываем горизонтальное зеркало. Берём
                 // фактический запас ячейки и штатный расчёт уровня с мировой
@@ -84,7 +102,12 @@ impl FloodingNetwork {
                 }
                 j.draw(&mut out);
             } else {
-                self.spill(&mut out, o);
+                if ![o.a, o.b]
+                    .iter()
+                    .any(|p| matches!(p, Port::Compartment(i) if cut[*i]))
+                {
+                    self.spill(&mut out, o);
+                }
             }
         });
         out

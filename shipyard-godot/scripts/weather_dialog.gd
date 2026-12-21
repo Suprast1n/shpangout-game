@@ -1,7 +1,7 @@
 extends ConfirmationDialog
 
 signal weather_selected(wind: float, direction: float, seed_value: int, wind_only: bool)
-const WINDS := [0.0, 8.0, 18.0, 12.0]
+const WINDS := [0.0, 8.0, 18.0, 12.0, 26.0]
 var weather := OptionButton.new()
 var direction := SpinBox.new()
 var seed_field := SpinBox.new()
@@ -13,7 +13,7 @@ func _ready() -> void:
 	var form := VBoxContainer.new()
 	form.add_theme_constant_override("separation", 10)
 	add_child(form)
-	for item in ["Штиль", "Умеренное волнение · 8 м/с", "Шторм · 18 м/с", "Ветер без волн · 12 м/с"]:
+	for item in ["Штиль", "Умеренное волнение · 8 м/с", "Шторм · 18 м/с", "Ветер без волн · 12 м/с", "Сильный шторм · 26 м/с · разгон 500 км"]:
 		weather.add_item(item)
 	form.add_child(weather)
 	direction.max_value = 359
@@ -38,7 +38,7 @@ func show_settings(settings: Dictionary) -> void:
 
 func _selection(index: int) -> void:
 	direction.editable = index != 0
-	seed_field.editable = index in [1,2]
+	seed_field.editable = index in [1,2,4]
 
 func _apply() -> void:
 	direction.apply()

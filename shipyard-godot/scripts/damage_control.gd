@@ -551,6 +551,10 @@ func _back_from_slipway() -> void:
 
 
 func _hand_off_slipway() -> void:
+	if ship.coupled_water():
+		reactive_water.clear()
+		shared_water.clear(sea_material)
+		shared_water.publish(ship,sea_material)
 	if slipway.skipped_launch:
 		wake.follow(hull.global_transform,0.0,false)
 	_sync_sea_mask()
@@ -696,6 +700,11 @@ func _process(delta: float) -> void:
 	if not ship.coupled_water():
 		wake.follow(hull.global_transform,delta,not ship.is_broken() and (ship.can_process() or sliding),
 			slipway.coast_x if slipway else INF,flow)
+	# При сходе со стапеля корабль двигает анимация, часы Rust стоят.
+	# После спуска единственным источником высот снова будет карта рейса.
+	if sliding and ship.coupled_water() and shared_water.texture != null:
+		shared_water.clear(sea_material)
+	if sliding or not ship.coupled_water():
 		reactive_water.follow(hull.global_transform,delta,not ship.is_broken() and (ship.can_process() or sliding),
 			slipway.coast_x if slipway else INF,flow)
 	if passing.menu.visible:
@@ -1068,6 +1077,7 @@ func _save() -> void:
 		trial_notice.text = "Ошибка сохранения · " + error_string(result)
 
 func _set_weather(wind: float, direction: float, seed_value: int, wind_only := false) -> void:
+	var fetch := 500000.0 if wind == 26.0 else (125000.0 if wind >= 18.0 else 50000.0)
 	if wind_only:
 		if not ship.set_wind_only(wind,direction):
 			trial_notice.text="Ветер без волн доступен в новом испытании."
@@ -1076,7 +1086,7 @@ func _set_weather(wind: float, direction: float, seed_value: int, wind_only := f
 	elif wind == 0.0:
 		ship.clear_wave_field()
 		ship.set_calm()
-	elif not ship.set_directed_spectrum("jonswap", wind, 125000.0 if wind >= 18.0 else 50000.0, seed_value, direction):
+	elif not ship.set_directed_spectrum("jonswap", wind, fetch, seed_value, direction):
 		replay_label.text = ship.last_error()
 		return
 	_sync_ocean()

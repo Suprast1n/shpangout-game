@@ -142,7 +142,18 @@ impl FloodingNetwork {
             }
         }
         let steps = super::deck_flow::levels::compile(&mut net, hull, &mut geometry);
-        net.falling_streams = !net.flow_levels.is_empty();
+        net.falling_streams = !net.flow_levels.is_empty() || !net.profile_steps.is_empty();
+        let exposed = hull.decks.iter().position(|d| {
+            d.follow_hull
+                && !hull.block_hull
+                && d.hatch.is_some()
+                && d.x[0] <= hull.frames[0].station
+                && d.x[1] >= hull.frames[hull.frames.len() - 1].station
+                && hull
+                    .decks
+                    .iter()
+                    .all(|other| other.edge_height(0.) <= d.edge_height(0.))
+        });
         net.floor_posts = net.flow_floor.map(|z| super::deck_flow::layout::posts(hull, z));
         net.current_feedback = net.shallow_water || net.flow_floor.is_some();
         geometry.retain(|p| p.a[2] <= hull.depth() && p.b[2] >= hull.min_y());
@@ -179,6 +190,7 @@ impl FloodingNetwork {
         if nx.saturating_mul(ny) > 16384 {
             return Err(limit);
         }
+        let mut auto_tops = Vec::new();
         let mut columns: Vec<Vec<Layer>> = Vec::new();
         let top = hull.depth();
         for (i, x) in xs.windows(2).enumerate() {
@@ -253,6 +265,19 @@ impl FloodingNetwork {
                     let mut cell =
                         Compartment::new(format!("№{n}"), l, v / (l * h), z[0], h).at_x(x[0]);
                     cell.y_center = xy[1];
+                    // Над верхней непрерывной палубой вместимость определяется
+                    // площадью настила, а не срезом сужающейся обшивки.
+                    if let Some(id) = exposed {
+                        if z[1] == top
+                            && deck_slabs
+                                .iter()
+                                .any(|&(bit, _, hi)| bit == 1 << id && hi == z[0])
+                        {
+                            cell.weather_deck = true;
+                            cell.breadth = y[1] - y[0];
+                            cell.air_volume0 = cell.volume();
+                        }
+                    }
                     let port = Port::Compartment(net.add_compartment(cell));
                     if hull.block_hull
                         && z[0] == hull.min_y()
@@ -310,7 +335,11 @@ impl FloodingNetwork {
                             }
                         }
                         if exterior && !has_rim {
-                            net.deck_hole(Port::Sea, port, xy, z[1], l * (y[1] - y[0]), cover);
+                            let k =
+                                net.deck_hole(Port::Sea, port, xy, z[1], l * (y[1] - y[0]), cover);
+                            if exposed.is_some() && cover.is_none() {
+                                auto_tops.push(k);
+                            }
                         }
                     }
                     if let Some(lower) = column.last() {
@@ -439,6 +468,9 @@ impl FloodingNetwork {
                 }
             }
         }
+        if let Some(id) = exposed {
+            net.profile_edges(hull, id, &auto_tops);
+        }
         let fittings = hull.fixtures()?;
         let holes = hull.sheet_holes()?.into_iter().map(|(p, a)| (p, a, None));
         let mounted = fittings
@@ -522,7 +554,7 @@ impl FloodingNetwork {
         z: f64,
         area: f64,
         cover: Option<Tool>,
-    ) {
+    ) -> usize {
         let (kind, name) = match cover {
             Some(Tool::Hatch) => (Kind::Hatch, "Люк"),
             Some(Tool::Vent) => (Kind::Vent, "Вентиляция"),
@@ -532,7 +564,7 @@ impl FloodingNetwork {
         };
         let mut o = Opening::new(name, a, b, area, z, kind);
         o.xy = Some(xy);
-        self.add_opening(o);
+        self.add_opening(o)
     }
 
     fn face(

@@ -110,14 +110,19 @@ impl Floor {
             }
         }
         // Общие линии поперёк стыка сохраняют совпадение граней.
-        let all: Vec<_> = net
+        let mut lines: Vec<_> = net
             .floor_posts
             .iter()
             .chain(net.flow_levels.iter().map(|l| &l.posts))
             .flatten()
             .copied()
             .collect();
-        let cuts = layout::cuts(&all);
+        lines.extend(
+            net.profile_steps
+                .iter()
+                .map(|s| [s.a[0], s.a[1], s.b[0], s.b[1]]),
+        );
+        let cuts = layout::cuts(&lines);
         f.managed.resize(net.openings.len(), false);
         for (i, c) in net.compartments.iter().enumerate() {
             f.patches.push(None);
@@ -149,13 +154,29 @@ impl Floor {
                         && p[3] > low[1]
                 })
                 .collect();
+            let stairs: Vec<_> = net
+                .profile_steps
+                .iter()
+                .filter(|s| {
+                    (z - net.flow_floor.unwrap_or(z)).abs() < 1e-7
+                        && s.a[0] < low[0] + c.length
+                        && s.a[1] < low[1] + width
+                        && s.b[0] > low[0]
+                        && s.b[1] > low[1]
+                })
+                .collect();
             let start = f.tiles.len();
             for j in 0..ny {
                 for x in 0..nx {
                     let k = f.tiles.len();
                     let (cx, sx) = axes[0].band(x);
                     let (cy, sy) = axes[1].band(j);
-                    let center = Vec3::new(cx, cy, z);
+                    let bed = stairs
+                        .iter()
+                        .filter(|s| s.covers(0, cx) && s.covers(1, cy))
+                        .map(|s| s.a[2])
+                        .fold(z, f64::max);
+                    let center = Vec3::new(cx, cy, bed);
                     let dx = [sx, sy];
                     let solid = local
                         .iter()
@@ -184,7 +205,7 @@ impl Floor {
                     });
                 }
             }
-            if !posts.is_empty() {
+            if !lines.is_empty() {
                 if free_area == 0. && c.water > 0. {
                     return Self {
                         stopped: true,

@@ -26,10 +26,10 @@ class WheelDial extends Control:
 		draw_circle(c+Vector2.UP.rotated(turn)*19.0,3.0,Color("#fff4d8"),true,-1.0,true)
 
 var panel := PanelContainer.new()
-var readout := Label.new()
+var readout: Label
 var speed_caption: Label
-var order_status := Label.new()
-var rudder_readout := Label.new()
+var order_status: Label
+var rudder_readout: Label
 var dial := WheelDial.new()
 var gear := VBoxContainer.new()
 var common := HBoxContainer.new()

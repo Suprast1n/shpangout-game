@@ -265,14 +265,33 @@ impl FloodingNetwork {
     ) -> f64 {
         let OpeningTransfer { a, b, q, dv, sill, center } = plan;
         let moved = self.transfer(a, b, dv, sill, center);
-        if moved != 0. && self.deck_flow.wettable(if moved > 0. { b } else { a }) {
+        let mut landed = moved;
+        if moved > 0. && !self.profile_steps.is_empty() && self.openings[k].profile_hatch.is_some()
+        {
+            if let (Port::Compartment(i), Port::Compartment(j)) = (a, b) {
+                let src = &self.compartments[i];
+                let airborne = self.deck_flow.hatch_drop(
+                    b,
+                    center,
+                    [src.length, src.breadth],
+                    moved,
+                    h,
+                    GRAVITY * self.up.z,
+                );
+                // transfer уже снял воду с донора и зарезервировал место
+                // внизу. Пока она летит, исключаем её из местного напора.
+                self.compartments[j].water -= airborne;
+                landed -= airborne;
+            }
+        }
+        if landed != 0. && self.deck_flow.wettable(if moved > 0. { b } else { a }) {
             let mut o = self.openings[k].clone();
             o.moved = moved / h;
             let (at, u) = self.jet(&o).map_or((center, Vec3::zeros()), |j| {
                 (j.landing(), j.velocity + j.gravity * j.seconds)
             });
             self.deck_flow
-                .add(if moved > 0. { b } else { a }, at, u, moved.abs());
+                .add(if moved > 0. { b } else { a }, at, u, landed.abs());
         }
         let moved = if moved == 0. && self.spatial {
             overflow_paths.map_or(0., |paths| self.overflow(k, q, h, dt, paths))
@@ -347,9 +366,22 @@ impl FloodingNetwork {
         let mut grid = super::shallow::Grid::new(self, dt);
         let mut overflow_paths = None;
         let mut max_q: f64 = 0.0;
+        let mut local_rate: f64 = 0.;
+        let profile = !self.profile_steps.is_empty();
         for (k, o) in self.openings.iter().enumerate() {
             if !grid.handles(k) && !self.deck_flow.handles(k) {
-                max_q = max_q.max(self.hydraulic_flow(o).abs());
+                let rate = self.hydraulic_flow(o).abs();
+                if profile && rate > 0. {
+                    // Размер удалённого сухого угла не ограничивает расход
+                    // в люке. Проверяем 2% на обоих концах каждого потока.
+                    for port in [o.a, o.b] {
+                        if let Port::Compartment(i) = port {
+                            local_rate = local_rate.max(rate / self.compartments[i].volume());
+                        }
+                    }
+                } else {
+                    max_q = max_q.max(rate);
+                }
             }
         }
         for i in 0..self.bulkheads.len() {
@@ -366,7 +398,9 @@ impl FloodingNetwork {
             .map(|c| c.volume())
             .fold(f64::INFINITY, f64::min)
             .max(1e-6);
-        let n_sub = (((max_q * dt) / (MAX_FILL_STEP * min_vol)).ceil() as usize)
+        let n_sub = (((max_q * dt) / (MAX_FILL_STEP * min_vol))
+            .max(local_rate * dt / MAX_FILL_STEP)
+            .ceil() as usize)
             .max(grid.steps)
             .clamp(1, MAX_SUBSTEPS);
         let mut h = dt / n_sub as f64;
