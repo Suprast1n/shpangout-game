@@ -39,17 +39,37 @@ func run() -> void:
 	first.resize(9)
 	var residual:=0.
 	var sheets:=0
+	var peak_air:=0.
+	var peak_hit:=0.
+	var first_air:=0
+	var first_hit:=0
+	var reaction:=0.
+	var low:=0.
+	var high:=0.
 	for tick in range(1,721):
 		if tick>1:
 			ship.advance_ticks(1)
 		var bal:PackedFloat64Array=ship.flood_balance()
 		residual=maxf(residual,absf(bal[5]))
+		var sample:PackedFloat64Array=lab.flight_sample()
+		if first_air==0 and sample[0]>1e-10:
+			first_air=tick
+		if first_hit==0 and sample[1]>1e-7:
+			first_hit=tick
+		peak_air=maxf(peak_air,sample[0])
+		peak_hit=maxf(peak_hit,sample[1])
+		low=minf(low,sample[2])
+		high=maxf(high,sample[2])
+		reaction+=sample[2]/120.
 		if tick%8==0:
+			if OS.get_environment("STAIR_TRACE")=="1":
+				print("TRACE ",tick," ",lab.volumes()[2]," ",sample[0]*1000.," ",sample[1]," ",sample[2])
 			await capture()
 		if tick==300:
 			snapshot=ship.trial_save()
 		if tick in [60,120,240,360,720]:
-			print("STAIR ",tick," ",lab.volumes())
+			print("STAIR ",tick," ",lab.volumes()," air_l ",sample[0]*1000.," impact_N ",sample[1]," net_N ",sample[2])
+			check(absf(lab.volumes()[3]-1024.)<1e-6,"Вода на настиле и в воздухе")
 		if tick==240:
 			var before:String=ship.state_hash()
 			var mesh=ship.flood_mesh()
@@ -80,6 +100,9 @@ func run() -> void:
 		file.store_string(ship.trial_save())
 		file.close()
 	if not legacy:
+		print("FLIGHT start ",first_air," impact ",first_hit," peak_l ",peak_air*1000.," peak_N ",peak_hit," reaction ",low,"..",high," impulse ",reaction)
+		check(first_air>0 and first_hit>first_air and first[8]>first_hit,"Время свободного падения")
+		check(peak_air>0.001 and peak_hit>0. and low<0. and high>0.,"Разгрузка и удар")
 		for i in 9:
 			check(first[i]>(first[i-1] if i>0 else 0),"Порядок ступеней %d"%i)
 		check(sheets>0,"Перелив на кромках")
@@ -103,6 +126,13 @@ func run() -> void:
 		var pos:Vector3=lab.camera.position
 		lab._switch_view()
 		check(pos!=lab.camera.position,"Смена ракурса")
+		var old:=OS.get_environment("STAIR_PREVIOUS")
+		if not old.is_empty():
+			check(ship.load_trial(FileAccess.get_file_as_string(old)),"Загрузка aadad12")
+			check(ship.state_hash()=="becf2e285623f8a4","Состояние aadad12")
+			var old_replay:Dictionary=JSON.parse_string(ship.replay_verify())
+			check(old_replay.ok and old_replay.ticks_compared==840,"Повтор aadad12")
+			print("STAIR previous ",ship.state_hash())
 		var prior:=OS.get_environment("STAIR_LEGACY")
 		if not prior.is_empty():
 			check(ship.load_trial(FileAccess.get_file_as_string(prior)),"Рейс прежней версии")

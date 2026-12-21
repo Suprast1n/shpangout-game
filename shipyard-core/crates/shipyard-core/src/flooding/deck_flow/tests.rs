@@ -171,7 +171,7 @@ fn tilted_deck_supports_a_level_lake_across_open_passages() {
     for c in &mut n.compartments {
         c.water = c.length * c.breadth * (level - n.up.x * c.center().x) / n.up.z;
     }
-    n.prepare_floor();
+    n.prepare_floor(1. / 120.);
     let f = &mut n.deck_flow;
     for (t, w) in f.tiles.iter().zip(&mut f.water) {
         w.v = t.area * (level - n.up.dot(&t.center)) / n.up.z;
@@ -233,7 +233,7 @@ fn post_on_boundary_splits_the_wave_and_leaves_no_water_inside() {
 fn narrow_post_preserves_displaced_area_and_stops_a_direct_jet() {
     let mut n = lane(1);
     n.floor_posts = Some(vec![[0.95, -0.05, 1.05, 0.05]]);
-    n.prepare_floor();
+    n.prepare_floor(1. / 120.);
     let f = &mut n.deck_flow;
     let area: f64 = f.tiles.iter().filter(|t| !t.solid).map(|t| t.area).sum();
     assert!((area - 1.99).abs() < 1e-12);
@@ -363,7 +363,7 @@ fn corridor_built_from_parts_only_drains_after_water_reaches_the_stairs() {
 fn jet_hits_thin_post_before_it_can_land_on_the_far_side() {
     let mut n = lane(1);
     n.floor_posts = Some(vec![[0.95, -0.15, 1.05, -0.05]]);
-    n.prepare_floor();
+    n.prepare_floor(1. / 120.);
     let k = n.side_breach(0, 0.02, 1., 0., true).unwrap();
     n.openings[k].moved = 0.04;
     let jet = n.jet(&n.openings[k]).unwrap();
@@ -401,4 +401,75 @@ fn step_allows_backwater_only_above_the_lip() {
     n.run(0.5, 1. / 120.);
     assert!(!sheet(&n));
     assert!(n.current(0)[0].abs() < 1e-12);
+}
+
+#[test]
+fn flight_survives_closed_gate_and_fallback_without_losing_water() {
+    let mut n = lane(2);
+    n.flow_levels.push(levels::FlowLevel { z: 0.18, posts: vec![] });
+    n.falling_streams = true;
+    n.floor_posts = Some(vec![]);
+    n.compartments[0].base_z = 0.18;
+    n.compartments[0].water = 0.6;
+    n.compartments[1].height = 2.18;
+    n.openings[0].kind = OpeningKind::Door;
+    n.openings[0].z = 1.18;
+    let dt = 1. / 120.;
+    n.step(dt);
+    n.openings[0].open = false;
+    let flying = n.airborne_volume();
+    assert!(flying > 0.);
+    let mut fallback = n.clone();
+    fallback.up = Vec3::new(0., 0.96, 0.28);
+    fallback.step(dt);
+    assert_eq!(fallback.airborne_volume(), 0.);
+    assert!((fallback.total_water() - 0.6).abs() < 1e-10);
+    for _ in 0..10 {
+        n.step(dt);
+        assert_eq!(n.airborne_volume(), flying);
+        assert_eq!(n.compartments[1].water, 0.);
+        assert_eq!(n.landing_force(), 0.);
+        assert!(n.water_triangles().iter().any(|v| v.uv[1] >= 18.));
+    }
+    n.run(0.3, dt);
+    assert_eq!(n.airborne_volume(), 0.);
+    assert!((n.compartments[1].water - flying).abs() < 1e-10);
+    assert!(!n.water_triangles().iter().any(|v| v.uv[1] >= 18.));
+}
+
+#[test]
+fn submerged_lip_keeps_the_bidirectional_flux_without_a_flight() {
+    let mut n = lane(2);
+    n.flow_levels.push(levels::FlowLevel { z: 0.18, posts: vec![] });
+    n.compartments[0].base_z = 0.18;
+    n.compartments[1].height = 2.18;
+    n.openings[0].z = 1.18;
+    n.falling_streams = true;
+    for (left, right) in [(0.8, 0.5), (0., 0.8), (0.4, 0.76)] {
+        let mut trial = n.clone();
+        trial.compartments[0].water = left;
+        trial.compartments[1].water = right;
+        let mut reference = trial.clone();
+        reference.falling_streams = false;
+        reference.step(1. / 120.);
+        trial.step(1. / 120.);
+        assert_eq!(trial.compartments[1].water, reference.compartments[1].water);
+        assert_eq!(trial.airborne_volume(), 0.);
+        assert_eq!(trial.landing_force(), 0.);
+    }
+}
+
+#[test]
+fn microscopic_front_has_volume_but_no_full_width_curtain() {
+    let mut n = lane(2);
+    n.flow_levels.push(levels::FlowLevel { z: 0.18, posts: vec![] });
+    n.compartments[0].base_z = 0.18;
+    n.compartments[0].water = 1e-6;
+    n.compartments[1].height = 2.18;
+    n.openings[0].z = 1.18;
+    n.falling_streams = true;
+    n.step(1. / 120.);
+    assert!(n.airborne_volume() > 0.);
+    assert!(!n.water_triangles().iter().any(|v| v.uv[1] >= 18.));
+    assert!((n.total_water() - 1e-6).abs() < 1e-15);
 }

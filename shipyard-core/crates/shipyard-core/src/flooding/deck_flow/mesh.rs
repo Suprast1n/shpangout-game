@@ -17,6 +17,7 @@ impl Floor {
         if !self.wet {
             return;
         }
+        self.draw_air(out);
         let mut parent: Vec<_> = (0..4 * self.tiles.len()).collect();
         for (i, t) in self.tiles.iter().enumerate() {
             for axis in 0..2 {

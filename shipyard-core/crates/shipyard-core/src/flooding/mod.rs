@@ -512,6 +512,11 @@ pub struct FloodingNetwork {
     /// Дополнительные настилы и ступени. У старых рейсов список пуст.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flow_levels: Vec<FlowLevel>,
+    /// В рейсах до введения времени полёта перелив происходит за один подшаг.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub falling_streams: bool,
+    #[serde(skip)]
+    landing_n: f64,
     /// Следы пиллерсов [x0, y0, x1, y1] в метрах. None сохраняет прежний
     /// режим дверей и разбиение настила для уже начатых рейсов.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -639,6 +644,8 @@ impl FloodingNetwork {
             shallow_water: false,
             flow_floor: None,
             flow_levels: vec![],
+            falling_streams: false,
+            landing_n: 0.,
             floor_posts: None,
             deck_flow: Default::default(),
             current_feedback: false,
@@ -743,12 +750,15 @@ impl FloodingNetwork {
         for (i, c) in self.compartments.iter().enumerate() {
             moment += self.surface(i).centroid * c.water;
         }
+        for (center, volume) in self.falling_water() {
+            moment += center * volume;
+        }
         Some(moment / v)
     }
 
     /// Суммарный объём воды в судне, м³.
     pub fn total_water(&self) -> f64 {
-        self.compartments.iter().map(|c| c.water).sum()
+        self.compartments.iter().map(|c| c.water).sum::<f64>() + self.airborne_volume()
     }
 
     /// Сумма моментов инерции свободных поверхностей, м⁴ (для поправки GM).

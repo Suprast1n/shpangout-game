@@ -727,6 +727,11 @@ impl ShipWorld {
             mass += wm;
             moment += centroid * wm;
         }
+        for (p, volume) in net.falling_water() {
+            let wm = volume * net.rho;
+            mass += wm;
+            moment += p * wm;
+        }
         if mass <= 1e-9 {
             return (Vec3::zeros(), Vec3::zeros());
         }
@@ -778,6 +783,9 @@ impl ShipWorld {
         for (i, c) in net.compartments.iter().enumerate() {
             offset += (net.surface(i).centroid - dry) * (c.water * net.rho / total);
         }
+        for (p, volume) in net.falling_water() {
+            offset += (p - dry) * (volume * net.rho / total);
+        }
         let parallel = |r: Vec3, m: f64| (Vec3::repeat(r.norm_squared()) - r.component_mul(&r)) * m;
         let mut loaded = self.body;
         loaded.mass = total;
@@ -788,6 +796,9 @@ impl ShipWorld {
                 loaded.inertia_body += parallel(net.surface(i).centroid - dry - offset, m)
                     + box_inertia(m, c.length, c.breadth, c.water / c.plan_area());
             }
+        }
+        for (p, volume) in net.falling_water() {
+            loaded.inertia_body += parallel(p - dry - offset, volume * net.rho);
         }
         let arm = loaded.orientation.transform_vector(&offset);
         loaded.position += arm;
@@ -2532,6 +2543,64 @@ mod tests {
         net.add_bulkhead(Bulkhead::new("ПБ-1", 0, 1, 1.5, 0.0));
         net.add_bulkhead(Bulkhead::new("ПБ-2", 1, 2, 1.5, 0.0));
         w.with_flooding(net, ImpactMaterials::default())
+    }
+
+    #[test]
+    fn falling_water_unloads_then_strikes_at_the_correct_beam_arm() {
+        use crate::flooding::{Compartment, FlowLevel};
+        let run = |side: f64, feedback: bool| {
+            let mut w = damaged_world();
+            let mut n = FloodingNetwork::new(0.);
+            n.spatial = true;
+            n.flow_floor = Some(0.);
+            n.flow_levels.push(FlowLevel { z: 0.18, posts: vec![] });
+            n.floor_posts = Some(vec![]);
+            n.falling_streams = true;
+            n.current_feedback = feedback;
+            for (x,z,v) in [(-2.,0.18,0.6),(0.,0.,0.)] {
+                let mut c = Compartment::new("Площадка",2.,1.,z,2.18-z).at_x(x).with_water(v);
+                c.y_center = side;
+                n.add_compartment(c);
+            }
+            let mut gate = Opening::new("Затвор", Port::Compartment(0),
+                Port::Compartment(1),2.,1.18,OpeningKind::Door);
+            gate.xy = Some([0.,side]);
+            gate.span = 2.;
+            n.add_opening(gate);
+            let water = 0.6 * n.rho;
+            w.flooding = Some(n);
+            w.step();
+            let start = w.body.velocity.z;
+            w.flooding.as_mut().unwrap().openings[0].open = false;
+            for tick in 1..=24 {
+                let n = w.flooding.as_ref().unwrap();
+                assert!((w.loaded_mass().mass - w.mass.mass - water).abs() < 1e-8);
+                assert!((w.flood_water_force_torque().0.z + water * GRAVITY).abs() < 1e-8);
+                let (force, torque) = n.current_load_at(Vec3::zeros());
+                if feedback && tick == 1 {
+                    assert!(force.z > 0.);
+                    assert!((torque.x - side * force.z).abs() < 1e-8);
+                }
+                if n.landing_force() > 0. {
+                    if feedback {
+                        assert!(force.z < 0.);
+                        // На свободной барже крен уже дал поперечный поток.
+                        // Точный рычаг без качки проверяет отдельный эталон.
+                        println!("Борт {side}, сила {force:?}, момент {torque:?}");
+                        assert!((torque.x / force.z - side).abs() < 0.01);
+                    }
+                    return (start, w.body.angular_velocity.x);
+                }
+                w.step();
+            }
+            panic!("Удар не зарегистрирован");
+        };
+        let (start, right) = run(1.5,true);
+        let (without, passive) = run(1.5,false);
+        let (_, left) = run(-1.5,true);
+        assert!(start > without);
+        assert!((right + left).abs() < 1e-10);
+        assert!((right - passive).abs() > 1e-12);
     }
 
     fn side_hit_event(t: f64) -> ImpactEvent {

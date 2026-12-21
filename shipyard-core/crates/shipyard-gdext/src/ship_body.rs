@@ -1870,6 +1870,17 @@ impl ShipSim {
         PackedFloat64Array::from(&[b.before,b.received,b.discharged,b.pumped,b.after,b.residual()][..])
     }
 
+    /// Вода в полёте (м³), торможение на приёме (Н вниз), суммарная
+    /// поправка к весу от перемены импульса (Н вверх по нормали).
+    #[func]
+    fn falling_water_sample(&self) -> PackedFloat64Array {
+        let Some(net) = self.world.as_ref().and_then(|w| w.flooding.as_ref()) else {
+            return PackedFloat64Array::new();
+        };
+        let reaction = net.current_load_at(Default::default()).0.z;
+        PackedFloat64Array::from(&[net.airborne_volume(), net.landing_force(), reaction][..])
+    }
+
     #[func]
     fn opening_sample(&self, index: i64) -> PackedFloat64Array {
         self.world.as_ref().and_then(|w| w.flooding.as_ref())

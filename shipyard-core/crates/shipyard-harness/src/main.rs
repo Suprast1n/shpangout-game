@@ -611,6 +611,39 @@ fn main() {
         let mut n = basin(0.20, 0.38);
         n.run(1., dt);
         add("Трап", "Общее зеркало над уступом", "м³", n.compartments[0].water, 0.4, 1e-10);
+
+        // За один тик затвор пропускает порцию q·dt. Дальше свободное
+        // падение с высоты уступа, остановка без отскока на сухом полу.
+        let mut n = basin(0.30, 0.);
+        n.falling_streams = true;
+        n.current_feedback = true;
+        n.floor_posts = Some(vec![]);
+        n.openings[0].kind = OpeningKind::Door;
+        for c in &mut n.compartments {
+            c.y_center = 1.5;
+        }
+        n.openings[0].xy = Some([2., 1.5]);
+        n.step(dt);
+        n.openings[0].open = false;
+        let mass = n.rho * q * dt;
+        let flight = (2. * 0.18 / GRAVITY).sqrt();
+        let mut net_impulse = n.current_load_at(Default::default()).0.z * dt;
+        add("Падение", "Разгрузка при отрыве", "Н", net_impulse / dt, mass * GRAVITY, 1e-10);
+        add("Падение", "В воздухе до удара", "м³", n.airborne_volume(), q * dt, 1e-12);
+        let mut tick = 1;
+        while n.compartments[1].water == 0. && tick < 120 {
+            n.step(dt);
+            net_impulse += n.current_load_at(Default::default()).0.z * dt;
+            tick += 1;
+        }
+        let impact = mass * (2. * GRAVITY * 0.18).sqrt();
+        add("Падение", "Первый тик касания", "шаг", tick as f64, (flight / dt).ceil(), 0.);
+        add("Падение", "Импульс при посадке", "Н·с", n.landing_force() * dt, impact, 1e-10);
+        let arm = n.current_load_at(Default::default()).1.x * dt;
+        add("Падение", "Момент при посадке за тик", "Н·м·с", arm,
+            -1.5 * mass * GRAVITY * dt * (tick - 1) as f64, 1e-10);
+        add("Падение", "Поправка за весь полёт", "Н·с", net_impulse, 0., 1e-10);
+        add("Падение", "Объём на приёмнике", "м³", n.compartments[1].water, q * dt, 1e-12);
     }
 
     {

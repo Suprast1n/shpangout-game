@@ -142,6 +142,7 @@ impl FloodingNetwork {
             }
         }
         let steps = super::deck_flow::levels::compile(&mut net, hull, &mut geometry);
+        net.falling_streams = !net.flow_levels.is_empty();
         net.floor_posts = net.flow_floor.map(|z| super::deck_flow::layout::posts(hull, z));
         net.current_feedback = net.shallow_water || net.flow_floor.is_some();
         geometry.retain(|p| p.a[2] <= hull.depth() && p.b[2] >= hull.min_y());

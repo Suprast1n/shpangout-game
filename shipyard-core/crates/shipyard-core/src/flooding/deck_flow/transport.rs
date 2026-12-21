@@ -53,6 +53,11 @@ impl Floor {
             p += q;
             l += (t.center + Vec3::z() * (0.5 * w.v / t.area)).cross(&q);
         }
+        for f in &self.air {
+            let (q, r) = f.momentum();
+            p += q;
+            l += r;
+        }
         (p, l)
     }
 
@@ -84,11 +89,11 @@ impl Floor {
                 step = step.min(0.42 / rate);
                 live.push(i);
             }
-            if live.is_empty() {
+            if live.is_empty() && self.air.is_empty() {
                 break;
             }
             for &i in &live {
-                let t = &self.tiles[i];
+                let t = self.tiles[i];
                 let w = self.water[i];
                 let u = w.speed();
                 let h = w.v / t.area;
@@ -132,15 +137,31 @@ impl Floor {
                     }
                     let (q, p) = flux(l, r, wa.speed(), wb.speed(), axis, g);
                     let dv = scale * q;
-                    if bed.abs() > 1e-7 && dv != 0. {
+                    let (from, to) = if dv > 0. { (a, b) } else { (b, a) };
+                    let falling = net.falling_streams
+                        && bed * dv < 0.
+                        && self.launch(from, to, axis, dv.abs(), step, g);
+                    if !net.falling_streams && bed.abs() > 1e-7 && dv != 0. {
                         *self.falls.entry((a, b)).or_default() += dv / full_dt;
                     }
-                    delta[a].v -= dv;
-                    delta[b].v += dv;
+                    // На выпуске списываем только с донора. В приёмник объём
+                    // и горизонтальный импульс попадут один раз при касании.
+                    let give_a = !falling || from == a;
+                    let give_b = !falling || from == b;
+                    if give_a {
+                        delta[a].v -= dv;
+                    }
+                    if give_b {
+                        delta[b].v += dv;
+                    }
                     for k in 0..2 {
                         let hydro = if k == axis { 0.5 * g } else { 0. };
-                        delta[a].p[k] -= scale * (p[k] - hydro * l * l);
-                        delta[b].p[k] += scale * (p[k] - hydro * r * r);
+                        if give_a {
+                            delta[a].p[k] -= scale * (p[k] - hydro * l * l);
+                        }
+                        if give_b {
+                            delta[b].p[k] += scale * (p[k] - hydro * r * r);
+                        }
                     }
                     if let Some((index, direction)) = t.edge[dir] {
                         if dv != 0. {
@@ -149,6 +170,7 @@ impl Floor {
                     }
                 }
             }
+            self.drift(step, &mut delta);
             for (i, (w, d)) in self.water.iter_mut().zip(&mut delta).enumerate() {
                 if w.v == 0. && d.v == 0. && d.p == [0.; 2] {
                     continue;
@@ -168,6 +190,10 @@ impl Floor {
                 let drag = 1. + step * g * 0.011_f64.powi(2) * u[0].hypot(u[1]) / h.powf(4. / 3.);
                 w.p = w.p.map(|x| x / drag);
             }
+            if self.air.len() > super::MAX_TILES {
+                self.stopped = true;
+                break;
+            }
             left -= step;
         }
     }
@@ -180,7 +206,9 @@ impl FloodingNetwork {
         }
         let mut f = std::mem::take(&mut self.deck_flow);
         let before = f.momentum();
+        f.impact = 0.;
         f.transport(self, h, dt);
+        self.landing_n += f.impact * self.rho / dt;
         f.collect();
         if self.current_feedback {
             let after = f.momentum();
@@ -192,14 +220,10 @@ impl FloodingNetwork {
             let Some(p) = p else { continue };
             self.compartments[i].water = p.volume;
         }
-        if f.stopped {
-            f = Floor {
-                stopped: true,
-                ..Floor::default()
-            };
-            self.invalidate_surface_keys();
-        }
         self.deck_flow = f;
+        if self.deck_flow.stopped {
+            self.stop_floor(dt);
+        }
         self.refresh_surfaces();
     }
 }

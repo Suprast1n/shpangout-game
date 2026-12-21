@@ -1,5 +1,5 @@
 extends Node3D
-## Два уровня одной баржи. Меняем только начальную загрузку штатной сети.
+## Два уровня одной баржи. Физику и показания датчиков даёт ShipSim.
 const Grid := preload("res://scripts/bench/chunks.gd")
 var ship = ClassDB.instantiate("ShipSim")
 var water: MeshInstance3D
@@ -102,7 +102,15 @@ func refresh() -> void:
 	pause.text="Пауза" if running else "Пуск"
 	if controls.visible:
 		var v:=volumes()
+		var sample:=flight_sample()
 		report.text="%.2f с     Наверху %.1f л     На трапе %.1f л     Внизу %.1f л"%[ship.simulation_time()-1.,v[0],v[1],v[2]]
+		report.text+="\nВ полёте %.1f л     Удар %.2f кН     Реакция по Z %+.2f кН"%[sample[0]*1000.,sample[1]*0.001,sample[2]*0.001]
+
+func flight_sample() -> PackedFloat64Array:
+	# Этот же стенд запускается с архивным мостом для сравнения версий.
+	if not ship.has_method("falling_water_sample"):
+		return PackedFloat64Array([0.,0.,0.])
+	return ship.falling_water_sample()
 
 func volumes() -> Array:
 	var data: Dictionary=JSON.parse_string(ship.flooding_report())
@@ -113,6 +121,7 @@ func volumes() -> Array:
 		var liters:float=data.compartments[i].water_m3*1000.
 		v[0 if p.x>=1.199 else (1 if q.x> -1.199 else 2)]+=liters
 		v[3]+=liters
+	v[3]+=flight_sample()[0]*1000.
 	return v
 
 func _switch_view() -> void:

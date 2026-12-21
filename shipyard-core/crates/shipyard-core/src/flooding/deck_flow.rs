@@ -3,6 +3,7 @@
 use super::{hold, FloodingNetwork, OpeningKind, Port, Vec3, WaterSurface};
 pub(super) mod layout;
 pub(crate) mod levels;
+mod flight;
 mod mesh;
 mod transport;
 
@@ -80,6 +81,8 @@ pub(crate) struct Floor {
     managed: Vec<bool>,
     // Подписанный расход на гранях со скачком дна за текущий тик.
     falls: std::collections::BTreeMap<(usize, usize), f64>,
+    air: Vec<flight::Flight>,
+    impact: f64,
     wet: bool,
     stopped: bool,
 }
@@ -363,7 +366,7 @@ impl Floor {
         // Насос из общего запаса учтём при сведении баланса.
     }
     fn collect(&mut self) {
-        self.wet = false;
+        self.wet = !self.air.is_empty();
         for p in self.patches.iter_mut().flatten() {
             p.volume = 0.;
             p.p = [0.; 2];
@@ -387,6 +390,13 @@ impl Floor {
         }
     }
     pub(crate) fn hash_into(&self, mut mix: impl FnMut(u64)) {
+        if !self.air.is_empty() {
+            mix(0x464c49474854);
+            mix(self.air.len() as u64);
+            for f in &self.air {
+                f.hash(&mut mix);
+            }
+        }
         if self.stopped {
             mix(0x464c4f4f52);
         }
@@ -403,7 +413,7 @@ impl Floor {
 }
 
 impl FloodingNetwork {
-    pub(super) fn prepare_floor(&mut self) {
+    pub(super) fn prepare_floor(&mut self, dt: f64) {
         let Some(z) = self.flow_floor else { return };
         if !self.spatial || self.shallow_water || self.deck_flow.stopped {
             return;
@@ -420,13 +430,10 @@ impl FloodingNetwork {
                     .map_or(true, |o| !o.open || o.patch_factor != 1.)
             })
         {
-            self.deck_flow = Floor {
-                stopped: true,
-                ..Floor::default()
-            };
+            self.stop_floor(dt);
         }
     }
-    pub(super) fn sync_floor(&mut self) {
+    pub(super) fn sync_floor(&mut self, dt: f64) {
         let f = &mut self.deck_flow;
         if !f.active()
             || (!f.wet
@@ -463,11 +470,7 @@ impl FloodingNetwork {
             .zip(&f.tiles)
             .any(|(w, t)| w.v > t.area * self.compartments[t.owner].height)
         {
-            *f = Floor {
-                stopped: true,
-                ..Floor::default()
-            };
-            self.invalidate_surface_keys();
+            self.stop_floor(dt);
         }
     }
 }

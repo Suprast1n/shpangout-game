@@ -319,13 +319,14 @@ impl FloodingNetwork {
         assert!(dt > 0.0, "шаг должен быть положительным");
         self.balance = Default::default();
         self.current_load = Default::default();
+        self.landing_n = 0.;
         let mut events = Vec::new();
         if self.compartments.is_empty() {
             self.time += dt;
             return events;
         }
 
-        self.prepare_floor();
+        self.prepare_floor(dt);
         self.invalidate_surface_keys();
         self.advance_slosh(dt);
         for o in &mut self.openings {
@@ -371,7 +372,7 @@ impl FloodingNetwork {
         let mut h = dt / n_sub as f64;
 
         let start_water: Vec<f64> = self.compartments.iter().map(|c| c.water).collect();
-        self.balance.before = start_water.iter().sum();
+        self.balance.before = self.total_water();
         let power_factor = self.pump_power_factor();
         let pumps_off = !self.pumps.iter().any(|p| p.on);
 
@@ -456,7 +457,7 @@ impl FloodingNetwork {
                     self.balance.pumped += moved;
                 }
             }
-            self.sync_floor();
+            self.sync_floor(dt);
             self.refresh_surfaces();
             // 4. Проверка напора на переборки → деформация → срыв (каскад).
             for k in 0..self.bulkheads.len() {
