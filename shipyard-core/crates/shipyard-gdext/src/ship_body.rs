@@ -28,6 +28,17 @@ const ARRAY_INDEX: usize = 12;
 const ARRAY_MAX: usize = 13;
 const LIVE_FRAME_BUDGET: Duration = Duration::from_millis(6);
 
+// xyz — центр пробоины в Godot, w — поперечная координата листа под ним.
+// Отсеки, уровень и расход при проекции не меняются.
+fn projected_side(o: &shipyard_core::flooding::Opening, points: &[Vector4]) -> Option<f64> {
+    if points.is_empty() || o.kind != shipyard_core::flooding::OpeningKind::Breach {
+        return None;
+    }
+    let [x, y] = o.xy?;
+    points.iter().find(|p| p.x == x as f32 && p.y == o.z as f32 && p.z == -y as f32)
+        .map(|p| -f64::from(p.w))
+}
+
 #[derive(GodotClass)]
 #[class(base = Node3D)]
 pub struct ShipSim {
@@ -460,8 +471,13 @@ impl ShipSim {
     /// возвращает null. Вызов не изменяет мир и журнал повторов.
     #[func]
     fn flood_mesh(&self) -> Option<Gd<ArrayMesh>> {
+        self.flood_mesh_at(PackedVector4Array::new())
+    }
+
+    #[func]
+    fn flood_mesh_at(&self, points: PackedVector4Array) -> Option<Gd<ArrayMesh>> {
         let w = self.world.as_ref()?;
-        let data = w.flood_mesh_vertices()?;
+        let data = w.projected_flood_mesh(|o| projected_side(o, points.as_slice()))?;
         if data.is_empty() {
             return None;
         }
@@ -1861,13 +1877,43 @@ impl ShipSim {
             .map_or_else(PackedFloat64Array::new, |v| PackedFloat64Array::from(&v[..]))
     }
 
+    /// Бортовые пробоины для отрисовки, в том числе сухие и заделанные.
+    /// На каждую две записи: центр в локальной СК Godot и исходная площадь,
+    /// затем высота, доля оставшегося просвета, индекс и резерв.
+    #[func]
+    fn side_breach_marks(&self) -> PackedVector4Array {
+        use shipyard_core::flooding::{OpeningKind, Port};
+        let mut marks = PackedVector4Array::new();
+        if let Some(net) = self.world.as_ref().and_then(|w| w.flooding.as_ref()) {
+            for (index, o) in net.openings.iter().enumerate() {
+                if o.kind != OpeningKind::Breach || o.xy.is_none() || o.area <= 0.0
+                    || !matches!((o.a, o.b), (Port::Sea, Port::Compartment(_)) | (Port::Compartment(_), Port::Sea))
+                {
+                    continue;
+                }
+                let p = net.opening_center(o);
+                marks.push(Vector4::new(p.x as f32, p.z as f32, -p.y as f32, o.area as f32));
+                marks.push(Vector4::new(o.span as f32, o.patch_factor as f32, index as f32, 0.0));
+            }
+        }
+        marks
+    }
+
     /// Точки падения в трюм и расход. Оставляем восемь самых сильных струй.
     #[func]
     fn flood_impacts(&self) -> PackedVector4Array {
+        self.flood_impacts_at(PackedVector4Array::new())
+    }
+
+    #[func]
+    fn flood_impacts_at(&self, points: PackedVector4Array) -> PackedVector4Array {
         let mut hits = [Vector4::ZERO; 8];
         if let Some(n) = self.world.as_ref().and_then(|w| w.flooding.as_ref()) {
-            n.visit_streams(|_, jet| {
-                let Some(j) = jet.filter(|j| !j.outside) else {return};
+            n.visit_streams(|o, jet| {
+                let Some(mut j) = jet.filter(|j| !j.outside) else {return};
+                if let Some(y) = projected_side(o, points.as_slice()) {
+                    j.lip.y = y;
+                }
                 let p = j.landing();
                 let mut hit = Vector4::new(p.x as f32,p.z as f32,-p.y as f32,j.flow.abs() as f32);
                 for slot in &mut hits {

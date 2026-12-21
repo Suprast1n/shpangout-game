@@ -155,12 +155,19 @@ impl ShipWorld {
 
     /// Длина струи за бортом до встречи с видимой волной в момент отрисовки.
     pub fn flood_mesh_vertices(&self) -> Option<Vec<crate::flooding::WaterVertex>> {
+        self.projected_flood_mesh(|_| None)
+    }
+
+    pub fn projected_flood_mesh(
+        &self,
+        side_y: impl Fn(&crate::flooding::Opening) -> Option<f64>,
+    ) -> Option<Vec<crate::flooding::WaterVertex>> {
         let net = self.flooding.as_ref()?;
         let origin = self.origin_world();
-        Some(net.water_triangles_at(Some(|p: Vec3| {
+        Some(net.projected_triangles(Some(|p: Vec3| {
             let world = origin + self.body.orientation.transform_vector(&p);
             world.z - self.water_level - self.surface_at(world.x, world.y, self.clock.time())
-        })))
+        }), side_y))
     }
 
     pub fn local_height(&self, x: f64, y: f64) -> f64 {

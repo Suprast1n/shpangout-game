@@ -457,6 +457,8 @@ func _flood_breach(cell: int, area: float, z: float) -> int:
 		var span := minf(sqrt(area),2.0*minf(z-a.y,b.y-z))
 		var k: int = ship.make_side_breach(cell,area,z,maxf(0.0,span),a.z+b.z>=0.)
 		if k >= 0:
+			# Вырез должен появиться и при пробитии на паузе.
+			inside.refresh(true)
 			return k
 	return ship.make_breach(cell,area,z)
 
@@ -1180,6 +1182,12 @@ func _rebuild_opening_rows(openings: Array) -> void:
 			row.add_child(name_l)
 			row.add_child(st)
 			row.add_child(patch)
+			if free_sail:
+				btn = Button.new()
+				btn.text = "Заделать"
+				btn.tooltip_text = "Полностью перекрыть пробоину после установки пластыря (60 с)"
+				btn.pressed.connect(_seal_breach.bind(idx))
+				row.add_child(btn)
 		elif kind in ["door", "hatch", "valve", "vent"] or o.get("operable",false):
 			btn = Button.new()
 			btn.pressed.connect(_on_opening.bind(idx, kind, bool(o.get("open", false))))
@@ -1223,6 +1231,10 @@ func _on_opening(idx: int, kind: String, open_now: bool) -> void:
 
 func _on_pump(idx: int, on_now: bool) -> void:
 	if not ship.order_pump(idx, not on_now, -1.0):
+		push_warning("Приказ: " + ship.last_error())
+
+func _seal_breach(idx: int) -> void:
+	if not ship.order_patch(idx, 0.0, -1.0):
 		push_warning("Приказ: " + ship.last_error())
 
 func _on_patch(idx: int, factor_now: float) -> void:
@@ -1442,6 +1454,8 @@ func _update_dcc(s: Dictionary) -> void:
 			row["state"].text = "заделана" if pf <= 0.0 else ("×%.2f" % pf if pf < 1.0 else "открыта")
 			row["patch"].text = "Снять пластырь" if pf < 1.0 else "Пластырь ×0.3"
 			_rebind(row["patch"].pressed, _on_patch.bind(idx, pf))
+			if row["button"]:
+				row["button"].visible = pf > 0.0
 		elif row["kind"] in ["door", "hatch", "valve", "vent"] or o.get("operable",false):
 			row["state"].text = "открыта" if is_open else "закрыта"
 			match o.get("door_status"):

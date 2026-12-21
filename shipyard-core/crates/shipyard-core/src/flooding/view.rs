@@ -25,6 +25,15 @@ impl FloodingNetwork {
 
     /// Знаковое расстояние до внешней поверхности по мировой вертикали.
     pub fn water_triangles_at(&self, sea: Option<impl Fn(Vec3) -> f64>) -> Vec<WaterVertex> {
+        self.projected_triangles(sea, |_| None)
+    }
+
+    /// Совмещаем только меш свободной струи с листом на границе расчётной ячейки.
+    pub(crate) fn projected_triangles(
+        &self,
+        sea: Option<impl Fn(Vec3) -> f64>,
+        side_y: impl Fn(&Opening) -> Option<f64>,
+    ) -> Vec<WaterVertex> {
         let mut out = Vec::new();
         let sheets = self.sheets();
         for (i, c) in self.compartments.iter().enumerate() {
@@ -49,6 +58,9 @@ impl FloodingNetwork {
         }
         self.visit_streams(|o, jet| {
             if let Some(mut j) = jet {
+                if let Some(y) = side_y(o) {
+                    j.lip.y = y;
+                }
                 if let Some(distance) = sea.as_ref().filter(|_| j.outside) {
                     j.meet_sea(distance);
                 }

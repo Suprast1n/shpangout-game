@@ -21,7 +21,7 @@ void vertex() {
 		// Небольшие неровности едут с потоком. У горловины радиус задан сечением.
 		float wave = sin(31.41593*UV.y + 44.0*(UV.x-sim_time));
 		float edge = cos(50.26548*UV.y - 61.0*(UV.x-sim_time));
-		VERTEX += NORMAL*(wave+edge)*smoothstep(0.0,0.28,UV.x)*0.008;
+		VERTEX += NORMAL*(wave+edge)*smoothstep(0.0,0.15,UV.x)*0.007;
 	}
 	local = VERTEX;
 	roof = step(0.999,NORMAL.y);
@@ -53,26 +53,36 @@ void fragment() {
 		vec2 q = vec2(UV.y*42.0,UV.x*5.0-sim_time*9.0);
 		float edge = noise2(q)*0.6+noise2(q*2.9)*0.4;
 		if (UV.x>0.46+edge*0.57) { discard; }
-		float spray = smoothstep(0.18,0.72,edge+0.2-0.60*UV.x);
-		ALBEDO = mix(vec3(0.045,0.112,0.125),vec3(0.59,0.74,0.76),spray);
-		ROUGHNESS = 0.29;
+		float spray = smoothstep(0.16,0.66,edge+0.25-0.52*UV.x);
+		ALBEDO = mix(vec3(0.04,0.11,0.12),vec3(0.31,0.36,0.38),spray);
+		// В тени трюма взвесь продолжает рассеивать свет из проёма.
+		EMISSION = mix(vec3(0.085,0.23,0.28),vec3(0.59,0.71,0.75),spray);
+		SPECULAR = 0.18;
+		ROUGHNESS = 0.43;
 	} else if (jet) {
 		float s = UV.y - (UV.y >= 11.5 ? 12.0 : 10.0);
-		vec2 q = vec2(s*42.0,(UV.x-sim_time)*15.0);
+		vec2 q = vec2(s*42.0,(UV.x-sim_time)*29.0);
+		q.x += 1.8*noise2(q*vec2(0.21,0.56));
 		float strands = noise2(q)*0.68 + noise2(q*vec2(2.4,3.8))*0.32;
-		float spray = smoothstep(0.28,0.89,strands+0.30*UV.x);
+		float spray = smoothstep(0.34,0.86,strands+0.8*UV.x);
 		float edge = 1.0-abs(dot(NORMAL,VIEW));
 		NORMAL = normalize(NORMAL+(along_x*0.43+along_z*0.25)*(strands-0.5));
-		ALBEDO = mix(vec3(0.065,0.19,0.20),vec3(0.58,0.70,0.73),spray);
+		// Светлая каёмка и пузырьки на неоднородной струе. Глубина за
+		// отверстием может быть пустой, тогда остаётся рассеянный свет.
+		float aeration = clamp(spray*0.8+edge*edge*0.45,0.0,1.0);
+		vec3 light = mix(vec3(0.07,0.22,0.27),vec3(0.58,0.73,0.80),aeration);
+		ALBEDO = light*0.32;
+		EMISSION = light;
+		SPECULAR = 0.17;
 #ifdef HOLD_REFRACTION
 		// В просветах струи видна стенка за ней. Небо в буфере без глубины отбрасываем.
 		vec2 uv = SCREEN_UV + NORMAL.xy*(0.007+strands*0.012);
 		float raw = textureLod(hold_z,uv,0.0).r;
-		float scatter = clamp(0.28 + 0.65*spray + 0.14*edge,0.0,1.0);
+		float scatter = 0.78 + 0.22*aeration;
 		if (raw > 0.000001 && surface_only) {
 			vec3 hit = sea_view_position(uv,raw,INV_PROJECTION_MATRIX);
 			if (hit.z < VERTEX.z) {
-				EMISSION = textureLod(hold_scene,uv,0.0).rgb*(1.0-scatter)*exp(-WATER_SIGMA*0.3);
+				EMISSION = mix(textureLod(hold_scene,uv,0.0).rgb*exp(-WATER_SIGMA*0.3),light,scatter);
 				ALBEDO *= scatter;
 			}
 		}

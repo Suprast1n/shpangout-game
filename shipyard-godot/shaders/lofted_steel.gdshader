@@ -1,5 +1,6 @@
 shader_type spatial;
 render_mode cull_disabled;
+#include "res://shaders/side_breaches.gdshaderinc"
 #include "res://shaders/riveted_plating.gdshaderinc"
 uniform bool custom_paint = false;
 // Presentation only: atmosphere does not modify the hull or its waterline.
@@ -22,6 +23,7 @@ void vertex() {
 	}
 }
 void fragment() {
+	if (cut_side(vec3(local_point.x,local_point.z,-local_point.y))) { discard; }
 	vec3 base = FRONT_FACING ? vec3(0.05286,0.06125,0.07036) : vec3(0.19,0.23,0.26);
 	if (custom_paint && FRONT_FACING) {
 		base = local_point.z < hull_paint_line ? hull_lower.rgb : hull_upper.rgb;

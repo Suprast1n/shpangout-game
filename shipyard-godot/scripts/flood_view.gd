@@ -21,6 +21,8 @@ var strength_visible := false
 var _onboard := false
 var _outside_surface := false
 var trial
+const BreachView := preload("res://scripts/side_breaches.gd")
+var breaches: BreachView
 
 func setup(scene, panels: Array) -> void:
 	trial=scene
@@ -31,6 +33,10 @@ func setup(scene, panels: Array) -> void:
 	material_override=water
 	original=trial.hull.material_override
 	shell_material.shader=SHELL_SHADER
+	if trial.skin_steel:
+		breaches=BreachView.new()
+		add_child(breaches)
+		breaches.setup(trial.hull,shell_material)
 	painted.shader=SHELL_SHADER
 	painted.set_shader_parameter("painted",true)
 	shell_material.set_shader_parameter("opacity",0.2)
@@ -110,6 +116,8 @@ func _sync_mode() -> void:
 		refresh(true)
 
 func clear_view() -> void:
+	if breaches:
+		breaches.sync(PackedVector4Array())
 	_outside_surface=false
 	button.button_pressed=false
 	button.disabled=true
@@ -154,11 +162,14 @@ func refresh(force := false) -> void:
 	var interval := 4 if _onboard or button.button_pressed else 12
 	if not force and tick-last_tick<interval and tick>=last_tick:
 		return
+	if breaches and breaches.sync(trial.ship.side_breach_marks()):
+		last_tick=-1
 	if tick!=last_tick or button.button_pressed:
 		var volume: float = trial.ship.flood_volume_m3()
 		if tick!=last_tick:
-			mesh=trial.ship.flood_mesh() if volume>0.00000001 else null
-			water.set_shader_parameter("impacts",trial.ship.flood_impacts())
+			var points := breaches.projections if breaches else PackedVector4Array()
+			mesh=trial.ship.flood_mesh_at(points) if volume>0.00000001 else null
+			water.set_shader_parameter("impacts",trial.ship.flood_impacts_at(points))
 			last_tick=tick
 		if button.button_pressed:
 			gauge.text="%02d:%04.1f    ·    %.3f м³" % [floori(seconds/60.0),fmod(seconds,60.0),volume]
