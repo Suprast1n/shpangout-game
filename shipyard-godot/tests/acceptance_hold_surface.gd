@@ -2,6 +2,7 @@ extends "res://tests/acceptance_cargo_breach.gd"
 ## Камера внутри настоящего рейса. Режим bench не читает пиксели с GPU.
 var mode := OS.get_environment("HOLD_VIEW")
 var max_error := 0.0
+var dynamic := false
 var max_depth := 0.0
 var frame_index := 0
 
@@ -29,7 +30,7 @@ func run_case() -> void:
 func benchmark() -> void:
 	trial._set_weather(18.,90.,42)
 	ship.advance_ticks(112)
-	aim(1.25,1.18)
+	aim(5.,2.4)
 	var times := []
 	await RenderingServer.frame_post_draw
 	for i in 60:
@@ -52,17 +53,17 @@ func record() -> void:
 	trial._set_weather(18.,90.,42)
 	if mode=="long":
 		for tick in range(5220,5501,10):
-			await capture(tick,1.25,1.28)
+			await capture(tick,5.0,2.4)
 		check(ship.flood_volume_m3()>0.45,"Продолжительный приток")
 	else:
 		if filming:
 			for tick in range(245,356,5):
 				await capture(tick,5.,1.0)
 			for tick in range(375,586,7):
-				await capture(tick,1.25,1.28)
+				await capture(tick,5.0,2.4)
 		else:
 			await capture(255,5.,1.)
-			await capture(465,1.25,1.28)
+			await capture(465,5.0,2.4)
 		if filming:
 			for tick in range(1070,1215,5):
 				await capture(tick,5.,1.0)
@@ -78,7 +79,7 @@ func record() -> void:
 		check(trial.inside.hold.echoes.is_empty() and absf(ship.flood_volume_m3()-volume)<1e-7,"Рябь затухла, объём сохранён")
 		ship.advance_ticks(2040-ship.tick())
 	print("HOLD VIEW ",ship.state_hash()," max_dy ",max_error," max_depth ",max_depth)
-	check(max_error<0.00002,"Горизонтальность относительно мира")
+	check(dynamic and max_depth>0.0 and max_error<0.00002,"Динамическое зеркало и горизонт в покое")
 
 func capture(tick: int, x: float, distance: float) -> void:
 	if tick>ship.tick():
@@ -92,11 +93,12 @@ func capture(tick: int, x: float, distance: float) -> void:
 		var points: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
 		var uv: PackedVector2Array = a[Mesh.ARRAY_TEX_UV]
 		for k in range(0,points.size(),3):
-			if uv[k].y not in [1.0,1.125] or absf(points[k].y-uv[k].x-4.86)>0.0001:
+			if uv[k].y not in [1.0,1.125,1.25] or absf(points[k].y-uv[k].x-4.86)>0.0001:
 				continue
+			dynamic = dynamic or uv[k].y==1.25
 			var h: float = trial.hull.to_global(points[k]).y
 			for i in range(k,k+3):
-				# 1.125 — переход между напорами. У него есть уклон по течению.
+				# Проверяем горизонт только для покоя. Динамический слой имеет уклон.
 				if uv[k].y==1.0:
 					max_error = maxf(max_error,absf(trial.hull.to_global(points[i]).y-h))
 				max_depth = maxf(max_depth,uv[i].x)
@@ -118,30 +120,29 @@ func capture(tick: int, x: float, distance: float) -> void:
 ## Независимо интегрируем видимую толщину над проекцией каждого треугольника.
 ## Сравнение с отчётом Rust до обрезки обшивкой, допуск 0,001 л.
 func check_low_side(points: PackedVector3Array, uv: PackedVector2Array) -> void:
-	var volume := [0.0,0.0]
+	var source := 0.0
+	var total := 0.0
 	var peak := 0.0
 	var dry_side := 0.0
 	for k in range(0,points.size(),3):
-		if uv[k].y not in [1.0,1.125] or absf(points[k].y-uv[k].x-4.86)>0.0001:
+		if uv[k].y not in [1.0,1.125,1.25] or absf(points[k].y-uv[k].x-4.86)>0.0001:
 			continue
 		var p := points[k]
 		var q := points[k+1]
 		var r := points[k+2]
 		var center := (p+q+r)/3.0
-		if center.x<=-13.0 or center.x>=10.0:
-			continue
 		var area := absf((q-p).cross(r-p).y)*0.5
 		var v := area*(uv[k].x+uv[k+1].x+uv[k+2].x)/3.0
-		if center.z<=6.0:
+		total+=v
+		if center.z<0.0:
 			dry_side += v
-			continue
-		volume[int(center.x>0.0)]+=v
+		if center.x>0.0 and center.x<10.0 and center.z>6.0:
+			source+=v
 		peak = maxf(peak,maxf(uv[k].x,maxf(uv[k+1].x,uv[k+2].x)))
 	var report: Dictionary = JSON.parse_string(ship.flooding_report())
-	for i in 2:
-		var cell: int = [332,382][i]
-		var expected: float = report.compartments[cell].water_m3
-		print("HOLD VOLUME ",cell+1," mesh ",volume[i]," Rust ",expected)
-		check(expected>0.005 and absf(volume[i]-expected)<0.000001,"Объём №%d"%(cell+1))
+	var expected: float = report.compartments[382].water_m3
+	print("HOLD SOURCE ",source," Rust ",expected," TOTAL ",total," Rust ",ship.flood_volume_m3())
+	check(expected>0.005 and absf(source-expected)<0.000001,"Объём №383")
+	check(absf(total-ship.flood_volume_m3())<0.000001,"Объём всего слоя до маски обшивки")
 	print("HOLD LOW ",peak," other ",dry_side)
 	check(dry_side<0.000001 and peak>0.0,"Вода скопилась у низкого борта")

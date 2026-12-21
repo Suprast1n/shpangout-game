@@ -7,7 +7,7 @@ pub struct WaterVertex {
     pub position: Vec3,
     pub normal: Vec3,
     /// Для объёма — глубина под зеркалом (стенка) либо высота над полом
-    /// (зеркало); второй компонент — тип (0 стенка, 1 зеркало, 1.125 переход в трюме).
+    /// (зеркало); второй компонент — тип (0 стенка, 1 зеркало, 1.125 переход, 1.25 мелкая вода).
     /// Для струи — путь вдоль потока и 2..3 поперёк него.
     /// Метка +4: палубная вода над пределами гидростатической оболочки.
     /// 8..9 — сток за борт, UV.x — относительный путь струи 0..1.
@@ -37,9 +37,12 @@ impl FloodingNetwork {
     ) -> Vec<WaterVertex> {
         let mut out = Vec::new();
         let sheets = self.sheets();
-        let pool = hold.map(|(floor, up)| super::hold::Hold::new(self, floor, up));
+        self.deck_flow.draw(&mut out, self.up);
+        let pool = hold
+            .filter(|_| !self.deck_flow.active())
+            .map(|(floor, up)| super::hold::Hold::new(self, floor, up));
         for (i, c) in self.compartments.iter().enumerate() {
-            if c.water > 0. {
+            if c.water > 0. && !self.deck_flow.contains(i) {
                 let start = out.len();
                 // В грузовом трюме показываем горизонтальное зеркало. Берём
                 // фактический запас ячейки и штатный расчёт уровня с мировой
@@ -68,7 +71,7 @@ impl FloodingNetwork {
             }
         }
         self.indexed_streams(|index, o, jet| {
-            if pool.as_ref().is_some_and(|p| p.joined(index)) {
+            if self.deck_flow.handles(index) || pool.as_ref().is_some_and(|p| p.joined(index)) {
                 return;
             }
             if let Some(mut j) = jet {

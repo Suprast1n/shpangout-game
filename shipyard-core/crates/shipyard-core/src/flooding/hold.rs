@@ -12,13 +12,13 @@ const EDGES: [[usize; 4]; 4] = [
     [12, 8, 4, 0],
 ];
 
-struct Join {
-    ids: [usize; 2],
-    sides: [usize; 2],
-    widths: [f64; 2],
+pub(super) struct Join {
+    pub ids: [usize; 2],
+    pub sides: [usize; 2],
+    pub widths: [f64; 2],
 }
 
-fn join(net: &FloodingNetwork, o: &Opening, floor: f64, up: Vec3) -> Option<Join> {
+pub(super) fn floor_link(net: &FloodingNetwork, o: &Opening, floor: f64) -> Option<Join> {
     let (Port::Compartment(a), Port::Compartment(b)) = (o.a, o.b) else {
         return None;
     };
@@ -32,7 +32,6 @@ fn join(net: &FloodingNetwork, o: &Opening, floor: f64, up: Vec3) -> Option<Join
     let close = |x: f64, y: f64| (x - y).abs() < 1e-7;
     let (p, q) = (&net.compartments[a], &net.compartments[b]);
     if !close(o.z - o.span * 0.5, floor)
-        || (p.water <= 0. && q.water <= 0.)
         || [p, q]
             .iter()
             .any(|c| c.weather_deck || !close(c.base_z, floor) || c.free_volume() <= 1e-10)
@@ -73,17 +72,32 @@ fn join(net: &FloodingNetwork, o: &Opening, floor: f64, up: Vec3) -> Option<Join
         if w + 1e-7 < c.breadth || (o.kind == OpeningKind::Door && !close(w, c.breadth)) {
             return None;
         }
-        let lintel = up.dot(&Vec3::new(x, y, floor + o.span))
-            - 0.5 * width * up[usize::from(across_x)].abs();
-        if c.water > 0. && c.water_surface(up).elevation >= lintel {
-            return None;
-        }
     }
     Some(Join {
         ids: [a, b],
         sides,
         widths,
     })
+}
+
+fn join(net: &FloodingNetwork, o: &Opening, floor: f64, up: Vec3) -> Option<Join> {
+    let link = floor_link(net, o, floor)?;
+    let [a, b] = link.ids;
+    let (p, q) = (&net.compartments[a], &net.compartments[b]);
+    if p.water <= 0. && q.water <= 0. {
+        return None;
+    }
+    let [x, y] = o.xy?;
+    let width = o.effective_area() / o.span;
+    let across_x = link.sides[0] % 2 == 1;
+    for c in [p, q] {
+        let lintel = up.dot(&Vec3::new(x, y, floor + o.span))
+            - 0.5 * width * up[usize::from(across_x)].abs();
+        if c.water > 0. && c.water_surface(up).elevation >= lintel {
+            return None;
+        }
+    }
+    Some(link)
 }
 
 #[derive(Default, Clone, Copy)]

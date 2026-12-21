@@ -62,6 +62,9 @@ impl FloodingNetwork {
         if v <= 1e-10 {
             return [0.; 2];
         }
+        if let Some(u) = self.deck_flow.current(i) {
+            return u;
+        }
         self.momentum
             .get(i)
             .copied()

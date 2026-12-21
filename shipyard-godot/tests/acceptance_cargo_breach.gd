@@ -80,7 +80,8 @@ func run_case() -> void:
 	await sample(255)
 	check(absf(ship.opening_sample(opening)[0]-0.051471)<0.00001,"Расход в первой волне")
 	var jet: Vector4 = ship.flood_impacts_at(trial.inside.breaches.projections)[0]
-	check(jet.w>0.05 and jet.z<anchor.z and absf(jet.z-7.72817)<0.001,"Струя падает в трюм от листа")
+	print("IMPACT ",jet," anchor ",anchor)
+	check(is_equal_approx(jet.w,ship.opening_sample(opening)[0]) and jet.y<anchor.y and jet.z<anchor.z and absf(jet.z-7.76372)<0.001,"Струя падает в трюм от листа")
 	if not directory.is_empty():
 		for t in [267,279,291,303,315,327,339,351,375,410]:
 			await sample(t)
@@ -91,7 +92,7 @@ func run_case() -> void:
 			await sample(t)
 	await sample(1215)
 	var volume: float = ship.flood_volume_m3()
-	check(absf(volume-0.066390)<0.000001 and ship.opening_sample(opening)[0]>0.03,"Вторая волна перед заделкой")
+	check(absf(volume-0.066216)<0.000001 and ship.opening_sample(opening)[0]>0.03,"Вторая волна перед заделкой")
 	if OS.get_environment("CARGO_SEAL_UI")=="1":
 		# Штатная задержка бригады. Пластыря не должно быть до исполнения.
 		trial._update_hud()

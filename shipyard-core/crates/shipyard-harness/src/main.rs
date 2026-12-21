@@ -482,6 +482,67 @@ fn main() {
     }
 
     {
+        // Прорыв плотины на сухой горизонтальный настил. В сечении затвора
+        // h*=4h/9, u*=2sqrt(gh)/3 по Риттеру. На первом шаге фронт ещё
+        // не влияет на соседние границы. Измеряем по фактической прибавке.
+        for axis in 0..2 {
+            let mut n = FloodingNetwork::new(0.);
+            n.spatial = true;
+            n.flow_floor = Some(0.);
+            for i in 0..2 {
+                let mut c = Compartment::new("Настил", 2., 2., 0., 2.);
+                if axis == 0 {
+                    c.x_start = 2. * i as f64;
+                } else {
+                    c.y_center = 2. * i as f64;
+                }
+                if i == 0 {
+                    c.water = 1.6;
+                }
+                n.add_compartment(c);
+            }
+            let mut o = Opening::new(
+                "Затвор",
+                Port::Compartment(0),
+                Port::Compartment(1),
+                4.,
+                1.,
+                OpeningKind::Passage,
+            );
+            o.span = 2.;
+            o.xy = Some(if axis == 0 { [2., 0.] } else { [1., 1.] });
+            n.add_opening(o);
+            n.step(1. / 120.);
+            let expected = 2. * (4. * 0.4 / 9.) * (2. * (GRAVITY * 0.4).sqrt() / 3.);
+            add(
+                "Настил",
+                if axis == 0 {
+                    "Риттер вдоль"
+                } else {
+                    "Риттер поперёк"
+                },
+                "м³/с",
+                n.compartments[1].water * 120.,
+                expected,
+                1e-10,
+            );
+            n.run(1., 1. / 120.);
+            add(
+                "Настил",
+                if axis == 0 {
+                    "Баланс вдоль"
+                } else {
+                    "Баланс поперёк"
+                },
+                "м³",
+                n.total_water(),
+                1.6,
+                1e-10,
+            );
+        }
+    }
+
+    {
         // Малое возмущение распадается на две волны. В бассейне длиной
         // 20 м правая половина проходит ct, после отражения — 20−ct.
         let dx = 0.125;

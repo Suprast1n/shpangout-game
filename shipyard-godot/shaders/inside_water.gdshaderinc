@@ -115,7 +115,7 @@ void fragment() {
 #ifdef HOLD_REFRACTION
 	} else if (kind>0.5 && !weather_deck && abs(local.y-UV.x-hold_base)<0.001) {
 		// Только верхние треугольники трюма. Глубина от Rust в метрах.
-		if (UV.x<=0.0 || !loft_contains(vec3(local.x,hold_base,local.z))) { discard; }
+		if (UV.x<=0.0 || (kind>1.2 && UV.x<0.00005) || !loft_contains(vec3(local.x,hold_base,local.z))) { discard; }
 		vec2 p = local.xz;
 		float t = sim_time;
 		vec4 rings = hold_rings(p,t);
@@ -148,6 +148,14 @@ void fragment() {
 		vec4 reflected = hold_reflection(hold_z,hold_scene,VERTEX,reflect(-VIEW,NORMAL),PROJECTION_MATRIX,
 			INV_PROJECTION_MATRIX,transpose(mat3(along_x,cross(along_z,along_x),along_z)),local);
 		float line = 1.0-smoothstep(0.0,max(0.0002,2.1*fwidth(UV.x)),UV.x);
+		// В движущейся плёнке субмиллиметровая глубина постепенно
+		// открывает настил. Микроскопический хвост не даёт белую полосу.
+		float cover = kind>1.2 ? smoothstep(0.00003,0.0016,UV.x) : 1.0;
+		if (kind>1.2) {
+			float coverage = smoothstep(0.00005,0.00032,UV.x);
+			if (coverage<hash2(floor(p*800.0))) { discard; }
+			line = 0.09*4.0*cover*(1.0-cover);
+		}
 		vec3 sheen = vec3(0.016,0.043,0.049)*(0.71+0.42*waves.x+0.47*fresnel);
 		if (OUTPUT_IS_SRGB) { sheen = sqrt(sheen); }
 		vec3 transmitted = floor_light*transmission*vec3(0.40,0.57,0.60);
@@ -156,6 +164,12 @@ void fragment() {
 		ALBEDO += vec3(0.40,0.44,0.45)*(line+0.62*rings.w);
 		ROUGHNESS = 0.11+0.06*abs(waves.x);
 		SPECULAR = 0.36;
+		if (kind>1.2) {
+			EMISSION = mix(textureLod(hold_scene,SCREEN_UV,0.0).rgb,EMISSION,cover);
+			ALBEDO *= cover;
+			SPECULAR *= cover;
+			ROUGHNESS = mix(0.7,ROUGHNESS,cover);
+		}
 #endif
 	} else if (kind > 0.5) {
 		// Сухая часть сетки не должна перекрывать палубу.

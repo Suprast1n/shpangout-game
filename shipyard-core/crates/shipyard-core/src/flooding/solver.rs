@@ -160,6 +160,11 @@ impl FloodingNetwork {
             Port::Sea => f64::INFINITY,
             Port::Compartment(i) if self.spatial => {
                 let c = &self.compartments[i];
+                if z.is_finite() {
+                    if let Some(v) = self.deck_flow.available(i, at, z, self.up) {
+                        return v;
+                    }
+                }
                 (c.water - c.below(self.surface_normal(i), z + self.plane_offset(i, at))).max(0.)
             }
             Port::Compartment(i) => self.compartments[i].water_above(z),
@@ -221,6 +226,8 @@ impl FloodingNetwork {
                 }
             }
         }
+        self.deck_flow
+            .remove(if dv > 0. { a } else { b }, at, dv.abs(), z.is_finite());
         match a {
             Port::Compartment(i) => self.compartments[i].water -= dv,
             Port::Sea => {}
@@ -257,6 +264,15 @@ impl FloodingNetwork {
     ) -> f64 {
         let OpeningTransfer { a, b, q, dv, sill, center } = plan;
         let moved = self.transfer(a, b, dv, sill, center);
+        if moved != 0. && self.deck_flow.wettable(if moved > 0. { b } else { a }) {
+            let mut o = self.openings[k].clone();
+            o.moved = moved / h;
+            let (at, u) = self.jet(&o).map_or((center, Vec3::zeros()), |j| {
+                (j.landing(), j.velocity + j.gravity * j.seconds)
+            });
+            self.deck_flow
+                .add(if moved > 0. { b } else { a }, at, u, moved.abs());
+        }
         let moved = if moved == 0. && self.spatial {
             overflow_paths.map_or(0., |paths| self.overflow(k, q, h, dt, paths))
         } else {
@@ -308,6 +324,7 @@ impl FloodingNetwork {
             return events;
         }
 
+        self.prepare_floor();
         self.invalidate_surface_keys();
         self.advance_slosh(dt);
         for o in &mut self.openings {
@@ -329,7 +346,7 @@ impl FloodingNetwork {
         let mut overflow_paths = None;
         let mut max_q: f64 = 0.0;
         for (k, o) in self.openings.iter().enumerate() {
-            if !grid.handles(k) {
+            if !grid.handles(k) && !self.deck_flow.handles(k) {
                 max_q = max_q.max(self.hydraulic_flow(o).abs());
             }
         }
@@ -373,10 +390,11 @@ impl FloodingNetwork {
             sub += 1;
             remaining -= 1;
             grid.advance(self, h, dt);
-            let mut quiet = grid.is_empty() && pumps_off;
+            self.advance_floor(h, dt);
+            let mut quiet = grid.is_empty() && pumps_off && !self.deck_flow.wet();
             // 1. Потоки через отверстия (порядок фиксирован → детерминизм).
             for k in 0..self.openings.len() {
-                if grid.handles(k) {
+                if grid.handles(k) || self.deck_flow.handles(k) {
                     continue;
                 }
                 let moved = if self.openings[k].has_door_seal() {
@@ -437,6 +455,7 @@ impl FloodingNetwork {
                     self.balance.pumped += moved;
                 }
             }
+            self.sync_floor();
             self.refresh_surfaces();
             // 4. Проверка напора на переборки → деформация → срыв (каскад).
             for k in 0..self.bulkheads.len() {

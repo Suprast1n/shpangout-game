@@ -223,7 +223,14 @@ impl FloodingNetwork {
         };
         let flying = |t| {
             let p = jet.point(t);
-            normal.dot(&p) > level
+            let above = if outside {
+                normal.dot(&p) > level
+            } else {
+                self.deck_flow
+                    .level(i, p, self.up)
+                    .map_or_else(|| normal.dot(&p) > level, |z| self.up.dot(&p) > z)
+            };
+            above
                 && (outside
                     || (p.z > c.base_z
                         && p.x >= c.x_start

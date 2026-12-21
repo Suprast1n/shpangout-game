@@ -14,6 +14,7 @@
 mod air;
 mod build;
 mod doors;
+mod deck_flow;
 mod weather_deck;
 pub use doors::DoorSeal;
 mod hold;
@@ -504,6 +505,11 @@ pub struct FloodingNetwork {
     /// Включается для новых сборок. Старые ленты сохраняют прежние проходы.
     #[serde(default)]
     pub shallow_water: bool,
+    /// Отметка открытого настила новых рейсов. Отсутствует у прежних лент.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_floor: Option<f64>,
+    #[serde(skip)]
+    pub(crate) deck_flow: deck_flow::Floor,
     /// Реакция корпуса на изменение относительного импульса воды.
     #[serde(default)]
     pub current_feedback: bool,
@@ -623,6 +629,8 @@ impl FloodingNetwork {
             inertial: false,
             edge_inertia: true,
             shallow_water: false,
+            flow_floor: None,
+            deck_flow: Default::default(),
             current_feedback: false,
             current_load: Default::default(),
             momentum: Vec::new(),

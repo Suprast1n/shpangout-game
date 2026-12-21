@@ -38,6 +38,10 @@ pub struct Slosh {
 }
 
 impl Slosh {
+    pub(super) fn acceleration(&self, point: Vec3) -> Vec3 {
+        let arm = point - self.pivot;
+        self.linear + self.angular.cross(&arm) + self.spin.cross(&self.spin.cross(&arm))
+    }
     // Ускорения опорной точки за последний завершённый тик, в осях корпуса.
     pub(crate) fn drive(&mut self, linear: Vec3, angular: Vec3, spin: Vec3, pivot: Vec3) {
         self.linear = linear;
@@ -176,7 +180,9 @@ impl FloodingNetwork {
     }
 
     pub(super) fn level_at(&self, i: usize, p: Vec3) -> f64 {
-        self.surface(i).elevation - self.plane_offset(i, p)
+        self.deck_flow
+            .level(i, p, self.up)
+            .unwrap_or_else(|| self.surface(i).elevation - self.plane_offset(i, p))
     }
 }
 

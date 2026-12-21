@@ -34,6 +34,10 @@ impl FloodingNetwork {
         let c = &self.compartments[i];
         let normal = self.surface_normal(i);
         let key = [c.water, normal.x, normal.y, normal.z].map(f64::to_bits);
+        if let Some(s) = self.deck_flow.surface(i, self.up) {
+            self.surfaces[i] = s;
+            return;
+        }
         if self.surface_keys.get(i) == Some(&key) {
             return;
         }

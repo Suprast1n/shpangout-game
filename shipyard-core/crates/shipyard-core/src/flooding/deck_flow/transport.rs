@@ -1,0 +1,199 @@
+//! Консервативный перенос (V, Vu, Vv). Расход общей грани вычисляем один раз.
+//! Поправка за перепад отметок дна сохраняет состояние покоя при крене.
+use super::{FloodingNetwork, Floor, Vec3, Water, WALL};
+use crate::GRAVITY;
+
+// Поток на сухое дно из автомодельного решения Риттера в системе грани.
+fn dry(h: f64, u: [f64; 2], axis: usize, sign: f64, g: f64) -> (f64, [f64; 2]) {
+    let c = (g * h).sqrt();
+    let normal = sign * u[axis];
+    if normal <= -2. * c {
+        return (0., [0.; 2]);
+    }
+    let speed = if normal >= c {
+        normal
+    } else {
+        (normal + 2. * c) / 3.
+    };
+    let depth = if normal >= c { h } else { speed * speed / g };
+    let q = sign * speed * depth;
+    let mut p = u.map(|x| x * q);
+    p[axis] = depth * (speed * speed + 0.5 * g * depth);
+    (q, p)
+}
+
+fn flux(l: f64, r: f64, u: [f64; 2], v: [f64; 2], axis: usize, g: f64) -> (f64, [f64; 2]) {
+    if r == 0. {
+        return dry(l, u, axis, 1., g);
+    }
+    if l == 0. {
+        return dry(r, v, axis, -1., g);
+    }
+    // HLL. При совпадении состояний получаем адвекцию и давление gh²/2.
+    let a = (g * l).sqrt();
+    let b = (g * r).sqrt();
+    let lo = (u[axis] - a).min(v[axis] - b).min(0.);
+    let hi = (u[axis] + a).max(v[axis] + b).max(0.);
+    let left = l * (u[axis] - lo) * hi / (hi - lo);
+    let right = r * (hi - v[axis]) * lo / (hi - lo);
+    let mut p = [0, 1].map(|j| left * u[j] + right * v[j]);
+    p[axis] += 0.5 * g * (hi * l * l - lo * r * r) / (hi - lo);
+    (left + right, p)
+}
+
+impl Floor {
+    pub(super) fn momentum(&self) -> (Vec3, Vec3) {
+        let mut p = Vec3::zeros();
+        let mut l = Vec3::zeros();
+        for (t, w) in self.tiles.iter().zip(&self.water) {
+            if w.v <= 0. {
+                continue;
+            }
+            let q = Vec3::new(w.p[0], w.p[1], 0.);
+            p += q;
+            l += (t.center + Vec3::z() * (0.5 * w.v / t.area)).cross(&q);
+        }
+        (p, l)
+    }
+
+    fn transport(&mut self, net: &mut FloodingNetwork, dt: f64, full_dt: f64) {
+        let g = GRAVITY * net.up.z;
+        let mut left = dt;
+        let mut delta = vec![Water::default(); self.tiles.len()];
+        let mut live = Vec::new();
+        // При очередном подшаге учитываем и только что намоченную область.
+        let mut steps = 0;
+        while left > 0. {
+            steps += 1;
+            // Запредельная скорость или вырожденная геометрия: сохраняем
+            // перенесённый объём и возвращаемся к штатному графу.
+            if steps > 64 {
+                self.stopped = true;
+                break;
+            }
+            live.clear();
+            let mut step = left;
+            for (i, w) in self.water.iter().enumerate() {
+                if w.v <= 0. {
+                    continue;
+                }
+                let t = &self.tiles[i];
+                let u = w.speed();
+                let c = (g * w.v / t.area).sqrt();
+                let rate = (u[0].abs() + 2. * c) / t.size[0] + (u[1].abs() + 2. * c) / t.size[1];
+                step = step.min(0.42 / rate);
+                live.push(i);
+            }
+            if live.is_empty() {
+                break;
+            }
+            for &i in &live {
+                let t = &self.tiles[i];
+                let w = self.water[i];
+                let u = w.speed();
+                let h = w.v / t.area;
+                for (dir, &j) in t.near.iter().enumerate() {
+                    let axis = dir % 2;
+                    let sign = if dir < 2 { 1. } else { -1. };
+                    let scale = step * t.size[1 - axis];
+                    if j == WALL {
+                        // Непроницаемая грань. Учитываем отражение набегающего потока.
+                        let un = sign * u[axis];
+                        if un > 0. {
+                            delta[i].p[axis] -= sign * scale * h * un * (un + (g * h).sqrt());
+                        }
+                        continue;
+                    }
+                    if dir >= 2 && self.water[j].v > 0. {
+                        continue;
+                    }
+                    let (a, b) = if dir < 2 { (i, j) } else { (j, i) };
+                    let (ta, tb) = (&self.tiles[a], &self.tiles[b]);
+                    let (wa, wb) = (self.water[a], self.water[b]);
+                    let mid = (ta.center + tb.center) * 0.5;
+                    let gravity = GRAVITY * net.up[axis] + net.slosh.acceleration(mid)[axis];
+                    let dz = (tb.center[axis] - ta.center[axis]) * gravity / g;
+                    // При толщине меньше перепада высот ступенчатое дно
+                    // экранирует часть ускорения. На непрерывном настиле
+                    // оставшийся уклон действует на воду выше по склону.
+                    let drop = dz.abs() - (wa.v / ta.area).max(wb.v / tb.area);
+                    if drop > 0. {
+                        let top = if dz > 0. { b } else { a };
+                        delta[top].p[axis] -=
+                            step * gravity * (drop / dz.abs()) * self.water[top].v;
+                    }
+                    let l = (wa.v / ta.area - dz.max(0.)).max(0.);
+                    let r = (wb.v / tb.area + dz.min(0.)).max(0.);
+                    if l + r <= 0. {
+                        continue;
+                    }
+                    let (q, p) = flux(l, r, wa.speed(), wb.speed(), axis, g);
+                    let dv = scale * q;
+                    delta[a].v -= dv;
+                    delta[b].v += dv;
+                    for k in 0..2 {
+                        let hydro = if k == axis { 0.5 * g } else { 0. };
+                        delta[a].p[k] -= scale * (p[k] - hydro * l * l);
+                        delta[b].p[k] += scale * (p[k] - hydro * r * r);
+                    }
+                    if let Some((index, direction)) = t.edge[dir] {
+                        if dv != 0. {
+                            net.record_flow(index, dv * sign * direction, full_dt);
+                        }
+                    }
+                }
+            }
+            for (i, (w, d)) in self.water.iter_mut().zip(&mut delta).enumerate() {
+                if w.v == 0. && d.v == 0. && d.p == [0.; 2] {
+                    continue;
+                }
+                w.v = (w.v + d.v).max(0.);
+                for k in 0..2 {
+                    w.p[k] += d.p[k];
+                }
+                *d = Water::default();
+                if w.v <= 1e-14 {
+                    w.p = [0.; 2];
+                    continue;
+                }
+                // Полунеявное сопротивление Маннинга, n для гладкого настила.
+                let h = w.v / self.tiles[i].area;
+                let u = w.speed();
+                let drag = 1. + step * g * 0.011_f64.powi(2) * u[0].hypot(u[1]) / h.powf(4. / 3.);
+                w.p = w.p.map(|x| x / drag);
+            }
+            left -= step;
+        }
+    }
+}
+
+impl FloodingNetwork {
+    pub(in crate::flooding) fn advance_floor(&mut self, h: f64, dt: f64) {
+        if !self.deck_flow.wet {
+            return;
+        }
+        let mut f = std::mem::take(&mut self.deck_flow);
+        let before = f.momentum();
+        f.transport(self, h, dt);
+        f.collect();
+        if self.current_feedback {
+            let after = f.momentum();
+            let scale = self.rho / dt;
+            self.current_load.0 += (before.0 - after.0) * scale;
+            self.current_load.1 += (before.1 - after.1) * scale;
+        }
+        for (i, p) in f.patches.iter().enumerate() {
+            let Some(p) = p else { continue };
+            self.compartments[i].water = p.volume;
+        }
+        if f.stopped {
+            f = Floor {
+                stopped: true,
+                ..Floor::default()
+            };
+            self.invalidate_surface_keys();
+        }
+        self.deck_flow = f;
+        self.refresh_surfaces();
+    }
+}
