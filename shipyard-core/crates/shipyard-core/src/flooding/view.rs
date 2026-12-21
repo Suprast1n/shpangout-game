@@ -25,7 +25,7 @@ impl FloodingNetwork {
 
     /// Знаковое расстояние до внешней поверхности по мировой вертикали.
     pub fn water_triangles_at(&self, sea: Option<impl Fn(Vec3) -> f64>) -> Vec<WaterVertex> {
-        self.projected_triangles(sea, |_| None)
+        self.projected_triangles(sea, |_| None, None)
     }
 
     /// Совмещаем только меш свободной струи с листом на границе расчётной ячейки.
@@ -33,13 +33,21 @@ impl FloodingNetwork {
         &self,
         sea: Option<impl Fn(Vec3) -> f64>,
         side_y: impl Fn(&Opening) -> Option<f64>,
+        hold: Option<(f64, Vec3)>,
     ) -> Vec<WaterVertex> {
         let mut out = Vec::new();
         let sheets = self.sheets();
         for (i, c) in self.compartments.iter().enumerate() {
             if c.water > 0. {
                 let start = out.len();
-                if let Some(s) = sheets.get(i).filter(|s| s.active()) {
+                // В грузовом трюме показываем горизонтальное зеркало. Берём
+                // фактический запас ячейки и штатный расчёт уровня с мировой
+                // вертикалью. Инерционную нормаль решателя не перезаписываем.
+                if let Some((_, up)) = hold.filter(|(floor, _)| {
+                    !c.weather_deck && (c.base_z - floor).abs() < 1e-6
+                }) {
+                    clip_cell(&mut out, c, up, c.water_surface(up).elevation);
+                } else if let Some(s) = sheets.get(i).filter(|s| s.active()) {
                     s.draw(c, &mut out);
                 } else {
                     clip_cell(
@@ -272,6 +280,39 @@ fn fan(out: &mut Vec<WaterVertex>, face: &[Vec3], up: Vec3, head: f64, floor: f6
 mod tests {
     use super::*;
     use crate::flooding::OpeningKind;
+
+    #[test]
+    fn hold_lid_is_level_and_keeps_shallow_volume() {
+        let mut net = FloodingNetwork::new(0.);
+        net.spatial = true;
+        let mut cell = Compartment::new("Трюм", 10., 2., 4.86, 3.);
+        cell.water = 0.018;
+        net.add_compartment(cell);
+        for sign in [-1., 1.] {
+            let up = Vec3::new(0., sign * 0.06, 1.).normalize();
+            let vertices = net.projected_triangles(
+                None::<fn(Vec3) -> f64>,
+                |_| None,
+                Some((4.86, up)),
+            );
+            let mut volume = 0.;
+            let mut lid = 0;
+            // Треугольный клин, V = L·h²/(2·tan крена).
+            let h = (2.0_f64 * 0.018 * 0.06 / 10.).sqrt();
+            for tri in vertices.chunks_exact(3) {
+                let [a, b, c] = [0, 1, 2].map(|i| tri[i].position);
+                volume += a.dot(&b.cross(&c)) / 6.;
+                if tri[0].uv[1] == 1. {
+                    lid += 1;
+                    for p in [a, b, c] {
+                        assert!(p.y * sign < 0.);
+                        assert!((p.z + sign * 0.06 * p.y - (4.86 - 0.06 + h)).abs() < 1e-9);
+                    }
+                }
+            }
+            assert!(lid > 0 && (volume - 0.018).abs() < 1e-9);
+        }
+    }
 
     #[test]
     fn clipped_water_is_closed_and_conserves_volume_at_any_attitude() {

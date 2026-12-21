@@ -164,10 +164,18 @@ impl ShipWorld {
     ) -> Option<Vec<crate::flooding::WaterVertex>> {
         let net = self.flooding.as_ref()?;
         let origin = self.origin_world();
-        Some(net.projected_triangles(Some(|p: Vec3| {
-            let world = origin + self.body.orientation.transform_vector(&p);
-            world.z - self.water_level - self.surface_at(world.x, world.y, self.clock.time())
-        }), side_y))
+        let hold = super::HoldZones::for_hull(&self.hull).map(|zones| {
+            let up = self.body.orientation.inverse_transform_vector(&Vec3::z());
+            (zones.floor_z, up)
+        });
+        Some(net.projected_triangles(
+            Some(|p: Vec3| {
+                let world = origin + self.body.orientation.transform_vector(&p);
+                world.z - self.water_level - self.surface_at(world.x, world.y, self.clock.time())
+            }),
+            side_y,
+            hold,
+        ))
     }
 
     pub fn local_height(&self, x: f64, y: f64) -> f64 {

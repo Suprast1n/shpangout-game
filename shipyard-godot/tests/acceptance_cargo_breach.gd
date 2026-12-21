@@ -70,6 +70,10 @@ func exercise() -> void:
 			if node is CanvasLayer or node is Control:
 				node.hide()
 		camera.make_current()
+	await run_case()
+
+func run_case() -> void:
+	var tree := get_tree()
 	await sample(240)
 	check(ship.flood_volume_m3()==0.0 and ship.flood_impacts()[0].w==0.0,"В штиль отверстие сухое")
 	trial._set_weather(18.,90.,42)

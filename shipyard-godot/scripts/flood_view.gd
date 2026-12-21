@@ -23,6 +23,7 @@ var _outside_surface := false
 var trial
 const BreachView := preload("res://scripts/side_breaches.gd")
 var breaches: BreachView
+var hold := preload("res://scripts/hold_light.gd").new()
 
 func setup(scene, panels: Array) -> void:
 	trial=scene
@@ -102,7 +103,7 @@ func _sync_mode() -> void:
 	if water.shader != shader:
 		# Маска должна оставаться и после переключения варианта материала.
 		var values := {}
-		for key in ["loft_sections","loft_frames","loft_points","loft_min","loft_max","impacts"]:
+		for key in ["loft_sections","loft_frames","loft_points","loft_min","loft_max","impacts","hold_pulses","hold_base"]:
 			values[key] = water.get_shader_parameter(key)
 		water.shader = shader
 		for key in values:
@@ -158,8 +159,10 @@ func refresh(force := false) -> void:
 	var seconds: float = trial.ship.simulation_time()
 	water.set_shader_parameter("sim_time",seconds)
 	# Обычному дальнему виду достаточно 10 обновлений в секунду модели.
-	# При прогулке и осмотре сохраняем прежний темп. Сухой меш не строим.
+	# В трюме при прогулке обновляем тонкую кромку на каждом новом шаге.
 	var interval := 4 if _onboard or button.button_pressed else 12
+	if hold.floor_mat and _onboard:
+		interval=1
 	if not force and tick-last_tick<interval and tick>=last_tick:
 		return
 	if breaches and breaches.sync(trial.ship.side_breach_marks()):
@@ -169,7 +172,9 @@ func refresh(force := false) -> void:
 		if tick!=last_tick:
 			var points := breaches.projections if breaches else PackedVector4Array()
 			mesh=trial.ship.flood_mesh_at(points) if volume>0.00000001 else null
-			water.set_shader_parameter("impacts",trial.ship.flood_impacts_at(points))
+			var hits: PackedVector4Array = trial.ship.flood_impacts_at(points)
+			water.set_shader_parameter("impacts",hits)
+			hold.update(seconds,hits,water)
 			last_tick=tick
 		if button.button_pressed:
 			gauge.text="%02d:%04.1f    ·    %.3f м³" % [floori(seconds/60.0),fmod(seconds,60.0),volume]

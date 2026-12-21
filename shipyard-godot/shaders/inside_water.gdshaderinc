@@ -3,6 +3,8 @@
 uniform sampler2D hold_scene : hint_screen_texture, filter_linear, repeat_disable;
 uniform sampler2D hold_z : hint_depth_texture, filter_nearest, repeat_disable;
 #endif
+#include "res://shaders/hold_pulses.gdshaderinc"
+uniform float hold_base = -10000.0;
 uniform vec4 impacts[8]; // xyz в корпусе, w в м³/с
 varying vec3 along_x;
 varying vec3 along_z;
@@ -41,6 +43,9 @@ float noise2(vec2 p) {
 	           mix(hash2(i+vec2(0.0,1.0)),hash2(i+vec2(1.0)),f.x),f.y);
 }
 
+#ifdef HOLD_REFRACTION
+#include "res://shaders/hold_reflection.gdshaderinc"
+#endif
 void fragment() {
 	bool jet = UV.y >= 9.5;
 	bool weather_deck = UV.y >= 4.0 && !jet;
@@ -107,6 +112,51 @@ void fragment() {
 			ALBEDO = mix(vec3(0.079,0.27,0.32),vec3(0.67,0.83,0.85),
 				smoothstep(0.28,0.84,foam));
 		}
+#ifdef HOLD_REFRACTION
+	} else if (kind>0.5 && !weather_deck && abs(local.y-UV.x-hold_base)<0.001) {
+		// Только верхние треугольники трюма. Глубина от Rust в метрах.
+		if (UV.x<=0.0 || !loft_contains(vec3(local.x,hold_base,local.z))) { discard; }
+		vec2 p = local.xz;
+		float t = sim_time;
+		vec4 rings = hold_rings(p,t);
+		vec2 waves = vec2(noise2(p*vec2(3.0,8.0)+vec2(t,-t)*0.37),
+			noise2(p*vec2(11.0,5.0)-vec2(t,t)*0.61))-0.5;
+		vec2 ripple = waves*0.065+rings.xy;
+		ripple += 0.018*(vec2(noise2(p*vec2(22.0,35.0)-t),noise2(p*vec2(32.0,18.0)+t))-0.5);
+		NORMAL = normalize(NORMAL+ripple.x*along_x+ripple.y*along_z);
+		float mu = abs(dot(NORMAL,VIEW));
+		float path = UV.x/max(mu,0.08);
+		// Для плёнки читаем настил без сдвига. Исключаем небо,
+		// переборки перед зеркалом и дальние объекты за кромкой листа.
+		vec2 uv = SCREEN_UV + NORMAL.xy*min(path*0.033,0.018);
+		float raw = textureLod(hold_z,uv,0.0).r;
+		vec3 point = sea_view_position(uv,raw,INV_PROJECTION_MATRIX);
+		if (raw<=0.000001 || point.z>=VERTEX.z || length(point-VERTEX)>path*1.6+0.035 ||
+			any(lessThan(uv,vec2(0))) || any(greaterThan(uv,vec2(1)))) {
+			uv = SCREEN_UV;
+			raw = textureLod(hold_z,uv,0.0).r;
+			point = sea_view_position(uv,raw,INV_PROJECTION_MATRIX);
+		}
+		float thickness = length(point-VERTEX);
+		vec3 floor_light = vec3(0.0);
+		if (raw>0.000001 && thickness<path*1.6+0.035) {
+			floor_light = textureLod(hold_scene,uv,0.0).rgb;
+			path = min(path,thickness);
+		}
+		float fresnel = water_fresnel(mu);
+		vec3 transmission = exp(-WATER_SIGMA*path)*(1.0-fresnel);
+		vec4 reflected = hold_reflection(hold_z,hold_scene,VERTEX,reflect(-VIEW,NORMAL),PROJECTION_MATRIX,
+			INV_PROJECTION_MATRIX,transpose(mat3(along_x,cross(along_z,along_x),along_z)),local);
+		float line = 1.0-smoothstep(0.0,max(0.0002,2.1*fwidth(UV.x)),UV.x);
+		vec3 sheen = vec3(0.016,0.043,0.049)*(0.71+0.42*waves.x+0.47*fresnel);
+		if (OUTPUT_IS_SRGB) { sheen = sqrt(sheen); }
+		vec3 transmitted = floor_light*transmission*vec3(0.40,0.57,0.60);
+		EMISSION = mix(transmitted,reflected.rgb,reflected.a*(0.28+0.67*fresnel));
+		ALBEDO = sheen*(1.0+0.35*rings.w);
+		ALBEDO += vec3(0.40,0.44,0.45)*(line+0.62*rings.w);
+		ROUGHNESS = 0.11+0.06*abs(waves.x);
+		SPECULAR = 0.36;
+#endif
 	} else if (kind > 0.5) {
 		// Сухая часть сетки не должна перекрывать палубу.
 		if (UV.x < 0.00025) { discard; }

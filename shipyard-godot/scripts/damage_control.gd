@@ -382,6 +382,8 @@ G — прогулка по верфи · P — пауза · F11 — в ред�
 			hull.add_child(working_hold)
 			working_hold.cargo_crane=coastal_region.coal_crane
 			working_hold.setup(ship,onboard,_trial_column,free_sail.fender_edge,coastal_region.landmarks[2].point)
+			var zones: Dictionary = JSON.parse_string(ship.working_hold_report()).zones
+			inside.hold.setup(onboard.deck_model,inside,zones.floor_z)
 		if not ship.has_coastal_land() and not ship.set_coastal_land(coastal_region.physics_json()):
 			push_warning("Берег района не подключён к модели контакта.")
 		ocean_atlas=preload("res://scripts/ocean_atlas.gd").new()
