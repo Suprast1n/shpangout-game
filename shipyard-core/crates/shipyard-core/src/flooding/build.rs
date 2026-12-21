@@ -123,8 +123,11 @@ impl FloodingNetwork {
         net.inertial = true;
         net.shallow_water = hull.block_hull;
         if !hull.block_hull {
-            net.flow_floor = crate::simulation::HoldZones::for_hull(hull).map(|h| h.floor_z);
+            net.flow_floor = crate::simulation::HoldZones::for_hull(hull)
+                .map(|h| h.floor_z)
+                .or_else(|| super::deck_flow::layout::interior_level(hull));
         }
+        net.floor_posts = net.flow_floor.map(|z| super::deck_flow::layout::posts(hull, z));
         net.current_feedback = net.shallow_water || net.flow_floor.is_some();
         let mut geometry = hull.parts.clone();
         if let Some(w) = &hull.workbench {

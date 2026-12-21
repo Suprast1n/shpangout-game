@@ -1,6 +1,7 @@
 //! Локальная мелкая вода на открытом настиле. Индексы отсеков и проёмов
 //! остаются прежними. Подробное поле живёт только в новом рейсе.
 use super::{hold, FloodingNetwork, OpeningKind, Port, Vec3, WaterSurface};
+pub(super) mod layout;
 mod mesh;
 mod transport;
 
@@ -33,6 +34,7 @@ struct Tile {
     size: [f64; 2],
     area: f64,
     owner: usize,
+    solid: bool,
     // Грани +X, +Y, −X, −Y. У проёма храним знак расхода в графе.
     near: [usize; 4],
     edge: [Option<(usize, f64)>; 4],
@@ -42,8 +44,7 @@ struct Tile {
 struct Patch {
     start: usize,
     shape: [usize; 2],
-    low: [f64; 2],
-    dx: [f64; 2],
+    axes: [layout::Axis; 2],
     volume: f64,
     p: [f64; 2],
     centroid: Vec3,
@@ -53,8 +54,7 @@ impl Patch {
         self.start..self.start + self.shape[0] * self.shape[1]
     }
     fn index(&self, x: Vec3) -> usize {
-        let [i, j] =
-            [0, 1].map(|a| (((x[a] - self.low[a]) / self.dx[a]) as usize).min(self.shape[a] - 1));
+        let [i, j] = [0, 1].map(|a| self.axes[a].index(x[a]));
         self.start + i + self.shape[0] * j
     }
     fn rim(&self, side: usize) -> Vec<usize> {
@@ -75,6 +75,7 @@ pub(crate) struct Floor {
     tiles: Vec<Tile>,
     water: Vec<Water>,
     passages: Vec<usize>,
+    gates: Vec<layout::Gate>,
     managed: Vec<bool>,
     wet: bool,
     stopped: bool,
@@ -86,16 +87,24 @@ impl Floor {
         let mut widths = vec![0.; net.compartments.len()];
         let mut links = Vec::new();
         for (k, o) in net.openings.iter().enumerate() {
-            if o.kind != OpeningKind::Passage {
-                continue;
-            }
-            if let Some(link) = hold::floor_link(net, o, z) {
+            let link = match o.kind {
+                OpeningKind::Passage => hold::floor_link(net, o, z),
+                OpeningKind::Door if net.floor_posts.is_some() => {
+                    let mut door = o.clone();
+                    door.open = true;
+                    hold::floor_link(net, &door, z)
+                }
+                _ => None,
+            };
+            if let Some(link) = link {
                 for (i, w) in link.ids.into_iter().zip(link.widths) {
                     widths[i] = w;
                 }
                 links.push((k, link));
             }
         }
+        let posts = net.floor_posts.as_deref().unwrap_or_default();
+        let cuts = layout::cuts(posts);
         f.managed.resize(net.openings.len(), false);
         for (i, c) in net.compartments.iter().enumerate() {
             f.patches.push(None);
@@ -107,7 +116,9 @@ impl Floor {
                 continue;
             }
             let width = widths[i].max(c.breadth);
-            let shape = [c.length, width].map(|x| (x / SPACING).ceil().max(1.) as usize);
+            let low = [c.x_start, c.y_center - width * 0.5];
+            let axes = [0, 1].map(|a| layout::Axis::new(low[a], [c.length, width][a], &cuts[a]));
+            let shape = [axes[0].n, axes[1].n];
             let [nx, ny] = shape;
             if nx.saturating_mul(ny) > MAX_TILES - f.tiles.len() {
                 return Self {
@@ -115,17 +126,30 @@ impl Floor {
                     ..Self::default()
                 };
             }
-            let dx = [c.length / nx as f64, width / ny as f64];
-            let low = [c.x_start, c.y_center - width * 0.5];
+            let mut free_area = 0.;
+            let local: Vec<_> = posts
+                .iter()
+                .filter(|p| {
+                    p[0] < low[0] + c.length
+                        && p[1] < low[1] + width
+                        && p[2] > low[0]
+                        && p[3] > low[1]
+                })
+                .collect();
             let start = f.tiles.len();
             for j in 0..ny {
                 for x in 0..nx {
                     let k = f.tiles.len();
-                    let center = Vec3::new(
-                        low[0] + (x as f64 + 0.5) * dx[0],
-                        low[1] + (j as f64 + 0.5) * dx[1],
-                        z,
-                    );
+                    let (cx, sx) = axes[0].band(x);
+                    let (cy, sy) = axes[1].band(j);
+                    let center = Vec3::new(cx, cy, z);
+                    let dx = [sx, sy];
+                    let solid = local
+                        .iter()
+                        .any(|p| cx > p[0] && cy > p[1] && cx < p[2] && cy < p[3]);
+                    if !solid {
+                        free_area += sx * sy;
+                    }
                     let near = [
                         if x + 1 < nx { k + 1 } else { WALL },
                         if j + 1 < ny { k + nx } else { WALL },
@@ -137,6 +161,7 @@ impl Floor {
                         size: dx,
                         area: dx[0] * dx[1],
                         owner: i,
+                        solid,
                         near,
                         edge: [None; 4],
                     });
@@ -146,11 +171,25 @@ impl Floor {
                     });
                 }
             }
+            if !posts.is_empty() {
+                if free_area == 0. && c.water > 0. {
+                    return Self {
+                        stopped: true,
+                        ..Self::default()
+                    };
+                }
+                for k in start..f.tiles.len() {
+                    f.water[k].v = if f.tiles[k].solid {
+                        0.
+                    } else {
+                        c.water * f.tiles[k].area / free_area
+                    };
+                }
+            }
             f.patches[i] = Some(Patch {
                 start,
                 shape,
-                low,
-                dx,
+                axes,
                 volume: c.water,
                 p: [0.; 2],
                 centroid: c.center(),
@@ -170,14 +209,42 @@ impl Floor {
             {
                 continue;
             }
+            let door = net.openings[k].kind == OpeningKind::Door;
+            let mut pairs = Vec::new();
             for (i, j) in l.into_iter().zip(r) {
-                f.tiles[i].near[dir] = j;
-                f.tiles[j].near[dir ^ 2] = i;
+                if f.tiles[i].solid || f.tiles[j].solid {
+                    continue;
+                }
+                if door {
+                    pairs.push((i, j));
+                } else {
+                    f.tiles[i].near[dir] = j;
+                    f.tiles[j].near[dir ^ 2] = i;
+                }
                 f.tiles[i].edge[dir] = Some((k, 1.));
                 f.tiles[j].edge[dir ^ 2] = Some((k, -1.));
             }
-            f.passages.push(k);
-            f.managed[k] = true;
+            if door {
+                f.gates.push(layout::Gate {
+                    k,
+                    direction: dir,
+                    pairs,
+                });
+            } else {
+                f.passages.push(k);
+                f.managed[k] = true;
+            }
+        }
+        for i in 0..f.tiles.len() {
+            if !f.tiles[i].solid {
+                continue;
+            }
+            for (d, j) in f.tiles[i].near.into_iter().enumerate() {
+                if j != WALL {
+                    f.tiles[j].near[d ^ 2] = WALL;
+                }
+            }
+            f.tiles[i].near = [WALL; 4];
         }
         f.collect();
         f
@@ -221,6 +288,13 @@ impl Floor {
             elevation: self.level(i, p.centroid, up)?,
         })
     }
+    pub(super) fn filled_by_post(&self, i: usize) -> bool {
+        self.patch(i)
+            .is_some_and(|p| p.range().all(|k| self.tiles[k].solid))
+    }
+    pub(super) fn blocked(&self, i: usize, at: Vec3) -> bool {
+        self.patch(i).is_some_and(|p| self.tiles[p.index(at)].solid)
+    }
     pub(super) fn level(&self, i: usize, at: Vec3, up: Vec3) -> Option<f64> {
         let k = self.patch(i)?.index(at);
         let t = self.tiles[k];
@@ -236,20 +310,30 @@ impl Floor {
         let Some(p) = self.patch(i) else { return };
         // Билинейный отпечаток точки падения внутри принимающего участка.
         // В том числе при попадании ровно между двумя центрами.
-        let [x, y] =
-            [0, 1].map(|a| ((at[a] - p.low[a]) / p.dx[a] - 0.5).clamp(0., (p.shape[a] - 1) as f64));
+        let [x, y] = [0, 1].map(|a| p.axes[a].fractional(at[a]));
         let k = p.start + x as usize + (y as usize) * p.shape[0];
         let stride = p.shape[0];
         let (x, y) = (x.fract(), y.fract());
-        for (index, weight) in [
+        let stencil = [
             (k, (1. - x) * (1. - y)),
             (k + 1, x * (1. - y)),
             (k + stride, (1. - x) * y),
             (k + stride + 1, x * y),
-        ] {
+        ];
+        let Some(anchor) = p.free_index(&self.tiles, at) else {
+            return;
+        };
+        let inside = self.tiles[p.index(at)].solid;
+        for (index, weight) in stencil {
             if weight <= 0. {
                 continue;
             }
+            // Не переносим часть струи под опору или по диагонали за её угол.
+            let index = if self.tiles[index].solid || inside {
+                anchor
+            } else {
+                index
+            };
             let w = &mut self.water[index];
             w.v += v * weight;
             for a in 0..2 {
@@ -317,6 +401,7 @@ impl FloodingNetwork {
         if self.deck_flow.patches.is_empty() {
             self.deck_flow = Floor::build(self, z);
         }
+        self.deck_flow.update_gates(&self.openings);
         if self.up.z < 0.5
             || self.deck_flow.passages.iter().any(|&k| {
                 self.openings
@@ -355,7 +440,9 @@ impl FloodingNetwork {
                     f.water[k].scale(v / sum);
                 }
             } else if v > 0. {
-                let k = p.index(self.compartments[i].center());
+                let Some(k) = p.free_index(&f.tiles, self.compartments[i].center()) else {
+                    continue;
+                };
                 f.water[k].v = v;
             }
         }

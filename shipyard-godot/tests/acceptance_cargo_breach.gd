@@ -17,6 +17,9 @@ func check(value: bool, label: String) -> void:
 		ok = false
 		push_error(label)
 
+func prepare_design(_editor) -> void:
+	pass
+
 func exercise() -> void:
 	var tree := get_tree()
 	tree.current_scene = null
@@ -24,6 +27,10 @@ func exercise() -> void:
 	await tree.scene_changed
 	var editor = tree.current_scene
 	if not editor.load_preset("Грузовой пароход · 136 м"):
+		tree.quit(1)
+		return
+	prepare_design(editor)
+	if not ok:
 		tree.quit(1)
 		return
 	editor.find_child("ProjectMenu",true,false).get_popup().id_pressed.emit(10)

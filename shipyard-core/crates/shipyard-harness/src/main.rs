@@ -543,6 +543,45 @@ fn main() {
     }
 
     {
+        // Проём 1 м, в его центре коробчатая опора шириной 10 см.
+        // По 20 см основания с каждой стороны затвора. Проверяем
+        // отдельно вытеснение и живую ширину в формуле Риттера.
+        let mut n = FloodingNetwork::new(0.);
+        n.spatial = true;
+        n.flow_floor = Some(0.);
+        n.floor_posts = Some(vec![[1.8, -0.05, 2.2, 0.05]]);
+        let h = 0.4;
+        let volume = (2. - 0.2 * 0.1) * h;
+        n.add_compartment(Compartment::new("До двери", 2., 1., 0., 2.).with_water(volume));
+        n.add_compartment(Compartment::new("За дверью", 2., 1., 0., 2.).at_x(2.));
+        let mut door = Opening::new("Дверь", Port::Compartment(0), Port::Compartment(1),
+            2., 1., OpeningKind::Door).closed();
+        door.span = 2.;
+        door.xy = Some([2., 0.]);
+        n.add_opening(door);
+        n.step(1. / 120.);
+        let top = n.water_triangles();
+        let mut area = 0.;
+        let mut integral = 0.;
+        for t in top.chunks_exact(3).filter(|t| t[0].uv[1] == 1.25) {
+            let [p, q, r] = [0, 1, 2].map(|i| t[i].position);
+            let da = 0.5 * (q - p).cross(&(r - p)).z;
+            area += da;
+            integral += da * (p.z + q.z + r.z) / 3.;
+        }
+        add("Пиллерс", "Площадь зеркала до открытия", "м²", area, 1.98, 1e-10);
+        add("Пиллерс", "Интеграл над свободным полом", "м³", integral, volume, 1e-10);
+        n.openings[0].open = true;
+        // Полоса в 10 см даёт ограничение CFL около 7 мс. Берём
+        // один шаг в 4,17 мс, пока приёмник у затвора ещё сухой.
+        let dt = 1. / 240.;
+        n.step(dt);
+        let flow = 0.9 * (4. * h / 9.) * (2. * (GRAVITY * h).sqrt() / 3.);
+        add("Пиллерс", "Расход через два прохода по 45 см", "м³/с",
+            n.compartments[1].water / dt, flow, 1e-10);
+    }
+
+    {
         // Малое возмущение распадается на две волны. В бассейне длиной
         // 20 м правая половина проходит ct, после отражения — 20−ct.
         let dx = 0.125;

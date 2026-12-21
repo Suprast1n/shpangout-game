@@ -19,6 +19,43 @@ impl WaterJet {
         self.lip + (self.velocity + self.gravity * (0.5 * t)) * t
     }
 
+    // Тонкую стойку можно перелететь между двумя пробами двоичного поиска.
+    // Ограничиваем поиск первым пересечением параболы с гранью стойки.
+    fn until_post(&self, posts: &[[f64; 4]], mut end: f64) -> f64 {
+        for p in posts {
+            for axis in 0..2 {
+                let other = 1 - axis;
+                let v = self.velocity[axis];
+                let a = self.gravity[axis];
+                for edge in [p[axis], p[axis + 2]] {
+                    let d = edge - self.lip[axis];
+                    let disc = v * v + 2. * a * d;
+                    if disc < 0. {
+                        continue;
+                    }
+                    // Устойчивая форма для малых ускорений и близких граней.
+                    let q = -v - disc.sqrt().copysign(v);
+                    let roots = if a == 0. {
+                        [if v != 0. { d / v } else { -1. }, -1.]
+                    } else if q == 0. {
+                        [0., -1.]
+                    } else {
+                        [q / a, -2. * d / q]
+                    };
+                    for t in roots {
+                        if t > 0. && t < end {
+                            let at = self.point(t)[other];
+                            if at >= p[other] && at <= p[other + 2] {
+                                end = t;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        end
+    }
+
     pub fn landing(&self) -> Vec3 {
         self.point(self.seconds)
     }
@@ -145,6 +182,9 @@ impl FloodingNetwork {
 
     pub(super) fn indexed_streams(&self, mut visit: impl FnMut(usize, &Opening, Option<WaterJet>)) {
         for (index, o) in self.openings.iter().enumerate() {
+            if self.deck_flow.handles(index) {
+                continue;
+            }
             if o.has_door_seal() {
                 if o.seal_moved.iter().any(|q| q.abs() > 1e-8) {
                     for (band, q) in o.door_leaks().into_iter().zip(o.seal_moved) {
@@ -232,7 +272,8 @@ impl FloodingNetwork {
             };
             above
                 && (outside
-                    || (p.z > c.base_z
+                    || (!self.deck_flow.blocked(i, p)
+                        && p.z > c.base_z
                         && p.x >= c.x_start
                         && p.x <= c.x_end()
                         && (p.y - c.y_center).abs() <= c.breadth * 0.5 + 1e-7))
@@ -241,6 +282,9 @@ impl FloodingNetwork {
             return None;
         }
         let (mut lo, mut hi) = (0., 4.);
+        if !outside && self.deck_flow.contains(i) {
+            hi = jet.until_post(self.floor_posts.as_deref().unwrap_or_default(), hi);
+        }
         for _ in 0..24 {
             let mid = (lo + hi) * 0.5;
             if flying(mid) {

@@ -175,6 +175,7 @@ impl FloodingNetwork {
     fn receiver_free(&self, p: Port) -> f64 {
         match p {
             Port::Sea => f64::INFINITY,
+            Port::Compartment(i) if self.deck_flow.filled_by_post(i) => 0.,
             Port::Compartment(i) => self.compartments[i].free_volume(),
         }
     }

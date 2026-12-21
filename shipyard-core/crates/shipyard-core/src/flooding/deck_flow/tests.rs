@@ -194,3 +194,180 @@ fn tilted_deck_supports_a_level_lake_across_open_passages() {
         assert!((n.up.dot(&v.position) - level).abs() < 1e-10);
     }
 }
+
+#[test]
+fn post_on_boundary_splits_the_wave_and_leaves_no_water_inside() {
+    let mut n = lane(4);
+    n.floor_posts = Some(vec![[3.75, -0.25, 4.25, 0.25]]);
+    n.compartments[0].water = 0.8;
+    let mut joined = false;
+    for tick in 1..=480 {
+        n.step(1. / 120.);
+        let f = &n.deck_flow;
+        assert!(f.active() && f.handles(1));
+        assert!((n.total_water() - 0.8).abs() < 1e-10);
+        let mut sides = [0.; 2];
+        for (t, w) in f.tiles.iter().zip(&f.water) {
+            if t.solid {
+                assert_eq!(w.v, 0.);
+                assert_eq!(t.near, [WALL; 4]);
+            } else if (t.center.x - 4.).abs() < 0.25 {
+                sides[usize::from(t.center.y > 0.)] += w.v;
+            }
+        }
+        assert!((sides[0] - sides[1]).abs() < 1e-11);
+        if tick == 120 {
+            assert!(sides[0] > 0.001);
+        }
+        joined |= f.level(2, Vec3::new(4.5, 0., 0.), n.up).unwrap() > 0.002;
+    }
+    assert!(joined);
+    let mesh = n.water_triangles();
+    for a in mesh.chunks_exact(3).filter(|a| a[0].uv[1] == 1.25) {
+        let c = (a[0].position + a[1].position + a[2].position) / 3.;
+        assert!(c.y.abs() >= 0.25 || (c.x - 4.).abs() >= 0.25);
+    }
+}
+
+#[test]
+fn narrow_post_preserves_displaced_area_and_stops_a_direct_jet() {
+    let mut n = lane(1);
+    n.floor_posts = Some(vec![[0.95, -0.05, 1.05, 0.05]]);
+    n.prepare_floor();
+    let f = &mut n.deck_flow;
+    let area: f64 = f.tiles.iter().filter(|t| !t.solid).map(|t| t.area).sum();
+    assert!((area - 1.99).abs() < 1e-12);
+    f.add(
+        Port::Compartment(0),
+        Vec3::new(1., 0., 0.),
+        Vec3::zeros(),
+        0.005,
+    );
+    f.collect();
+    assert_eq!(f.water.iter().map(|w| w.v).sum::<f64>(), 0.005);
+    assert_eq!(f.level(0, Vec3::new(1., 0., 0.), n.up), Some(0.));
+}
+
+#[test]
+fn gate_closes_and_reopens_without_resetting_the_wave() {
+    use crate::flooding::DoorSeal;
+    let mut n = lane(2);
+    n.floor_posts = Some(vec![]);
+    let o = &mut n.openings[0];
+    o.kind = OpeningKind::Door;
+    o.door_seal = Some(DoorSeal::new(false, 1, [-0.5, 0.5, 0., 2.]));
+    o.open = false;
+    n.compartments[0].water = 0.6;
+    n.run(0.3, 1. / 120.);
+    assert_eq!(n.compartments[1].water, 0.);
+    let mut blocked = n.clone();
+    blocked.openings[0].door_seal.as_mut().unwrap().jam_m = 0.01;
+    blocked.step(1. / 120.);
+    n.openings[0].open = true;
+    n.step(1. / 120.);
+    let moved = n.compartments[1].water;
+    assert!(n.deck_flow.handles(0) && moved > 0.);
+    assert!((n.openings[0].moved - moved * 120.).abs() < 1e-11);
+    assert!(blocked.compartments[1].water > 0. && blocked.compartments[1].water < moved);
+    assert!(!blocked.deck_flow.handles(0));
+    n.openings[0].open = false;
+    n.run(0.2, 1. / 120.);
+    assert!(n.deck_flow.active() && !n.deck_flow.handles(0));
+    assert!((n.compartments[1].water - moved).abs() < 1e-12);
+    assert!(n.current(1)[0].abs() > 1e-4);
+    n.openings[0].open = true;
+    n.run(0.1, 1. / 120.);
+    assert!(n.compartments[1].water > moved);
+    assert!((n.total_water() - 0.6).abs() < 1e-10);
+}
+
+#[test]
+fn legacy_floor_keeps_hydraulic_door_flow() {
+    let mut n = lane(2);
+    n.openings[0].kind = OpeningKind::Door;
+    n.compartments[0].water = 0.6;
+    let json = serde_json::to_string(&n).unwrap();
+    assert!(!json.contains("floor_posts"));
+    n.step(1. / 120.);
+    assert!(!n.deck_flow.handles(0));
+    assert!(n.compartments[1].water > 0.);
+}
+
+#[test]
+fn corridor_built_from_parts_only_drains_after_water_reaches_the_stairs() {
+    use crate::geometry::{Hull, Part, Stock, Tool};
+    let mut hull = Hull::barge("Коридор", 10., 4., 3., 5);
+    let part = |kind, a, b| Part {
+        kind,
+        a,
+        b,
+        material: Stock::Steel,
+    };
+    hull.parts = vec![
+        part(Tool::Floor, [-5., -2., 1.], [5., 2., 1.]),
+        part(Tool::Wall, [-2., -2., 1.], [-2., 2., 3.]),
+        part(Tool::Door, [-2., -0.5, 1.], [-2., 0.5, 3.]),
+        part(Tool::Wall, [-2., -0.5, 1.], [5., -0.5, 3.]),
+        part(Tool::Wall, [-2., 0.5, 1.], [5., 0.5, 3.]),
+        part(Tool::Stairs, [4., -0.5, 1.], [5., 0.5, 1.]),
+    ];
+    let mut n = FloodingNetwork::from_design(&hull, 0.).unwrap();
+    assert_eq!(n.flow_floor, Some(1.));
+    let door = n
+        .openings
+        .iter()
+        .position(|o| o.kind == OpeningKind::Door)
+        .unwrap();
+    for c in &mut n.compartments {
+        if c.base_z == 1. && c.x_start < -2. {
+            c.water = c.plan_area() * 0.3;
+        }
+    }
+    let lower = |n: &FloodingNetwork| {
+        n.compartments
+            .iter()
+            .filter(|c| c.base_z == 0.)
+            .map(|c| c.water)
+            .sum::<f64>()
+    };
+    n.openings[door].open = false;
+    n.run(1., 1. / 120.);
+    assert_eq!(lower(&n), 0.);
+    n.openings[door].open = true;
+    let mut first = None;
+    for tick in 1..=720 {
+        n.step(1. / 120.);
+        assert!(n.deck_flow.handles(door));
+        assert!((n.total_water() - 3.6).abs() < 1e-9);
+        if tick == 60 {
+            assert!(lower(&n) < 1e-8);
+        }
+        if first.is_none() && lower(&n) >= 0.002 {
+            first = Some(tick);
+        }
+        assert!(n
+            .compartments
+            .iter()
+            .filter(|c| c.base_z == 1. && c.x_start >= -2. && c.y_center.abs() > 0.5)
+            .all(|c| c.water == 0.));
+    }
+    println!(
+        "Коридор, 2 л внизу через {:?} шагов, всего внизу {:.4} л",
+        first,
+        lower(&n) * 1000.
+    );
+    assert!(first.is_some() && lower(&n) > 0.02);
+}
+
+#[test]
+fn jet_hits_thin_post_before_it_can_land_on_the_far_side() {
+    let mut n = lane(1);
+    n.floor_posts = Some(vec![[0.95, -0.15, 1.05, -0.05]]);
+    n.prepare_floor();
+    let k = n.side_breach(0, 0.02, 1., 0., true).unwrap();
+    n.openings[k].moved = 0.04;
+    let jet = n.jet(&n.openings[k]).unwrap();
+    assert!((jet.seconds - 0.175).abs() < 1e-6);
+    assert!((jet.landing().y + 0.15).abs() < 1e-6);
+    assert!(jet.landing().z > 0.8);
+}

@@ -508,6 +508,10 @@ pub struct FloodingNetwork {
     /// Отметка открытого настила новых рейсов. Отсутствует у прежних лент.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow_floor: Option<f64>,
+    /// Следы пиллерсов [x0, y0, x1, y1] в метрах. None сохраняет прежний
+    /// режим дверей и разбиение настила для уже начатых рейсов.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor_posts: Option<Vec<[f64; 4]>>,
     #[serde(skip)]
     pub(crate) deck_flow: deck_flow::Floor,
     /// Реакция корпуса на изменение относительного импульса воды.
@@ -630,6 +634,7 @@ impl FloodingNetwork {
             edge_inertia: true,
             shallow_water: false,
             flow_floor: None,
+            floor_posts: None,
             deck_flow: Default::default(),
             current_feedback: false,
             current_load: Default::default(),
@@ -840,6 +845,15 @@ impl FloodingNetwork {
         use crate::CoreError;
         if self.compartments.is_empty() {
             return Err(CoreError::Invalid("граф затопления: нет отсеков"));
+        }
+        if self.flow_floor.is_some_and(|z| !z.is_finite())
+            || self.floor_posts.as_ref().is_some_and(|posts| {
+                self.flow_floor.is_none() || posts.iter().any(|p| {
+                    p.iter().any(|v| !v.is_finite()) || p[0] >= p[2] || p[1] >= p[3]
+                })
+            })
+        {
+            return Err(CoreError::Invalid("неверная отметка настила или габарит пиллерса"));
         }
         let n = self.compartments.len();
         let port_ok = |p: Port| match p {
