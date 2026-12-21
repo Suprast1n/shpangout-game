@@ -142,6 +142,7 @@ impl FloodingNetwork {
             }
         }
         let steps = super::deck_flow::levels::compile(&mut net, hull, &mut geometry);
+        net.ballistic_hatch = !net.profile_steps.is_empty();
         net.falling_streams = !net.flow_levels.is_empty() || !net.profile_steps.is_empty();
         let exposed = hull.decks.iter().position(|d| {
             d.follow_hull

@@ -519,6 +519,9 @@ pub struct FloodingNetwork {
     /// Проступи под люком профильной палубы. Не делят корпус на новые отсеки.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub profile_steps: Vec<crate::geometry::Part>,
+    /// В старых рецептах приёмник выбирался в момент отрыва.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ballistic_hatch: bool,
     #[serde(skip)]
     landing_n: f64,
     /// Следы пиллерсов [x0, y0, x1, y1] в метрах. None сохраняет прежний
@@ -650,6 +653,7 @@ impl FloodingNetwork {
             flow_levels: vec![],
             falling_streams: false,
             profile_steps: vec![],
+            ballistic_hatch: false,
             landing_n: 0.,
             floor_posts: None,
             deck_flow: Default::default(),

@@ -1881,6 +1881,16 @@ impl ShipSim {
         PackedFloat64Array::from(&[net.airborne_volume(), net.landing_force(), reaction][..])
     }
 
+    /// Снос струи в системе корабля, переведённой в оси Godot.
+    #[func]
+    fn hatch_displacement_m(&self) -> Vector3 {
+        let Some(net) = self.world.as_ref().and_then(|w| w.flooding.as_ref()) else {
+            return Vector3::ZERO;
+        };
+        let p = net.hatch_displacement();
+        Vector3::new(p.x as f32, p.z as f32, -p.y as f32)
+    }
+
     #[func]
     fn opening_sample(&self, index: i64) -> PackedFloat64Array {
         self.world.as_ref().and_then(|w| w.flooding.as_ref())

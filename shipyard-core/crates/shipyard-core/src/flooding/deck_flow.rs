@@ -4,7 +4,8 @@ use super::{hold, FloodingNetwork, OpeningKind, Port, Vec3, WaterSurface};
 pub(super) mod layout;
 pub(crate) mod levels;
 mod flight;
-mod mesh;
+mod plume;
+pub(super) mod mesh;
 mod transport;
 
 const SPACING: f64 = 0.32;
@@ -82,6 +83,8 @@ pub(crate) struct Floor {
     // Подписанный расход на гранях со скачком дна за текущий тик.
     falls: std::collections::BTreeMap<(usize, usize), f64>,
     air: Vec<flight::Flight>,
+    ballistic: bool,
+    sequence: u64,
     impact: f64,
     wet: bool,
     stopped: bool,
@@ -89,7 +92,7 @@ pub(crate) struct Floor {
 
 impl Floor {
     fn build(net: &FloodingNetwork, z: f64) -> Self {
-        let mut f = Self::default();
+        let mut f = Self { ballistic: net.ballistic_hatch, ..Self::default() };
         let mut widths = vec![0.; net.compartments.len()];
         let mut links = Vec::new();
         for (k, o) in net.openings.iter().enumerate() {
@@ -411,6 +414,9 @@ impl Floor {
         }
     }
     pub(crate) fn hash_into(&self, mut mix: impl FnMut(u64)) {
+        if self.sequence != 0 {
+            mix(self.sequence);
+        }
         if !self.air.is_empty() {
             mix(0x464c49474854);
             mix(self.air.len() as u64);

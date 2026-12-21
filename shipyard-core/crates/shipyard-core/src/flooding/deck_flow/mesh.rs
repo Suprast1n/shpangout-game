@@ -1,13 +1,14 @@
-//! Общие углы только через свободную грань. Четыре треугольника над
-//! прямоугольником имеют среднюю глубину (2·среднее углов + центр)/3.
+//! Гладкая поверхность над связанными участками настила.
+//! Четверть площади каждого участка принадлежит его угловому узлу.
 use super::{Floor, Vec3, WALL};
 use crate::flooding::{sheet::root, WaterVertex};
 
 #[derive(Clone, Copy, Default)]
 struct Corner {
-    sum: f64,
-    count: usize,
-    limit: Option<f64>,
+    water: f64,
+    area: f64,
+    reduction: f64,
+    normal: Vec3,
 }
 
 // Углы от нижнего левого против часовой стрелки.
@@ -41,29 +42,77 @@ impl Floor {
                 0.,
             )
         };
+        // Ограничиваем наклон в сухой части клина. Поправки противоположных
+        // углов взаимно сокращаются, даже если на полу всего миллиметр.
         for (i, t) in self.tiles.iter().enumerate() {
+            if t.solid {
+                continue;
+            }
             let h = self.water[i].v / t.area;
             for k in 0..4 {
                 let a = &mut corner[root(&mut parent, 4 * i + k)];
-                a.sum += (h - up.dot(&offset(k, t.size)) / up.z).max(0.);
-                a.count += 1;
-                a.limit = Some(a.limit.map_or(1.5 * h, |x| x.min(1.5 * h)));
+                let tilt = (up.dot(&offset(k, t.size)) / up.z).clamp(-h, h);
+                a.water += (h - tilt) * t.area;
+                a.area += t.area;
+            }
+        }
+        let corners =
+            |i: usize, parent: &mut [usize]| [0, 1, 2, 3].map(|k| root(parent, 4 * i + k));
+        for (i, t) in self.tiles.iter().enumerate() {
+            if t.solid {
+                continue;
+            }
+            let ids = corners(i, &mut parent);
+            let d = ids.map(|j| corner[j].water / corner[j].area);
+            let n = Vec3::new(
+                (d[0] + d[3] - d[1] - d[2]) * 0.5 * t.size[1],
+                (d[0] + d[1] - d[2] - d[3]) * 0.5 * t.size[0],
+                t.area,
+            );
+            // Общий узел не должен увлажнять сухой настил. Ограничиваем
+            // сумму высот до 5h, оставляя в центре хотя бы h/2. Нормали
+            // берём по плавному уклону до локальной коррекции объёма.
+            let sum = d.iter().sum::<f64>();
+            let h = self.water[i].v / t.area;
+            let reduction = if sum > 5. * h { 1. - 5. * h / sum } else { 0. };
+            for j in ids {
+                corner[j].reduction = corner[j].reduction.max(reduction);
+                corner[j].normal += n;
             }
         }
         for (i, t) in self.tiles.iter().enumerate() {
+            if t.solid {
+                continue;
+            }
             let h = self.water[i].v / t.area;
             if h <= 0. {
                 continue;
             }
-            let mut middle = 3. * h;
-            let points = [0, 1, 2, 3].map(|k| {
-                let a = corner[root(&mut parent, 4 * i + k)];
-                let depth = (a.sum / a.count as f64).min(a.limit.unwrap_or(0.));
-                middle -= depth * 0.5;
-                t.center + offset(k, t.size) + Vec3::z() * depth
+            let ids = corners(i, &mut parent);
+            let depth = ids.map(|j| {
+                let c = corner[j];
+                (1. - c.reduction) * c.water / c.area
             });
-            let center = t.center + Vec3::z() * middle.max(0.);
-            let mut face = |p: [Vec3; 3], top: bool| {
+            // Интеграл четырёх треугольников равен A (Σd + 2m) / 6.
+            let middle = 3. * h - depth.iter().sum::<f64>() * 0.5;
+            let points = [0, 1, 2, 3].map(|k| t.center + offset(k, t.size) + Vec3::z() * depth[k]);
+            let center = t.center + Vec3::z() * middle;
+            let normals = ids.map(|j| corner[j].normal.normalize());
+            let center_normal = normals.iter().sum::<Vec3>().normalize();
+            for (a, b) in EDGE {
+                for (position, normal) in [
+                    (points[a], normals[a]),
+                    (points[b], normals[b]),
+                    (center, center_normal),
+                ] {
+                    out.push(WaterVertex {
+                        position,
+                        normal,
+                        uv: [(position.z - t.center.z).max(0.) as f32, 1.25],
+                    });
+                }
+            }
+            let mut face = |p: [Vec3; 3]| {
                 let Some(normal) = (p[1] - p[0]).cross(&(p[2] - p[0])).try_normalize(1e-14) else {
                     return;
                 };
@@ -71,10 +120,7 @@ impl Floor {
                     out.push(WaterVertex {
                         position,
                         normal,
-                        uv: [
-                            (position.z - t.center.z).max(0.) as f32,
-                            if top { 1.25 } else { 0. },
-                        ],
+                        uv: [(position.z - t.center.z).max(0.) as f32, 0.],
                     });
                 }
             };
@@ -83,16 +129,15 @@ impl Floor {
                 p
             };
             for (dir, (a, b)) in EDGE.into_iter().enumerate() {
-                face([points[a], points[b], center], true);
                 if t.near[dir] == WALL
                     || (t.center.z - self.tiles[t.near[dir]].center.z).abs() > 1e-7
                 {
-                    face([foot(points[a]), foot(points[b]), points[b]], false);
-                    face([foot(points[a]), points[b], points[a]], false);
+                    face([foot(points[a]), foot(points[b]), points[b]]);
+                    face([foot(points[a]), points[b], points[a]]);
                 }
             }
-            face([foot(points[0]), foot(points[2]), foot(points[1])], false);
-            face([foot(points[0]), foot(points[3]), foot(points[2])], false);
+            face([foot(points[0]), foot(points[2]), foot(points[1])]);
+            face([foot(points[0]), foot(points[3]), foot(points[2])]);
             for (dir, (a, b)) in EDGE.into_iter().enumerate() {
                 let j = t.near[dir];
                 if j == WALL || self.tiles[j].center.z >= t.center.z - 1e-7 {
@@ -150,4 +195,91 @@ impl Floor {
             }
         }
     }
+}
+
+// Для профильной палубы собираем только связанную поверхность. Разные
+// отметки аппроксимации настила в графе не создают водопадов на стыках.
+pub(in crate::flooding) fn draw_weather(
+    net: &super::FloodingNetwork,
+    hull: &crate::geometry::Hull,
+    cut: &[bool],
+    out: &mut Vec<WaterVertex>,
+) -> bool {
+    use super::{OpeningKind, Port, Tile, Water};
+    if net.profile_steps.is_empty() {
+        return false;
+    }
+    let Some(deck) = net
+        .openings
+        .iter()
+        .filter(|o| matches!(o.a, Port::Compartment(i) if net.compartments[i].weather_deck))
+        .filter_map(|o| o.profile_hatch)
+        .filter_map(|k| hull.decks.get(k))
+        .find(|d| d.follow_hull)
+    else {
+        return false;
+    };
+    let mut tile_id = vec![WALL; net.compartments.len()];
+    let mut surface = Floor::default();
+    for (i, c) in net.compartments.iter().enumerate() {
+        if !c.weather_deck || cut[i] {
+            continue;
+        }
+        tile_id[i] = surface.tiles.len();
+        surface.tiles.push(Tile {
+            center: Vec3::new(c.center().x, c.y_center, 0.),
+            size: [c.length, c.breadth],
+            area: c.plan_area(),
+            owner: i,
+            solid: false,
+            near: [WALL; 4],
+            edge: [None; 4],
+        });
+        surface.water.push(Water {
+            v: c.water,
+            p: [0.; 2],
+        });
+        surface.wet |= c.water > 0.;
+    }
+    if !surface.wet {
+        return true;
+    }
+    for o in &net.openings {
+        let (Port::Compartment(a), Port::Compartment(b)) = (o.a, o.b) else {
+            continue;
+        };
+        let (i, j) = (tile_id[a], tile_id[b]);
+        if i == WALL || j == WALL || !o.open || o.kind != OpeningKind::Passage || o.span <= 0. {
+            continue;
+        }
+        let (l, r) = (surface.tiles[i], surface.tiles[j]);
+        let delta = r.center - l.center;
+        let axis = usize::from(delta.y.abs() > delta.x.abs());
+        if delta[1 - axis].abs() > 1e-7
+            || (delta[axis].abs() - (l.size[axis] + r.size[axis]) * 0.5).abs() > 1e-7
+            || (l.size[1 - axis] - r.size[1 - axis]).abs() > 1e-7
+        {
+            continue;
+        }
+        let dir = axis + if delta[axis] > 0. { 0 } else { 2 };
+        surface.tiles[i].near[dir] = j;
+        surface.tiles[j].near[dir ^ 2] = i;
+    }
+    let start = out.len();
+    surface.draw(out, net.up);
+    let mut spans = std::collections::BTreeMap::new();
+    for v in &mut out[start..] {
+        let p = &mut v.position;
+        let span = spans
+            .entry(p.x.to_bits())
+            .or_insert_with(|| deck.span(Some(hull), p.x));
+        if let Some(span) = *span {
+            p.y = p.y.clamp(span.0, span.1);
+            p.z += deck.height_with_span(p.x, p.y, span);
+        } else {
+            p.z += deck.edge_height(p.x);
+        }
+        v.uv[1] = if v.uv[1] > 0. { 5. } else { 4. };
+    }
+    true
 }

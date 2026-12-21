@@ -175,6 +175,7 @@ impl ShipWorld {
             }),
             side_y,
             hold,
+            Some(&self.hull),
         ))
     }
 

@@ -1,7 +1,9 @@
 //! Порция перелива между кромкой и соседней проступью.
 //! До касания она не создаёт напора и недоступна насосам.
 use super::{FloodingNetwork, Floor, Port, Vec3, Water};
+mod ballistic;
 use crate::flooding::WaterVertex;
+use ballistic::Drop;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Flight {
@@ -14,25 +16,44 @@ pub(super) struct Flight {
     age: f64,
     duration: f64,
     skin: f64,
-    // Ширина полосы горизонтального люка. Ноль у перелива со ступени.
-    strip: f64,
+    hatch: bool,
+    drop: Option<Drop>,
 }
 
 impl Flight {
     fn position(&self, t: f64) -> Vec3 {
+        if let Some(drop) = self.drop {
+            return drop.point;
+        }
         let mut p = self.lip;
         p[self.axis] += self.speed * t;
         p.z -= 0.5 * self.g * t * t;
         p
     }
 
+    // У высокой кромки боковой слив со ступеней соединяется с водой
+    // из люка. Для короткого перелива на следующую ступень важнее
+    // точно сохранить форму тонкой плёнки непосредственно на кромке.
+    fn in_plume(&self, bed: f64) -> bool {
+        self.hatch || self.lip.z - bed > 0.35
+    }
+
     pub(super) fn momentum(&self) -> (Vec3, Vec3) {
+        if let Some(drop) = self.drop {
+            let p = self.v * drop.velocity;
+            return (p, drop.point.cross(&p));
+        }
         let mut p = -Vec3::z() * (self.g * self.age * self.v);
         p[self.axis] = self.v * self.speed;
         (p, self.position(self.age).cross(&p))
     }
 
     pub(super) fn hash(&self, mut mix: impl FnMut(u64)) {
+        if let Some(drop) = self.drop {
+            for x in drop.point.iter().chain(drop.velocity.iter()) {
+                mix(x.to_bits());
+            }
+        }
         mix(self.target as u64);
         mix(self.axis as u64);
         for value in [
@@ -85,14 +106,14 @@ impl Floor {
             age: 0.,
             duration: dt,
             skin: self.water[from].v / a.area,
-            strip: 0.,
+            hatch: false,
+            drop: None,
         });
         true
     }
 
     // Вода из горизонтального люка свободно падает до местного зеркала
-    // либо до проступи. Делим фактический расход поровну между полосами
-    // проёма. Доля над затопленным приёмником поступает сразу.
+    // либо до проступи. Доля над затопленным приёмником поступает сразу.
     pub(in crate::flooding) fn hatch_drop(
         &mut self,
         port: Port,
@@ -108,6 +129,10 @@ impl Floor {
         let Some(p) = self.patches.get(i).and_then(Option::as_ref) else {
             return 0.;
         };
+        if self.ballistic {
+            return self.release(i, center, size, v, dt, g);
+        }
+        // Только для повторов со старой дискретизацией.
         // На длинной стороне отбираем воду с шагом настила, чтобы струя
         // не перескакивала через несколько соседних проступей.
         let cross = usize::from(size[1] > size[0]);
@@ -137,7 +162,8 @@ impl Floor {
                 age: 0.,
                 duration: dt,
                 skin: 0.,
-                strip: size[cross] / bands[cross] as f64,
+                hatch: true,
+                drop: None,
             });
             emitted += 1;
         }
@@ -149,8 +175,11 @@ impl Floor {
         }
     }
 
-    pub(super) fn drift(&mut self, dt: f64, delta: &mut [Water]) {
+    pub(super) fn drift(&mut self, dt: f64, delta: &mut [Water], net: &FloodingNetwork) {
         self.air.retain_mut(|f| {
+            if f.drop.is_some() {
+                return f.fly(dt, net, &self.tiles, &self.water, delta, &mut self.impact);
+            }
             let b = self.tiles[f.target];
             let bottom = b.center.z + self.water[f.target].v / b.area;
             let hit = (2. * (f.lip.z - bottom).max(0.) / f.g).sqrt();
@@ -172,22 +201,44 @@ impl Floor {
         self.air.iter().map(|f| f.v).sum()
     }
 
-    // Каждая полоска занимает пройденный ею отрезок дуги. После закрытия
+    pub(super) fn cloud_sample(
+        &self,
+    ) -> impl Iterator<Item = (Vec3, f64, f64, f64, f64, usize)> + '_ {
+        self.air
+            .iter()
+            .filter(|f| f.in_plume(self.tiles[f.target].center.z))
+            .flat_map(|f| {
+                let b = self.tiles[f.target];
+                let bottom = b.center.z + self.water[f.target].v / b.area;
+                let cross = 1 - f.axis;
+                let width = if f.hatch { 0. } else { b.size[cross] };
+                let n = (width / 0.08).ceil().clamp(1., 16.) as usize;
+                (0..n).map(move |i| {
+                    let mut pos = f.position(f.age);
+                    pos[cross] += width * ((i as f64 + 0.5) / n as f64 - 0.5);
+                    (
+                        pos,
+                        f.v / n as f64,
+                        f.age,
+                        bottom,
+                        f.lip.z + f.skin,
+                        f.target,
+                    )
+                })
+            })
+    }
+
+    // Короткий перелив занимает пройденный им отрезок дуги. После закрытия
     // двери хвост уже выпущенной струи остаётся виден до касания.
     pub(super) fn draw_air(&self, out: &mut Vec<WaterVertex>) {
+        super::plume::draw(self, out);
         for f in &self.air {
+            if f.in_plume(self.tiles[f.target].center.z) {
+                continue;
+            }
             let cross = 1 - f.axis;
             let target = self.tiles[f.target];
-            let vertical = f.strip > 0.;
-            // Напор задаёт расход в люке, а толщина свободной струи
-            // уменьшается при разгоне. У самой кромки ширина ограничена.
-            let width = if vertical {
-                let speed = (f.g * (f.age - 0.5 * f.duration)).max(0.1);
-                // Плоская лента с отношением ширины к толщине до 25:1.
-                (25. * f.v / (f.duration * speed)).sqrt().min(f.strip)
-            } else {
-                target.size[cross]
-            };
+            let width = target.size[cross];
             // Как и у плёнки на настиле, не рисуем численный хвост тоньше
             // 0,05 мм сплошной завесой. В балансе остаётся весь расход.
             let speed = f.speed.hypot(f.g * (f.age - 0.5 * f.duration));
@@ -199,23 +250,16 @@ impl Floor {
             // Участок расчётной траектории идёт от самой кромки. Видна
             // верхняя сторона потока, плавно сходящая к зеркалу приёмника.
             let slope = 1. + f.skin / drop;
-            if vertical && (width < 0.001 || f.age == 0.) {
-                continue;
-            }
             let vertex = |t: f64, side: f64| {
                 let mut position = f.position(t);
                 position.z = (f.lip.z + f.skin - 0.5 * f.g * t * t * slope).max(bottom);
                 position[cross] += width * (side - 0.5);
                 let mut normal = Vec3::z() * f.speed.abs();
-                normal[f.axis] = if vertical {
-                    1.
-                } else {
-                    f.speed.signum() * f.g * t * slope
-                };
+                normal[f.axis] = f.speed.signum() * f.g * t * slope;
                 WaterVertex {
                     position,
                     normal: normal.normalize(),
-                    uv: [t as f32, (if vertical { 20. } else { 18. }) + side as f32],
+                    uv: [t as f32, 18. + side as f32],
                 }
             };
             let (a, b) = ((f.age - f.duration).max(0.), f.age);
@@ -255,5 +299,23 @@ impl FloodingNetwork {
         }
         self.deck_flow.stopped = true;
         self.invalidate_surface_keys();
+    }
+}
+
+impl FloodingNetwork {
+    /// Среднее перемещение порций, ещё летящих из люка, от точек отрыва.
+    /// В осях корпуса, в метрах. Перелив со ступеней в выборку не входит.
+    pub fn hatch_displacement(&self) -> Vec3 {
+        let mut volume = 0.;
+        let mut moment = Vec3::zeros();
+        for f in self.deck_flow.air.iter().filter(|f| f.hatch) {
+            volume += f.v;
+            moment += (f.position(f.age) - f.lip) * f.v;
+        }
+        if volume > 0. {
+            moment / volume
+        } else {
+            Vec3::zeros()
+        }
     }
 }

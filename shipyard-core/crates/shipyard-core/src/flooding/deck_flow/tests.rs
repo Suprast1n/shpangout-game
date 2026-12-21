@@ -473,3 +473,130 @@ fn microscopic_front_has_volume_but_no_full_width_curtain() {
     assert!(!n.water_triangles().iter().any(|v| v.uv[1] >= 18.));
     assert!((n.total_water() - 1e-6).abs() < 1e-15);
 }
+
+fn released(open: bool) -> FloodingNetwork {
+    let mut n = lane(2);
+    n.ballistic_hatch = true;
+    n.falling_streams = true;
+    if !open {
+        n.openings.clear();
+    }
+    let h = 1. / 120.;
+    n.prepare_floor(h);
+    let released = n.deck_flow.hatch_drop(
+        Port::Compartment(0),
+        Vec3::new(1.9, 0., 1.5),
+        [0.08, 0.2],
+        0.002,
+        h,
+        crate::GRAVITY,
+    );
+    assert_eq!(released, 0.002);
+    n
+}
+
+#[test]
+fn drifting_water_crosses_an_open_passage_but_stops_at_a_wall() {
+    for open in [true, false] {
+        let mut n = released(open);
+        n.up = Vec3::new(-0.25, 0., 1.).normalize();
+        for tick in 0..70 {
+            n.step(1. / 120.);
+            if !open && tick == 48 {
+                let mesh = n.water_triangles();
+                assert!(mesh.iter().any(|v| v.uv[1] == 20.));
+                assert!(mesh.iter().all(|v| v.position.x <= 2. + 1e-10));
+            }
+            assert!((n.total_water() - 0.002).abs() < 1e-12);
+            if !open {
+                assert!(n.falling_water().all(|(p, _)| p.x <= 2.));
+            }
+        }
+        assert_eq!(n.airborne_volume(), 0.);
+        let expected = if open { 0.002 } else { 0. };
+        assert!((n.compartments[1].water - expected).abs() < 1e-10);
+    }
+}
+
+#[test]
+fn acceleration_after_release_changes_trajectory_and_rendering_is_read_only() {
+    let mut n = released(true);
+    let dt = 1. / 120.;
+    n.run(0.1, dt);
+    assert!(n.hatch_displacement().x.abs() < 1e-12);
+    n.slosh.drive(
+        Vec3::new(-2., 0., 0.),
+        Vec3::zeros(),
+        Vec3::zeros(),
+        Vec3::zeros(),
+    );
+    for _ in 0..24 {
+        n.step(dt);
+    }
+    let offset = n.hatch_displacement();
+    assert!((offset.x - 0.04).abs() < 1e-10);
+    let before = n.deck_flow.clone();
+    let mesh = n.water_triangles();
+    assert_eq!(before, n.deck_flow);
+    assert!(mesh
+        .iter()
+        .any(|v| v.uv[1] == 20. && v.normal.x.abs() > 0.2));
+    assert!(mesh
+        .iter()
+        .all(|v| v.position.z <= 1.5 + 1e-8 && v.position.z >= 0.));
+}
+
+#[test]
+fn rotating_deck_deflects_an_already_falling_stream() {
+    let mut n = released(true);
+    n.run(0.1, 1. / 120.);
+    let pivot = Vec3::new(1.9, 0., 1.5);
+    n.slosh
+        .drive(Vec3::zeros(), Vec3::zeros(), Vec3::x(), pivot);
+    n.step(1. / 120.);
+    assert!(n.hatch_displacement().y < -0.00005);
+    assert!((n.airborne_volume() - 0.002).abs() < 1e-12);
+}
+
+#[test]
+fn shared_surface_has_one_level_and_normal_on_each_side_of_passage() {
+    let mut n = lane(2);
+    n.compartments[0].water = 0.4;
+    n.compartments[1].water = 0.04;
+    n.step(1. / 120.);
+    let mesh = n.water_triangles();
+    let mut seam = std::collections::BTreeMap::new();
+    for tri in mesh.chunks_exact(3).filter(|a| a[0].uv[1] == 1.25) {
+        let side = if tri.iter().any(|v| v.position.x < 2. - 1e-8) {
+            1
+        } else {
+            2
+        };
+        for v in tri.iter().filter(|v| (v.position.x - 2.).abs() < 1e-8) {
+            let key = (v.position.y * 1e6).round() as i64;
+            let (z, normal, faces) = seam.entry(key).or_insert((v.position.z, v.normal, 0));
+            assert!((*z - v.position.z).abs() < 1e-10);
+            assert!((*normal - v.normal).norm() < 1e-10);
+            *faces |= side;
+        }
+    }
+    assert!(seam.len() > 2 && seam.values().all(|(_, _, faces)| *faces == 3));
+}
+
+#[test]
+fn smoothing_never_moves_visible_volume_across_the_front() {
+    let mut n = lane(3);
+    n.compartments[0].water = 0.1;
+    n.step(1. / 120.);
+    let mut volume = [0.; 3];
+    for tri in n.water_triangles().chunks_exact(3).filter(|a| a[0].uv[1] == 1.25) {
+        let [p, q, r] = [0, 1, 2].map(|i| tri[i].position);
+        let zone = ((p.x + q.x + r.x) / 6.).floor() as usize;
+        assert!(p.z >= 0. && q.z >= 0. && r.z >= 0.);
+        volume[zone] += (q - p).cross(&(r - p)).z * (p.z + q.z + r.z) / 6.;
+    }
+    assert!(volume[1] > 0. && volume[2] == 0.);
+    for (v, c) in volume.iter().zip(&n.compartments) {
+        assert!((v - c.water).abs() < 1e-10);
+    }
+}

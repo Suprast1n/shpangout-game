@@ -46,6 +46,7 @@ func exercise() -> void:
 	var first_contact := 0
 	var first_sheet := 0
 	var peak := 0.
+	var drift_max := 0.
 	var max_error := 0.
 	var treads := {}
 	var floor_wet := false
@@ -69,14 +70,19 @@ func exercise() -> void:
 		if first_contact == 0 and air[1] > 1e-7:
 			first_contact = tick
 		peak = maxf(peak, air[0])
+		var drift: Vector3 = ship.hatch_displacement_m()
+		if air[0] > 0.01:
+			drift_max = maxf(drift_max, Vector2(drift.x, drift.z).length())
 		if tick == 300:
 			snapshot = ship.trial_save()
 		if tick % 60 == 0:
 			floor_wet = sample_floor(treads) or floor_wet
-			print("STORM ",tick," deck ",deck," hatch ",q," air ",air[0]," landed ",total-deck-air[0]," steps ",treads.size())
+			print("STORM ",tick," deck ",deck," hatch ",q," air ",air[0]," landed ",total-deck-air[0]," steps ",treads.size()," drift ",drift)
 		if not directory.is_empty() and tick % 24 == 0:
 			await capture(trial, tick / 24)
 	var expected: String = ship.state_hash()
+	print("STORM drift max m ",drift_max)
+	check(drift_max > 0.01, "Вода смещается относительно люка")
 	print("STORM wet elevations cm ",treads.keys())
 	print("STORM first ",[first_deck, first_sheet, first_air, first_contact]," peak ",peak," residual ",max_error," hash ",expected)
 	check(first_deck > 0 and first_sheet > first_deck and absi(first_air - first_sheet) <= 1 and first_contact > first_air, "Палуба, перелив, удар")
@@ -109,6 +115,11 @@ func exercise() -> void:
 	check(washed and leak < 1e-9, "Через закрытый люк нет перелива")
 	print("STORM shut ",leak," hash ",ship.state_hash())
 	var closed_hash: String = ship.state_hash()
+	var previous := OS.get_environment("STORM_BEFORE_DRIFT")
+	if not previous.is_empty():
+		check(ship.load_trial(FileAccess.get_file_as_string(previous)), "Рейс 1d8fe31")
+		check(ship.state_hash() == "7a99e75e087a36d7", "Перелив до учёта сноса")
+		print("STORM before drift ",ship.state_hash())
 	var old := OS.get_environment("STORM_LEGACY")
 	if not old.is_empty():
 		check(ship.load_trial(FileAccess.get_file_as_string(old)), "Рейс ed5a9f9")
@@ -125,7 +136,10 @@ func sample_floor(treads: Dictionary) -> bool:
 	var xyz: PackedVector3Array = data[Mesh.ARRAY_VERTEX]
 	var uv: PackedVector2Array = data[Mesh.ARRAY_TEX_UV]
 	var wet := false
+	var plume := false
 	for i in uv.size():
+		if uv[i].y == 20.:
+			plume = true
 		if uv[i].y != 1.25 or uv[i].x < 0.00005:
 			continue
 		var bed := roundi((xyz[i].y - uv[i].x) * 100.)
@@ -133,6 +147,8 @@ func sample_floor(treads: Dictionary) -> bool:
 			wet = true
 		elif xyz[i].x >= 24.39 and xyz[i].x <= 32.88 and xyz[i].z >= 1.76 and xyz[i].z <= 3.28:
 			treads[bed] = true
+	if ship.falling_water_sample()[0] > 0.1:
+		check(plume, "Есть поверхность свободно падающей воды")
 	return wet
 
 func capture(trial, frame: int) -> void:

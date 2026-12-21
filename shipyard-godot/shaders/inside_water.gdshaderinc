@@ -54,37 +54,33 @@ void fragment() {
 	ROUGHNESS = 0.21;
 	SPECULAR = 0.357;
 	if (dot(NORMAL,VIEW)<0.0) { NORMAL = -NORMAL; }
-	if (UV.y >= 19.5) {
-		// Вода на просвет под люком. Возмущения следуют за порцией:
-		// разность времени полёта и времени мира постоянна вдоль её пути.
+	if (UV.y >= 17.5) {
+		// Время отрыва движется вместе с водой. Ни одна координата
+		// рисунка не начинается заново на границе проёма или проступи.
 		float age = UV.x;
-		vec2 q = vec2(dot(local.xz,vec2(16.0,17.0)),(age-sim_time)*17.0);
-		float grain = noise2(q)*0.63 + 0.37*noise2(q*vec2(3.1,1.8));
-		float spray = smoothstep(0.38,0.83,grain+age*0.15);
-		NORMAL = normalize(NORMAL+(grain-0.5)*(along_x+along_z)*0.35);
+		float launch = age-sim_time;
+		vec2 q = vec2(dot(local.xz,vec2(4.2,3.8)),launch*15.0);
+		float swell = noise2(q*0.68+noise2(local.xz+launch*2.7));
+		vec2 fine = q*vec2(4.7,2.4)+swell*3.1;
+		float grain = noise2(fine)*0.63+noise2(fine*2.1)*0.37;
+		float air = smoothstep(0.49,0.99,grain+age*0.08+(swell-0.5)*0.52);
+		NORMAL = normalize(NORMAL+(grain-0.5)*0.49*along_x+(swell-0.5)*0.4*along_z);
 		float rim = 1.0-clamp(abs(dot(NORMAL,VIEW)),0.0,1.0);
-		vec3 light = mix(vec3(0.065,0.19,0.23),vec3(0.64,0.78,0.81),spray);
-		EMISSION = light*(0.78+0.20*rim);
+		float scatter = clamp(0.24+0.45*air+0.29*rim*rim,0.0,0.92);
+		vec3 light = mix(vec3(0.10,0.22,0.24),vec3(0.58,0.72,0.75),air);
+		if (OUTPUT_IS_SRGB) { light = sqrt(light); }
+		EMISSION = light*0.74;
 #ifdef HOLD_REFRACTION
-		vec2 uv = SCREEN_UV + NORMAL.xy*(0.007+grain*0.016);
+		vec2 uv = SCREEN_UV + NORMAL.xy*(0.012+grain*0.024);
 		float z = textureLod(hold_z,uv,0.0).r;
 		if (surface_only && z>0.000001 && sea_view_position(uv,z,INV_PROJECTION_MATRIX).z<VERTEX.z) {
-			EMISSION = mix(textureLod(hold_scene,uv,0.0).rgb,EMISSION,0.42+0.52*spray);
+			vec3 behind = textureLod(hold_scene,uv,0.0).rgb*vec3(0.76,0.9,0.94);
+			EMISSION = mix(behind,light,scatter);
 		}
 #endif
-		ALBEDO = light*0.28;
-		ROUGHNESS = 0.13+0.28*spray;
-	} else if (UV.y >= 17.5) {
-		// Время от кромки вдоль параболы и положение поперёк листа.
-		vec2 q = vec2(UV.y*6.0+local.y*0.3, (UV.x-sim_time)*12.0);
-		q += 1.8*noise2(local.xz*4.7+vec2(local.y,sim_time*0.8));
-		float grain = noise2(q)*0.68+noise2(q*vec2(2.4,1.8))*0.32;
-		float glint = smoothstep(0.52,0.93,grain)*smoothstep(0.0,0.095,UV.x);
-		NORMAL = normalize(NORMAL+(grain-0.5)*(along_x+along_z)*0.23);
-		float rim = pow(1.0-abs(dot(VIEW,NORMAL)),2.0);
-		ALBEDO = mix(vec3(0.038,0.165,0.20),vec3(0.39,0.60,0.64),glint);
-		EMISSION = vec3(0.022,0.055,0.065)+vec3(0.11,0.18,0.21)*(glint+rim);
-		ROUGHNESS = 0.19;
+		ALBEDO = light*0.12;
+		SPECULAR = 0.17;
+		ROUGHNESS = 0.22+0.16*air;
 	} else if (UV.y >= 13.5) {
 		vec2 q = vec2(UV.y*42.0,UV.x*5.0-sim_time*9.0);
 		float edge = noise2(q)*0.6+noise2(q*2.9)*0.4;
@@ -249,17 +245,17 @@ void fragment() {
 		ALBEDO += vec3(splash);
 		ROUGHNESS = 0.12 + 0.14*waves;
 		if (weather_deck) {
-			float threads = noise2(p*vec2(4.0,12.0)+vec2(-2.2*t,t));
-			float foam = smoothstep(0.57,0.83,0.60*threads+0.40*waves);
-			float edge = 1.0-smoothstep(0.008,0.09,UV.x);
-			vec3 sheet = mix(vec3(0.035,0.16,0.23),vec3(0.085,0.33,0.39),waves);
-			ALBEDO = mix(sheet,vec3(0.70,0.82,0.82),clamp(0.60*foam+0.20*edge,0.0,0.75));
+			// Свет на открытой палубе сильнее виден под скользящим углом.
+			float glancing = pow(1.0-clamp(mu,0.0,1.0),3.0);
+			vec3 sheet = mix(vec3(0.046,0.12,0.14),vec3(0.11,0.24,0.26),waves);
+			sheet += vec3(0.38,0.46,0.51)*glancing;
+			ALBEDO = sheet;
 #ifdef HOLD_REFRACTION
 			// В тонком слое видны доски, через более глубокую воду
 			// проходит только часть света от мокрой палубы.
 			float cover = smoothstep(0.00025,0.012,UV.x);
 			EMISSION = mix(textureLod(hold_scene,SCREEN_UV,0.0).rgb,
-				EMISSION*exp(-path*3.0)+ALBEDO*0.22,cover);
+				EMISSION*exp(-path*3.0)+ALBEDO*(0.39+glancing),cover);
 			ALBEDO *= cover;
 #endif
 		}

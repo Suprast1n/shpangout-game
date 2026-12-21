@@ -170,7 +170,7 @@ impl Floor {
                     }
                 }
             }
-            self.drift(step, &mut delta);
+            self.drift(step, &mut delta, net);
             for (i, (w, d)) in self.water.iter_mut().zip(&mut delta).enumerate() {
                 if w.v == 0. && d.v == 0. && d.p == [0.; 2] {
                     continue;

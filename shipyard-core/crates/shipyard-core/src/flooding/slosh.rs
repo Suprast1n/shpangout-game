@@ -38,6 +38,10 @@ pub struct Slosh {
 }
 
 impl Slosh {
+    pub(super) fn relative_acceleration(&self, point: Vec3, velocity: Vec3) -> Vec3 {
+        -self.acceleration(point) - 2. * self.spin.cross(&velocity)
+    }
+
     pub(super) fn acceleration(&self, point: Vec3) -> Vec3 {
         let arm = point - self.pivot;
         self.linear + self.angular.cross(&arm) + self.spin.cross(&self.spin.cross(&arm))

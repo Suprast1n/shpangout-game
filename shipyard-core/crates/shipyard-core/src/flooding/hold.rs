@@ -521,7 +521,7 @@ mod tests {
                 Vec3::new(-0.005, -0.05, 1.).normalize(),
             ] {
                 let mesh =
-                    net.projected_triangles(None::<fn(Vec3) -> f64>, |_| None, Some((4.86, up)));
+                    net.projected_triangles(None::<fn(Vec3) -> f64>, |_| None, Some((4.86, up)), None);
                 let mut volumes = [0.; 2];
                 let mut seam = [Vec::new(), Vec::new()];
                 for t in mesh.chunks_exact(3) {
@@ -624,7 +624,7 @@ mod tests {
                 net.compartments[1].water = 0.;
                 net.compartments[2].water = 1e-5;
             }
-            let mesh = net.projected_triangles(None::<fn(Vec3) -> f64>, |_| None, Some((0., up)));
+            let mesh = net.projected_triangles(None::<fn(Vec3) -> f64>, |_| None, Some((0., up)), None);
             let mut volumes = [0.; 4];
             for t in mesh.chunks_exact(3).filter(|t| t[0].uv[1] >= 1.) {
                 let [a, b, c] = [0, 1, 2].map(|i| t[i].position);

@@ -657,6 +657,7 @@ fn main() {
         n.flow_floor = Some(0.);
         n.floor_posts = Some(vec![]);
         n.falling_streams = true;
+        n.ballistic_hatch = true;
         n.profile_steps.push(Part {
             kind: Tool::Floor,
             material: Stock::Steel,
@@ -692,6 +693,19 @@ fn main() {
             v,
             1e-12,
         );
+        // Малый наклон после отрыва. За 1/6 с частицы ещё не
+        // достигают стен, ускорение в осях сосуда постоянно.
+        let mut tilted = n.clone();
+        let angle = 2.0_f64.to_radians();
+        tilted.up = shipyard_core::hydrostatics::Vec3::new(0., -angle.sin(), angle.cos());
+        for _ in 0..20 {
+            tilted.step(dt);
+        }
+        let distance = 0.5 * GRAVITY * (20. * dt).powi(2);
+        let offset = tilted.hatch_displacement();
+        add("Люк", "Поперечный снос при 2°", "м", offset.y, distance * angle.sin(), 1e-10);
+        add("Люк", "Падение при 2°", "м", -offset.z, distance * angle.cos(), 1e-10);
+        add("Люк", "Объём при крене", "м³", tilted.total_water(), 0.01, 1e-12);
         let ticks = ((2. * 1.5 / GRAVITY).sqrt() / dt).ceil() as usize;
         for _ in 1..ticks {
             n.step(dt);
