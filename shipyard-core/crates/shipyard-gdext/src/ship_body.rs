@@ -1881,6 +1881,13 @@ impl ShipSim {
         PackedFloat64Array::from(&[net.airborne_volume(), net.landing_force(), reaction][..])
     }
 
+    /// Уже включены в объём летящей воды.
+    #[func]
+    fn spray_volume_m3(&self) -> f64 {
+        self.world.as_ref().and_then(|w| w.flooding.as_ref())
+            .map_or(0., |net| net.spray_volume())
+    }
+
     /// Снос струи в системе корабля, переведённой в оси Godot.
     #[func]
     fn hatch_displacement_m(&self) -> Vector3 {

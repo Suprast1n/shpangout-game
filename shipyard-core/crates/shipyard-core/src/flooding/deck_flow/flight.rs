@@ -2,6 +2,7 @@
 //! До касания она не создаёт напора и недоступна насосам.
 use super::{FloodingNetwork, Floor, Port, Vec3, Water};
 mod ballistic;
+mod spray;
 use crate::flooding::WaterVertex;
 use ballistic::Drop;
 
@@ -35,7 +36,11 @@ impl Flight {
     // из люка. Для короткого перелива на следующую ступень важнее
     // точно сохранить форму тонкой плёнки непосредственно на кромке.
     fn in_plume(&self, bed: f64) -> bool {
-        self.hatch || self.lip.z - bed > 0.35
+        self.hatch || (self.drop.is_none() && self.lip.z - bed > 0.35)
+    }
+
+    fn is_spray(&self) -> bool {
+        !self.hatch && self.drop.is_some()
     }
 
     pub(super) fn momentum(&self) -> (Vec3, Vec3) {
@@ -53,6 +58,9 @@ impl Flight {
             for x in drop.point.iter().chain(drop.velocity.iter()) {
                 mix(x.to_bits());
             }
+        }
+        if self.is_spray() {
+            mix(0x5350524159);
         }
         mix(self.target as u64);
         mix(self.axis as u64);
@@ -176,9 +184,20 @@ impl Floor {
     }
 
     pub(super) fn drift(&mut self, dt: f64, delta: &mut [Water], net: &FloodingNetwork) {
+        // Вторичные порции попадают в общий список после текущего
+        // подшага. Не даём им пройти один и тот же интервал дважды.
+        let mut spray = spray::Batch::new(self.air.len());
         self.air.retain_mut(|f| {
             if f.drop.is_some() {
-                return f.fly(dt, net, &self.tiles, &self.water, delta, &mut self.impact);
+                return f.fly(
+                    dt,
+                    net,
+                    &self.tiles,
+                    &self.water,
+                    delta,
+                    &mut self.impact,
+                    &mut spray,
+                );
             }
             let b = self.tiles[f.target];
             let bottom = b.center.z + self.water[f.target].v / b.area;
@@ -195,6 +214,7 @@ impl Floor {
             d.p[f.axis] += f.v * f.speed;
             false
         });
+        self.air.extend(spray.drops);
     }
 
     pub(super) fn air_volume(&self) -> f64 {
@@ -233,6 +253,10 @@ impl Floor {
     pub(super) fn draw_air(&self, out: &mut Vec<WaterVertex>) {
         super::plume::draw(self, out);
         for f in &self.air {
+            if f.is_spray() {
+                f.draw_spray(out, &self.tiles[f.target]);
+                continue;
+            }
             if f.in_plume(self.tiles[f.target].center.z) {
                 continue;
             }
@@ -274,6 +298,16 @@ impl FloodingNetwork {
     /// Объём между уровнями, м³. Уже входит в total_water().
     pub fn airborne_volume(&self) -> f64 {
         self.deck_flow.air_volume()
+    }
+
+    /// Объём брызг в воздухе, м³. Часть airborne_volume().
+    pub fn spray_volume(&self) -> f64 {
+        self.deck_flow
+            .air
+            .iter()
+            .filter(|f| f.is_spray())
+            .map(|f| f.v)
+            .sum()
     }
 
     /// Средняя за тик сила торможения потока по нормали к настилу, Н.

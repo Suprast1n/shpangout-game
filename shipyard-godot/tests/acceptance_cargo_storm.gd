@@ -4,6 +4,7 @@ var ok := true
 var ship
 var directory := OS.get_environment("WATER_FRAMES")
 var camera: Camera3D
+var close_up := OS.get_environment("HATCH_IMPACT_FRAMES") == "1"
 
 func _ready() -> void:
 	exercise.call_deferred()
@@ -47,6 +48,10 @@ func exercise() -> void:
 	var first_sheet := 0
 	var peak := 0.
 	var drift_max := 0.
+	var spray_peak := 0.
+	var spray_tick := 0
+	var first_spray := 0
+	var splash_save := ""
 	var max_error := 0.
 	var treads := {}
 	var floor_wet := false
@@ -69,6 +74,16 @@ func exercise() -> void:
 			first_air = tick
 		if first_contact == 0 and air[1] > 1e-7:
 			first_contact = tick
+		var spray: float = ship.spray_volume_m3()
+		if spray > 0. and first_spray == 0:
+			first_spray = tick
+		if spray > spray_peak:
+			spray_peak = spray
+			spray_tick = tick
+		if tick == 420:
+			check(spray > 0.001, "Брызги в момент сохранения")
+			splash_save = ship.trial_save()
+		check(spray >= 0. and spray <= air[0] + 1e-10, "Брызги входят в объём летящей воды")
 		peak = maxf(peak, air[0])
 		var drift: Vector3 = ship.hatch_displacement_m()
 		if air[0] > 0.01:
@@ -77,10 +92,15 @@ func exercise() -> void:
 			snapshot = ship.trial_save()
 		if tick % 60 == 0:
 			floor_wet = sample_floor(treads) or floor_wet
-			print("STORM ",tick," deck ",deck," hatch ",q," air ",air[0]," landed ",total-deck-air[0]," steps ",treads.size()," drift ",drift)
-		if not directory.is_empty() and tick % 24 == 0:
-			await capture(trial, tick / 24)
+			print("STORM ",tick," deck ",deck," hatch ",q," air ",air[0]," landed ",total-deck-air[0]," steps ",treads.size()," drift ",drift," spray ",spray)
+		if not directory.is_empty():
+			if close_up and tick >= 320 and tick <= 576 and tick % 8 == 0:
+				await capture(trial, (tick-312) / 8)
+			elif not close_up and tick % 24 == 0:
+				await capture(trial, tick / 24)
 	var expected: String = ship.state_hash()
+	print("STORM spray first ",first_spray," peak ",spray_peak," tick ",spray_tick)
+	check(first_spray >= first_contact and spray_peak > 0.001, "Разлёт начинается после удара")
 	print("STORM drift max m ",drift_max)
 	check(drift_max > 0.01, "Вода смещается относительно люка")
 	print("STORM wet elevations cm ",treads.keys())
@@ -88,6 +108,9 @@ func exercise() -> void:
 	check(first_deck > 0 and first_sheet > first_deck and absi(first_air - first_sheet) <= 1 and first_contact > first_air, "Палуба, перелив, удар")
 	check(floor_wet and treads.size() >= 2, "Намокли и проступи, и настил")
 	check(max_error < 1e-8 and crossed > 0.1, "Расход через люк и баланс всей воды")
+	check(ship.load_trial(splash_save) and ship.spray_volume_m3() > 0.001, "Загрузка во время разлёта")
+	ship.advance_ticks(300)
+	check(ship.state_hash() == expected, "Продолжение с брызгами")
 	check(ship.load_trial(snapshot), "Загрузка в момент перелива")
 	ship.advance_ticks(420)
 	check(ship.state_hash() == expected, "Продолжение с водой в полёте")
@@ -102,7 +125,8 @@ func exercise() -> void:
 	var after: float = ship.flood_volume_m3() - ship.deck_water_m3()
 	check(absf(after - passed) < 1e-8 and flying > 0.1 and ship.falling_water_sample()[0] < 0.01,
 		"После закрытия падают только ранее выпущенные порции")
-	print("STORM closing ",passed," flying ",flying," after ",after)
+	check(ship.spray_volume_m3() < 0.0001, "После закрытия брызги осели")
+	print("STORM closing ",passed," flying ",flying," after ",after," spray ",ship.spray_volume_m3())
 	check(ship.load_trial(initial), "Возврат к закрытому люку")
 	trial._set_weather(26., 90., 235)
 	var washed := false
@@ -112,9 +136,14 @@ func exercise() -> void:
 		var deck: float = ship.deck_water_m3()
 		washed = washed or deck > 1.
 		leak = maxf(leak, absf(ship.flood_volume_m3()-deck))
-	check(washed and leak < 1e-9, "Через закрытый люк нет перелива")
+	check(washed and leak < 1e-9 and ship.spray_volume_m3() == 0., "Через закрытый люк нет перелива")
 	print("STORM shut ",leak," hash ",ship.state_hash())
 	var closed_hash: String = ship.state_hash()
+	var before := OS.get_environment("STORM_BEFORE_SPRAY")
+	if not before.is_empty():
+		check(ship.load_trial(FileAccess.get_file_as_string(before)), "Рейс 092b02c")
+		check(ship.state_hash() == "be81a09e9466cabe" and ship.spray_volume_m3() == 0., "Повтор до разлёта")
+		print("STORM before spray ",ship.state_hash())
 	var previous := OS.get_environment("STORM_BEFORE_DRIFT")
 	if not previous.is_empty():
 		check(ship.load_trial(FileAccess.get_file_as_string(previous)), "Рейс 1d8fe31")
@@ -137,7 +166,10 @@ func sample_floor(treads: Dictionary) -> bool:
 	var uv: PackedVector2Array = data[Mesh.ARRAY_TEX_UV]
 	var wet := false
 	var plume := false
+	var droplets := 0
 	for i in uv.size():
+		if uv[i].y >= 21.:
+			droplets += 1
 		if uv[i].y == 20.:
 			plume = true
 		if uv[i].y != 1.25 or uv[i].x < 0.00005:
@@ -149,6 +181,8 @@ func sample_floor(treads: Dictionary) -> bool:
 			treads[bed] = true
 	if ship.falling_water_sample()[0] > 0.1:
 		check(plume, "Есть поверхность свободно падающей воды")
+	if ship.spray_volume_m3() > 0.001:
+		check(droplets > 0, "Геометрия брызг")
 	return wet
 
 func capture(trial, frame: int) -> void:
@@ -165,6 +199,9 @@ func capture(trial, frame: int) -> void:
 		trial.onboard.set_openings(JSON.parse_string(trial.ship.flooding_report()).openings)
 	trial._process(0.)
 	trial.inside.refresh(true)
+	if close_up:
+		await snap(trial, "impact", frame, Vector3(24.2,5.75,6.65), Vector3(27.5,5.5,3.1), 53.)
+		return
 	await snap(trial, "deck", frame, Vector3(34,14,11), Vector3(28,9,2), 53.)
 	await snap(trial, "hold", frame, Vector3(23.3,6.85,7.36), Vector3(28.3,6.75,2.4), 55.)
 

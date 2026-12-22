@@ -78,7 +78,9 @@ impl Flight {
         water: &[Water],
         delta: &mut [Water],
         impact: &mut f64,
+        spray: &mut super::spray::Batch,
     ) -> bool {
+        let rising = self.is_spray() && self.age == 0.;
         let Some(d) = &mut self.drop else {
             return true;
         };
@@ -111,7 +113,8 @@ impl Flight {
             }
             let z_at = |s: f64| old.z + (u.z + 0.5 * a.z * s * dt) * s * dt;
             let bed = b.center.z + water[self.target].v / b.area;
-            if z_at(end) <= bed || z_at(fraction) <= bed {
+            let leaving = rising && fraction == 0. && u.z > 0.;
+            if z_at(end) <= bed || (!leaving && z_at(fraction) <= bed) {
                 // На последнем шаге тормозим в точке контакта.
                 let speed = if z_at(fraction) <= bed {
                     (u.z + a.z * fraction * dt).abs()
@@ -119,10 +122,42 @@ impl Flight {
                     (u.z * u.z + 2. * a.z * (bed - old.z)).max(0.).sqrt()
                 };
                 *impact += self.v * speed;
+                let mut retained = self.v;
+                let mut tangent = d.velocity;
+                if net.impact_spray && self.hatch && speed > 1.5 && u.z + a.z * end * dt < 0. {
+                    // Точное время встречи с неподвижной в подшаге плоскостью.
+                    let time = if z_at(fraction) <= bed {
+                        fraction * dt
+                    } else {
+                        (2. * (old.z - bed) / (speed - u.z)).clamp(fraction * dt, end * dt)
+                    };
+                    let mut contact = old + (u + a * (0.5 * time)) * time;
+                    contact.z = bed;
+                    tangent = u + a * time;
+                    tangent.z = 0.;
+                    for axis in 0..2 {
+                        if pinned[axis] {
+                            tangent[axis] = 0.;
+                        }
+                        let half = b.size[axis] * 0.5;
+                        contact[axis] =
+                            contact[axis].clamp(b.center[axis] - half, b.center[axis] + half);
+                    }
+                    let (ejected, lift) = spray.eject(
+                        self.target,
+                        contact,
+                        tangent,
+                        speed,
+                        self.v,
+                        bed - b.center.z,
+                    );
+                    retained -= ejected;
+                    *impact += lift;
+                }
                 let w = &mut delta[self.target];
-                w.v += self.v;
+                w.v += retained;
                 for axis in 0..2 {
-                    w.p[axis] += self.v * d.velocity[axis];
+                    w.p[axis] += retained * tangent[axis];
                 }
                 return false;
             }

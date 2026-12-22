@@ -15,10 +15,36 @@ uniform float sim_time = 0.0;
 uniform bool surface_only = true;
 varying vec3 local;
 varying float roof;
+// Координаты внутри капли и проекция направления полёта на экран.
+varying vec4 spray_disk;
+varying float spray_scale;
 
 void vertex() {
 	along_x = MODELVIEW_NORMAL_MATRIX[0];
 	along_z = MODELVIEW_NORMAL_MATRIX[2];
+	spray_disk = vec4(0.0);
+	spray_scale = 0.0;
+	if (UV.y >= 20.5) {
+		// В меше лежит центр. Разворачиваем каплю к камере, вытягивая
+		// её только вдоль видимой составляющей скорости.
+		vec2 corner = sign(vec2(UV.x, UV.y - 25.0));
+		float radius = abs(UV.x);
+		float speed = 4.0 * (abs(UV.y - 25.0) - 1.0);
+		vec3 ray = normalize((MODELVIEW_MATRIX * vec4(VERTEX, 1.0)).xyz);
+		vec3 axis = MODELVIEW_NORMAL_MATRIX * NORMAL;
+		vec2 flow = (axis - ray * dot(ray, axis)).xy;
+		float projection = length(flow);
+		vec2 forward = projection > 0.0001 ? flow / projection : vec2(0.0, 1.0);
+		vec2 side = vec2(forward.y, -forward.x);
+		// В одной порции много мелких капель. Угол и объём определяют
+		// видимую долю блика, одинаковую для всех вершин порции.
+		spray_scale = 0.5 + 0.5*sin(radius*790.0 + dot(NORMAL,vec3(3.0,1.3,4.0)));
+		float width = radius * (0.22+0.29*spray_scale);
+		float extent = width + min(1.65 * radius, projection * speed * (0.0007+0.0009*spray_scale));
+		vec2 offset = side * corner.x * width + forward * corner.y * extent;
+		VERTEX += transpose(mat3(MODELVIEW_MATRIX)) * vec3(offset, 0.0);
+		spray_disk = vec4(corner, forward);
+	}
 	if (UV.y >= 9.5 && UV.y < 13.5) {
 		// Небольшие неровности едут с потоком. У горловины радиус задан сечением.
 		float wave = sin(31.41593*UV.y + 44.0*(UV.x-sim_time));
@@ -54,7 +80,34 @@ void fragment() {
 	ROUGHNESS = 0.21;
 	SPECULAR = 0.357;
 	if (dot(NORMAL,VIEW)<0.0) { NORMAL = -NORMAL; }
-	if (UV.y >= 17.5) {
+	if (UV.y >= 20.5) {
+		vec2 disk = spray_disk.xy;
+		float d2 = dot(disk,disk);
+		float edge = clamp(fwidth(d2)*0.45,0.06,0.8);
+		if (d2 >= 1.0) { discard; }
+		float coverage = 1.0-smoothstep(1.0-edge,1.0,d2);
+		vec2 forward = spray_disk.zw;
+		vec2 radial = vec2(forward.y,-forward.x)*disk.x + forward*disk.y;
+		float cap = sqrt(1.0-d2);
+		NORMAL = normalize(vec3(radial,cap));
+		// На просвет виден настил. Свет из люка даёт узкий блик на капле.
+		float glint = pow(max(dot(NORMAL,normalize(VIEW+cross(along_z,along_x))),0.0),16.0);
+		float scatter = coverage*(0.09+0.24*d2+0.52*glint+0.19*spray_scale);
+		vec3 light = vec3(0.64,0.80,0.85);
+		if (OUTPUT_IS_SRGB) { light = sqrt(light); }
+		EMISSION = light*scatter;
+#ifdef HOLD_REFRACTION
+		vec2 uv = clamp(SCREEN_UV + radial*coverage*0.002,vec2(0.0),vec2(1.0));
+		float z = textureLod(hold_z,uv,0.0).r;
+		if (surface_only && z>0.000001 && sea_view_position(uv,z,INV_PROJECTION_MATRIX).z<VERTEX.z) {
+			vec3 behind = textureLod(hold_scene,uv,0.0).rgb;
+			EMISSION = mix(behind,light,scatter);
+		}
+#endif
+		ALBEDO = light*0.075*coverage;
+		SPECULAR = 0.17*coverage;
+		ROUGHNESS = 0.18;
+	} else if (UV.y >= 17.5) {
 		// Время отрыва движется вместе с водой. Ни одна координата
 		// рисунка не начинается заново на границе проёма или проступи.
 		float age = UV.x;

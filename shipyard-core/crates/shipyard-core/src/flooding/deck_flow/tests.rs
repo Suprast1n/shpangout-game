@@ -600,3 +600,30 @@ fn smoothing_never_moves_visible_volume_across_the_front() {
         assert!((v - c.water).abs() < 1e-10);
     }
 }
+
+#[test]
+fn secondary_drops_can_clear_an_edge_but_cannot_cross_a_wall() {
+    for open in [true, false] {
+        let mut n = released(open);
+        n.impact_spray = true;
+        let mut peak: f64 = 0.;
+        let mut passed = false;
+        for _ in 0..160 {
+            n.step(1. / 120.);
+            assert!((n.total_water() - 0.002).abs() < 1e-12);
+            peak = peak.max(n.spray_volume());
+            if n.spray_volume() > 0. {
+                passed |= n.falling_water().any(|(p, _)| p.x > 2. && p.z > 0.01);
+                if !open {
+                    assert!(n.falling_water().all(|(p, _)| p.x <= 2.));
+                }
+            }
+        }
+        assert_eq!(passed, open);
+        assert!((peak - 0.002 * 0.12).abs() < 1e-12);
+        assert_eq!(n.airborne_volume(), 0.);
+        if !open {
+            assert_eq!(n.compartments[1].water, 0.);
+        }
+    }
+}
