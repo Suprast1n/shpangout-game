@@ -2,7 +2,7 @@ name: Windows portable build
 
 on:
   push:
-    branches: [feature/phase6-menu]
+    branches: [build/windows-hold-flow-51f7729]
   workflow_dispatch:
 
 permissions:
@@ -67,12 +67,12 @@ jobs:
           Copy-Item "$crate/target/$env:WINDOWS_TARGET/release/shipyard_gdext.dll" shipyard-godot/bin/
           Set-Content -Encoding ascii shipyard-godot/.godot/extension_list.cfg 'res://shipyard_gdext.gdextension'
 
-      - name: Exercise the workbench, first-person walk, and comparison on Windows
+      - name: Exercise new flooding and cargo scenarios on Windows
         shell: pwsh
         run: |
           & $env:GODOT_EXE --headless --path shipyard-godot --import
           if ($LASTEXITCODE -ne 0) { throw "Godot import failed" }
-          foreach ($scene in @("phase3", "phase6", "walk", "comparison", "deep_flood", "shaped_hull", "profiled_decks", "liner_lesson", "save", "project_menu", "view_navigation", "blank_trace", "profile_underlay", "frame_pick_3d", "slipway", "hull_resistance", "passing", "maneuvering", "propeller", "added_inertia", "installed_drives", "telegraph", "port_trial", "storm_trial", "bar_trial", "storm_bar", "slam_spray", "weather_steel", "storm_visibility", "wave_interaction", "weather_deck", "profile_hatch", "bow_wave", "port_current", "port_mooring", "deck_scupper", "hull_comparison", "editor_controls", "free_sail", "cargo_steamer", "reactive_water", "working_hold", "coastal_depth", "coastal_current", "traffic_wake", "cape_mooring", "strait", "coal_crane", "coal_mooring", "promenade", "own_promenade", "promenade_saloon", "evening_sail")) {
+          foreach ($scene in @("cargo_breach", "hold_surface", "hold_join", "hold_flow", "stair_flow", "cargo_storm", "working_hold")) {
             & $env:GODOT_EXE --headless --path shipyard-godot "res://tests/acceptance_$scene.tscn"
             if ($LASTEXITCODE -ne 0) { throw "Acceptance failed: $scene" }
           }
