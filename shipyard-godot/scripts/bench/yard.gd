@@ -1,0 +1,650 @@
+extends Node
+## Единое рабочее место. Панели отправляют те же транзакции редактора,
+## что и правки на чертеже. Смена слоя не меняет проект.
+const Parts=preload("res://scripts/bench/yard_parts.gd")
+const PAGES=["Корпус","Набор","Палубы","Переборки","Надстройка","Механизмы","Оснащение"]
+const STEEL=["pillar","beam","girder","keel","webframe"]
+const ENGINE=["boiler","steamengine","condenser","pump","shaft","propeller"]
+const OUTFIT=["roof","funnel","funnel_top","mast","boat","winch","vent","door","stairs","light"]
+const GOLD=Color("f1c781")
+const MUTED=Color("a8bdca")
+var e
+var b
+var stage
+var inspector:=VBoxContainer.new()
+var scroller:=ScrollContainer.new()
+var tabs: Array[Button]=[]
+var views: Array[Button]=[]
+var page:=0
+var layer:=0
+var fields:={}
+var active_id:=-1
+var chosen:=""
+var form: VBoxContainer
+var manual_panel
+
+var current_project:=""
+var selected_run:=-1
+var caption:=Label.new()
+var tool_bar:=HFlowContainer.new()
+var highlight:=MeshInstance3D.new()
+var refit:=Button.new()
+var snap_toggle:CheckButton
+var pending_sync:=false
+
+
+func setup(editor) -> void:
+	e=editor
+	e.add_child(self)
+	b=e.bench
+	b.navigator=self
+	stage=b.stage
+	stage.visible_grid=false
+	stage.update_grid()
+	stage.viewport.add_child(highlight)
+	stage.action.connect(_pick)
+	# Вспомогательные действия не конкурируют с основной кнопкой установки.
+	for item in editor.find_child("EditorBar",true,false).get_children():
+		if item is Button and not item is OptionButton and item.name!="LaunchAndWalk" and not item.text.begins_with("Спуск"):
+			_flat(item)
+
+	b.choose(6)
+	# Инструменты редактирования листов остаются поверх вида, только когда включены.
+	var mid=b.get_node("WorkArea")
+	var view=stage.get_parent()
+	view.add_child(tool_bar)
+	view.move_child(tool_bar,1)
+	var modes:=ButtonGroup.new()
+	for i in 4:
+		var btn:=_button(tool_bar,["Снаружи","Каркас","Без палуб","Трюм"][i],show_layer.bind(i))
+		_flat(btn)
+		btn.toggle_mode=true
+		btn.button_group=modes
+		views.append(btn)
+	views[0].button_pressed=true
+	var camera:=OptionButton.new()
+	camera.add_item("Орбита")
+	camera.add_item("Дрон")
+	camera.item_selected.connect(func(i):
+		stage.orbit=i==0
+		if stage.orbit: b._fit()
+		_help())
+	tool_bar.add_child(camera)
+	_flat(_button(tool_bar,"Вписать",b._fit))
+	refit.text="К машинам"
+	refit.pressed.connect(func():
+		var engine=b.data.blocks.filter(func(item):return item.kind in ["boiler","condenser","steamengine","pump"])
+		if not engine.is_empty():
+			show_layer(3)
+			b._fit_boxes(engine))
+	tool_bar.add_child(refit)
+	var center:=CheckBox.new()
+	center.text="Центры"
+	center.toggled.connect(func(on): stage.marks.visible=on)
+	tool_bar.add_child(center)
+	var band:=HFlowContainer.new()
+	b.add_child(band)
+	b.move_child(band,0)
+	band.add_theme_constant_override("h_separation",12)
+	var nav:=ButtonGroup.new()
+	for i in PAGES.size():
+		var tab:=_button(band,"  %02d    %s  " % [i+1,PAGES[i]],open_page.bind(i))
+		_flat(tab)
+		tab.toggle_mode=true
+		tab.button_group=nav
+		tab.custom_minimum_size.y=37
+		tab.add_theme_color_override("font_pressed_color",GOLD)
+		var active:=StyleBoxFlat.new()
+		active.bg_color=Color("213243")
+		active.border_color=GOLD
+		active.border_width_bottom=3
+		active.set_content_margin_all(7)
+		active.set_corner_radius_all(4)
+		tab.add_theme_stylebox_override("pressed",active)
+		tab.add_theme_stylebox_override("hover_pressed",active)
+		tabs.append(tab)
+	var panel:=PanelContainer.new()
+	var bg:=StyleBoxFlat.new()
+	bg.bg_color=Color("15293b")
+	bg.set_content_margin_all(12)
+	bg.set_corner_radius_all(6)
+	panel.add_theme_stylebox_override("panel",bg)
+	panel.custom_minimum_size.x=316
+	mid.add_child(panel)
+	mid.move_child(panel,0)
+	panel.add_child(scroller)
+	scroller.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	scroller.add_child(inspector)
+	inspector.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	inspector.add_theme_constant_override("separation",9)
+	inspector.add_child(caption)
+	caption.add_theme_color_override("font_color",GOLD)
+	caption.add_theme_font_size_override("font_size",19)
+	caption.clip_text=true
+	manual_panel=b.groups["Свободный каркас"]
+	manual_panel.reparent(inspector)
+	manual_panel.hide()
+	b.help.clip_text=true
+	_help()
+
+func _flat(btn: Button):
+	var flat:=StyleBoxEmpty.new()
+	flat.set_content_margin_all(7)
+	btn.add_theme_stylebox_override("normal",flat)
+	btn.add_theme_color_override("font_color",MUTED)
+
+func _help():
+	b.help.text="ПКМ  вращать     ·     СКМ  сдвинуть     ·     Колесо  приблизить     ·     ЛКМ  выбрать деталь" if stage.orbit else "ПКМ  обзор     ·     WASD  полёт     ·     Q / E  высота     ·     Shift  быстрее"
+
+func _button(parent, title: String, fn: Callable, primary:=false) -> Button:
+	var btn:=Button.new()
+	btn.text=title
+	btn.pressed.connect(fn)
+	parent.add_child(btn)
+	if primary:
+		var style:=StyleBoxFlat.new()
+		style.bg_color=Color("167567")
+		style.set_content_margin_all(10)
+		style.set_corner_radius_all(5)
+		btn.add_theme_stylebox_override("normal",style)
+	return btn
+
+func _note(title: String, color:=MUTED) -> Label:
+	var label:=Label.new()
+	label.text=title
+	label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	label.add_theme_color_override("font_color",color)
+	form.add_child(label)
+	return label
+
+func _line() -> HBoxContainer:
+	var row:=HBoxContainer.new()
+	form.add_child(row)
+	return row
+
+func _field(key: String,title: String,v: float,minimum:=-1500.,maximum:=1500.,step:=0.01) -> SpinBox:
+	var row:=_line()
+	var txt:=Label.new()
+	txt.text=title
+	txt.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	row.add_child(txt)
+	var s:=SpinBox.new()
+	s.custom_minimum_size.x=122
+	s.min_value=minimum
+	s.max_value=maximum
+	s.step=step
+	s.value=v
+	if step<1.: s.suffix="м"
+	row.add_child(s)
+	fields[key]=s
+	return s
+
+func _menu(entries: Array, fn: Callable, pick:=0) -> OptionButton:
+	var m:=OptionButton.new()
+	m.fit_to_longest_item=false
+	m.clip_text=true
+	form.add_child(m)
+	for entry in entries:
+		m.add_item(str(entry))
+	m.select(pick)
+	if fn.is_valid(): m.item_selected.connect(fn)
+	return m
+
+func _v(key: String) -> float:
+	return fields[key].value
+
+func sync():
+	if not stage: return
+	if current_project!=e.hull.name:
+		current_project=e.hull.name
+		page=0
+		layer=0
+		selected_run=-1
+		active_id=-1
+	caption.text=e.hull.name
+	if e.hull.frames.is_empty(): page=0
+	for i in tabs.size():
+		tabs[i].disabled=i>0 and e.hull.frames.is_empty()
+	tabs[page].button_pressed=true
+	views[layer].button_pressed=true
+	layers()
+	# Не удаляем поле ввода внутри его сигнала.
+	if not pending_sync:
+		pending_sync=true
+		_refresh.call_deferred()
+
+func _refresh():
+	pending_sync=false
+	_rebuild()
+
+func layers():
+	if not stage or e.hull.is_empty(): return
+	var shaped: bool=e.hull.has("lofted_shell")
+	stage.visible_grid=false
+	stage.grid.hide()
+	stage.guides.visible=false
+	stage.shell.visible=layer==0 and not e.hull.get("block_hull",false)
+	stage.fittings.visible=stage.shell.visible
+	stage.decks.visible=layer==0 or layer==3
+	for i in e.hull.get("decks",[]).size():
+		var surface=stage.decks.get_node_or_null("Deck%d"%i)
+		var lid=stage.decks.get_node_or_null("DeckHatch%d"%i)
+		var show_deck:bool=layer==0 or (layer==3 and e.hull.decks[i].edge_z[1]<e._depth()*0.5)
+		if surface: surface.visible=show_deck
+		if lid: lid.visible=show_deck
+	stage.frame_profiles.visible=shaped and (layer!=0 or not e.hull.lofted_shell or stage.handles.toggle.button_pressed)
+	for child in stage.frame_profiles.get_children():
+		child.visible=layer!=1 if child==stage.frame_profiles.walls else layer!=3
+	stage.spans.visible=layer in [0,2]
+	stage.model.visible=true
+	stage.blocks=b.data.blocks
+	if layer in [1,3]:
+		var deck_z:float=e._depth()*100
+		stage.blocks=b.data.blocks.filter(func(item):return item.kind in STEEL if layer==1 else item.at[2]<deck_z)
+		stage.model.sync(stage.blocks,stage.cut)
+	else:
+		stage.model.sync(b.data.blocks,stage.cut)
+	stage.handles.visible=shaped and page==0
+	refit.visible=page==5 and b.data.blocks.any(func(item):return item.kind in ["boiler","condenser","steamengine","pump"])
+
+func show_layer(i: int):
+	layer=i
+	views[i].button_pressed=true
+	layers()
+
+func open_page(i: int):
+	if tabs[i].disabled: return
+	page=i
+	tabs[i].button_pressed=true
+	stage.placement=Callable()
+	stage.handles.toggle.button_pressed=false
+	stage.handles.plating.button_pressed=false
+	b.ids.clear()
+	active_id=-1
+	chosen=""
+	selected_run=-2
+	b.choose(6)
+	_help()
+	show_layer([0,1,2,2,0,3,0][page])
+	_rebuild()
+	scroller.scroll_vertical=0
+
+func _rebuild():
+	if not is_inside_tree() or e.hull.is_empty(): return
+	if form:
+		inspector.remove_child(form)
+		form.queue_free()
+	fields.clear()
+	stage.placement=Callable()
+	highlight.mesh=null
+	form=VBoxContainer.new()
+	form.add_theme_constant_override("separation",7)
+	inspector.add_child(form)
+	manual_panel.visible=page==4
+	if page==4:
+		manual_panel.folded=false
+	else:
+		manual_panel.folded=true
+	var h: Dictionary=e.hull
+	if h.frames.is_empty():
+		_note("Новый корпус   /   размеры в метрах",GOLD)
+		_field("l","Длина",48.,1.,1000.)
+		_field("w","Ширина",8.4,0.5,200.)
+		_field("h","Высота борта",4.6,0.7,100.)
+		_field("n","Сечений",17,3,128,1.)
+		_button(form,"Заложить киль",_seed,true)
+		_button(form,"Начать с чертежа",func():e.start_blueprint.pressed.emit())
+		return
+	var a:float=h.frames[0].station
+	var z:float=h.frames[-1].station
+	var height:float=e._depth()
+	var count:int=stage.frame_profiles.stations.size()
+	_note("%.2f м    /    %d сеч.    /    %d рам"%[z-a,h.frames.size(),count if count else h.frames.size()])
+	form.add_child(HSeparator.new())
+	match page:
+		0:
+			_note("ОБВОДЫ",GOLD)
+			_button(form,"Редактировать сечение",e._set_mode.bind(0),true)
+			var row:=_line()
+			for i in [1,2]:
+				_button(row,["","Вид сбоку","Полуширота"][i],e._set_mode.bind(i))
+			if h.has("lofted_shell"):
+				_button(form,"Выровнять станции",e.fair_frames.pressed.emit)
+				_button(form,"Сгладить обводы",e.fair_hull.pressed.emit)
+				_note("ОБШИВКА",GOLD)
+				_button(form,e.plate_button.text,e.plate_button.pressed.emit)
+				var colors:=_line()
+				colors.add_child(_small("Цвет"))
+				for k in 2:
+					var pick:=ColorPickerButton.new()
+					pick.edit_alpha=false
+					pick.color=Color(h.get("shell_paint",["41464b","41464b"])[k])
+					pick.custom_minimum_size.x=72
+					pick.tooltip_text="Надводная часть" if k==0 else "Подводная часть"
+					colors.add_child(pick)
+					pick.popup_closed.connect(func():b.palette.color=pick.color;b._paint_hull(k))
+				_note("Для правки отдельных листов включите «Листы» в окне модели.")
+		1:
+			if h.has("lofted_shell"): _runs(a,z)
+			_catalogue(STEEL,height)
+		2:
+			_note("НАСТИЛ ПО ОБВОДАМ",GOLD)
+			var decks: Array=h.get("decks",[])
+			for i in decks.size():
+				_button(form,"%s   ·   %.2f м"%[decks[i].name,decks[i].edge_z[1]],_deck.bind(i))
+			var low:=snappedf(height*0.15,0.01)
+			var bottom: Array=h.frames.filter(func(frame):return frame.section.any(func(p):return p.y<low-0.01))
+			_field("a","От X",bottom.front().station if bottom.size()>1 else a)
+			_field("b","До X",bottom.back().station if bottom.size()>1 else z)
+			_field("level","Отметка Z",low,0.,height)
+			_button(form,"Добавить второе дно",_add_deck.bind("Второе дно"),true)
+			_button(form,"Добавить палубу",_add_deck.bind("Палуба"))
+			_button(form,"Профиль, люки и отделка",_deck.bind(-1))
+			_note("У оконечностей с подъёмом киля укоротите второе дно.")
+		3:
+			_walls(a,z,height)
+		4:
+			_field("level","Основание Z",height,0.).value_changed.connect(func(v):stage.plane=roundi(v*100.))
+			stage.plane=roundi(height*100.)
+			_note("Стойки можно поставить и в разделе «Набор» по номеру рамы.")
+		5:
+			_catalogue(ENGINE,_inner_height())
+			_pipes()
+		6:
+			_catalogue(OUTFIT,height)
+
+func _small(text: String) -> Label:
+	var l:=Label.new()
+	l.text=text
+	return l
+
+func _inner_height() -> float:
+	var z:=0.
+	for d in e.hull.get("decks",[]):
+		if d.edge_z[1]<e._depth()*0.5: z=maxf(z,d.edge_z[1])
+	return z
+
+func _seed():
+	e._edit_plan(Parts.seed(_v("l"),_v("w"),_v("h"),int(_v("n"))))
+	if not e.hull.frames.is_empty():
+		e._set_mode(4)
+		open_page(1)
+
+func _deck(index: int):
+	e._set_mode(1)
+	e.deck_panel.visible=true
+	e._view.deck_tools=true
+	if index>=0: e.deck_panel._pick(index)
+
+func _add_deck(title: String):
+	e._edit_plan(Parts.deck(e.hull.get("decks",[]).size(),title,_v("a"),_v("b"),_v("level"),title=="Палуба"))
+
+func _runs(a: float,z: float):
+	_note("СЕРИИ ШПАНГОУТОВ",GOLD)
+	var entries:=["Новая серия"]
+	var runs:Array=e.hull.get("rib_runs",[])
+	if selected_run==-2 and not runs.is_empty(): selected_run=runs.size()/2
+	for run in runs: entries.append("%.2f … %.2f м   /   шаг %.2f"%run)
+	if selected_run<0 or selected_run>=runs.size(): selected_run=-1
+	_menu(entries,_run_select,selected_run+1)
+	var values:Array=runs[selected_run] if selected_run>=0 else [a,z,0.75]
+	_field("from","Начало X",values[0])
+	_field("to","Конец X",values[1])
+	_field("pitch","Шпация",values[2],0.05)
+	_button(form,"Изменить серию" if selected_run>=0 else "Установить серию",_runs_apply.bind(false),true)
+	if selected_run>=0: _button(form,"Снять серию",_runs_apply.bind(true))
+	_button(form,e.stringer_button.text,e.stringer_button.pressed.emit)
+	_note("Для одной рамы задайте одинаковые начало и конец.")
+	if selected_run>=0: _highlight_range(values[0],values[1])
+
+func _highlight_range(first:float,last:float):
+	var pts:=PackedVector3Array()
+	for line in stage.frame_profiles.lines:
+		if line[0][0]>=first-1e-6 and line[0][0]<=last+1e-6:
+			for v in line: pts.append(Vector3(v[0],v[2],-v[1]))
+	stage._lines(highlight,pts,GOLD,true)
+
+func _run_select(i: int):
+	selected_run=i-1
+	_rebuild()
+
+func _runs_apply(remove: bool):
+	var runs:Array=e.hull.get("rib_runs",[]).duplicate(true)
+	if selected_run>=0: runs.remove_at(selected_run)
+	var run:=[_v("from"),_v("to"),_v("pitch")]
+	if not remove: runs.append(run)
+	runs.sort_custom(func(x,y):return x[0]<y[0])
+	var previous:String=e.canonical
+	e._edit_plan({"kind":"yard_layout","runs":runs})
+	if previous!=e.canonical: selected_run=-1 if remove else runs.find(run)
+
+func _frame_binding(key: String):
+	var stations: Array=stage.frame_profiles.stations
+	if stations.is_empty(): return
+	var entries:=["Привязать X к раме…"]
+	for i in stations.size(): entries.append("№ %d     X = %.3f м"%[i+1,stations[i]])
+	_menu(entries,func(i):
+		if i>0:
+			fields[key].value=stations[i-1]
+			_highlight_range(stations[i-1],stations[i-1])
+		else: highlight.mesh=null)
+
+func _walls(a: float,z: float,height: float):
+	_note("СТЕНА ПО ОБВОДАМ",GOLD)
+	var half:=0.
+	for frame in e.hull.frames:
+		for p in frame.section: half=maxf(half,absf(p.x))
+	half=ceilf(half*100.)/100.
+	var axis:=_menu(["Поперечная","Продольная"],Callable())
+	_field("pos","Положение X",0.,-1500.,1500.,0.001)
+	var binding:Control=null
+	if not stage.frame_profiles.stations.is_empty():
+		_frame_binding("pos")
+		binding=form.get_child(-1)
+	_field("a","От Y",-half)
+	_field("b","До Y",half)
+	_field("bottom","Низ Z",0.,0.)
+	_field("top","Верх Z",height,0.)
+	axis.item_selected.connect(func(i):
+		for k in ["pos","a","b"]:
+			var row=fields[k].get_parent()
+			var text:String={"pos":"Положение ","a":"От ","b":"До "}[k]
+			row.get_child(0).text=text+("XY"[i] if k=="pos" else "YX"[i])
+		fields.a.value=a if i else -half
+		fields.b.value=z if i else half
+		fields.pos.value=0.
+		highlight.mesh=null
+		if binding: binding.visible=i==0)
+	var material:=_menu(["Сталь","Дерево","Алюминий"],Callable())
+	_button(form,"Установить стену",func():
+		if (axis.selected==0 and (_v("pos")<a or _v("pos")>z)) or (axis.selected==1 and absf(_v("pos"))>=half) or _v("bottom")>=height:
+			e._status.text="Стена должна пересекать корпус."
+			return
+		if _v("top")<=_v("bottom") or _v("b")<=_v("a"):
+			e._status.text="Проверьте границы стены."
+			return
+		e._edit_plan(Parts.wall(axis.selected==0,_v("pos"),_v("a"),_v("b"),_v("bottom"),_v("top"),b.STOCK[material.selected])),true)
+	_button(form,"План помещений и проёмы",e._set_mode.bind(3))
+	var entries:=[]
+	var indices:=[]
+	var parts:Array=e.hull.get("parts",[])
+	for i in parts.size():
+		var p:Dictionary=parts[i]
+		if p.kind!="wall": continue
+		indices.append(i)
+		entries.append("Стена %d   ·   "%[i+1]+("X %.2f м"%p.a[0] if p.a[0]==p.b[0] else "Y %.2f м"%p.a[1]))
+	if not entries.is_empty():
+		_note("УСТАНОВЛЕНО",GOLD)
+		var list:=_menu(entries,Callable())
+		_button(form,"Снять стену",func():e._edit_plan({"kind":"erase","index":indices[list.selected]}))
+
+func _catalogue(kinds: Array,level: float):
+	_note("МОНТАЖ   /   МЕТРЫ",GOLD)
+	var items:=["Новая деталь"]
+	var ids:=[-1]
+	for part in b.data.blocks:
+		if part.get("decor_profile",part.kind) in kinds:
+			ids.append(int(part.id))
+			items.append("№ %d    %s"%[part.id,part.name])
+	if not ids.has(active_id): active_id=-1
+	_menu(items,func(i):_inspect(ids[i]),ids.find(active_id))
+	var old:Dictionary=b._find(active_id)
+	if not old.is_empty(): chosen=old.get("decor_profile",old.kind)
+	if not kinds.has(chosen): chosen=kinds[0]
+	var pick:=_menu(kinds.map(func(k):return Parts.TYPES[k][0]),func(i):
+		chosen=kinds[i]
+		var spec:Array=Parts.TYPES[chosen]
+		for k in 3: fields["xyz"[k]].value=spec[k+1]
+		if chosen=="beam": fields.Z.value=level-spec[3]
+		_drive_fields(),kinds.find(chosen))
+	pick.disabled=active_id>=0
+	var spec:Array=Parts.TYPES[chosen]
+	_field("X","Центр X",0. if old.is_empty() else (old.at[0]+old.size[0]*0.5)*0.01,-1500.,1500.,0.005)
+	_frame_binding("X")
+	_field("Y","Центр Y",0. if old.is_empty() else (old.at[1]+old.size[1]*0.5)*0.01,-1500.,1500.,0.005)
+	_field("Z","Основание Z",level if old.is_empty() else old.at[2]*0.01)
+	_button(form,"Указать место в 3D",_aim)
+	if not stage.frame_profiles.stations.is_empty():
+		snap_toggle=CheckButton.new()
+		snap_toggle.text="К ближайшей раме"
+		snap_toggle.button_pressed=page==1
+		form.add_child(snap_toggle)
+	for k in 3:
+		_field("xyz"[k],["Длина","Ширина","Высота"][k],spec[k+1] if old.is_empty() else old.size[k]*0.01,0.01)
+	_drive_fields()
+	if page==1:
+		_button(form,"Бимс по ширине рамы",_fit_beam)
+	var mat:=_menu(["Сталь","Дерево","Алюминий"],Callable(),b.STOCK.find(old.get("material","steel")))
+	_button(form,"Применить" if active_id>=0 else "Установить",_put.bind(mat),true)
+	if active_id>=0:
+		var row:=_line()
+		_button(row,"К детали",func():b._fit_boxes([old]))
+		_button(row,"Удалить",func():
+			b.ids=[active_id]
+			b.erase()
+			active_id=-1)
+		_button(form,"Новая деталь",_inspect.bind(-1))
+		if page==1 and not b.report.text.is_empty() and b.report.visible: _note(b.report.text)
+	if page==5:
+		_note("Для хода соедините котёл и конденсатор с машиной по пару, их же с насосом по воде. Машину соедините с валом.")
+
+func _drive_fields():
+	fields.x.get_parent().visible=chosen!="propeller"
+	fields.z.get_parent().visible=chosen not in ["shaft","propeller"]
+	fields.y.get_parent().get_child(0).text="Диаметр" if chosen in ["propeller","shaft"] else "Ширина"
+
+func _fit_beam():
+	var x:=_v("X")
+	var z:=_v("Z")
+	var lo:=-INF
+	var hi:=INF
+	for h in [z,z+_v("z")]:
+		var left:=INF
+		var right:=-INF
+		for line in stage.frame_profiles.lines:
+			if absf(line[0][0]-x)>0.005: continue
+			var p:Array=line[0]
+			var q:Array=line[1]
+			if p[2]==q[2] or h<minf(p[2],q[2]) or h>maxf(p[2],q[2]): continue
+			var y:=lerpf(p[1],q[1],(h-p[2])/(q[2]-p[2]))
+			right=maxf(right,y)
+			left=minf(left,y)
+		lo=maxf(lo,left)
+		hi=minf(hi,right)
+	if chosen!="beam" or hi<=lo:
+		e._status.text="Выберите бимс, привяжите его к раме и задайте высоту внутри корпуса."
+		return
+	fields.Y.value=(hi+lo)/2.
+	fields.y.value=floorf((hi-lo)*100.)/100.
+
+func _aim():
+	stage.handles.toggle.button_pressed=false
+	stage.handles.plating.button_pressed=false
+	e._status.text="Щёлкните в модели на плоскости Z = %.2f м. Esc — выход."%_v("Z")
+	stage.placement=func(pixel):
+		var hit=stage._point(pixel,2,_v("Z")*100.)
+		if hit==null: return
+		var x:float=hit.x*0.01
+		if is_instance_valid(snap_toggle) and snap_toggle.button_pressed and not stage.frame_profiles.stations.is_empty():
+			var best:=INF
+			for station in stage.frame_profiles.stations:
+				var dist:=absf(station-hit.x*0.01)
+				if dist<best:
+					best=dist
+					x=station
+			_highlight_range(x,x)
+		fields.X.value=x
+		fields.Y.value=hit.y*0.01
+		stage.placement=Callable()
+		e._status.text="Координаты перенесены. Нажмите «Установить» или «Применить»."
+
+func _input(event):
+	if stage and stage.placement.is_valid() and event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
+		stage.placement=Callable()
+		e._status.text="Установка отменена."
+
+func _put(mat: OptionButton):
+	var d:Dictionary=b.data.duplicate(true)
+	var id:=active_id
+	if id<0:
+		id=1
+		for part in d.blocks: id=maxi(id,int(part.id)+1)
+	var item:=Parts.item(id,chosen,_v("X"),_v("Y"),_v("Z"),[_v("x"),_v("y"),_v("z")],b.STOCK[mat.selected])
+	if active_id<0: d.blocks.append(item)
+	else:
+		for part in d.blocks:
+			if int(part.id)==active_id:
+				part.at=item.at
+				part.size=item.size
+				part.material=item.material
+				if item.has("drive"):
+					part.drive.diameter_cm=item.drive.diameter_cm
+					part.drive.length_cm=item.drive.length_cm
+	b._commit(d)
+	if not b._find(id).is_empty(): _inspect(id)
+
+func _pick(_mouse,hit,_shift):
+	if b.mode!=6 or hit.id<0: return
+	var item:Dictionary=b._find(hit.id)
+	if item.is_empty(): return
+	var kind=item.get("decor_profile",item.kind)
+	var i:=1 if kind in STEEL else (5 if kind in ENGINE else 6)
+	if i==6 and kind not in OUTFIT: return
+	if page!=i:
+		var before:=layer
+		open_page(i)
+		show_layer(before)
+	_inspect(int(hit.id))
+
+func _inspect(id: int):
+	active_id=id
+	b.ids=[] if id<0 else [id]
+	b._update()
+	_rebuild()
+
+func _pipes():
+	var items:=[]
+	var ids:=[]
+	for part in b.data.blocks:
+		if part.kind in ENGINE:
+			ids.append(int(part.id))
+			items.append("№ %d    %s"%[part.id,part.name])
+	if ids.size()<2: return
+	_note("СВЯЗИ МЕХАНИЗМОВ",GOLD)
+	var left:=_menu(items,Callable())
+	var right:=_menu(items,Callable(),1)
+	var mode:=_menu(["Пар","Вода","Вал"],Callable())
+	_button(form,"Соединить / разъединить",func():
+		if left.selected==right.selected: return
+		var d:Dictionary=b.data.duplicate(true)
+		var link:={"a":ids[left.selected],"b":ids[right.selected],"channel":["steam","fluid","torque"][mode.selected]}
+		for existing in d.links:
+			if existing.channel==link.channel and existing.a in [link.a,link.b] and existing.b in [link.a,link.b]:
+				d.links.erase(existing)
+				b._commit(d)
+				return
+		d.links.append(link)
+		b._commit(d))
+	for link in b.data.links:
+		if link.channel in ["steam","fluid","torque"]:
+			_note("№ %d    —    %s    —    № %d"%[link.a,{"steam":"Пар","fluid":"Вода","torque":"Вал"}[link.channel],link.b])

@@ -23,6 +23,7 @@ var marks := Node3D.new()
 var handles: Control
 var manual
 var spans := preload("res://scripts/bench/span_mesh.gd").new()
+var placement: Callable
 var orbit := true
 var drag := {}
 var stretch_axis := -1 # −2 отключено, −1 плоскость, 0…2 ось профиля
@@ -233,9 +234,9 @@ static func has_all_steel_frames(hull: Dictionary) -> bool:
 	return not frames.is_empty() and frames.all(
 		func(f): return f.get("material",{}).get("name","")=="Сталь")
 
-func geometry(hull: Dictionary, mesh: ArrayMesh) -> void:
+func geometry(hull: Dictionary, mesh: ArrayMesh, bridge=null, json := "") -> void:
 	shell.mesh = mesh
-	frame_profiles.rebuild(hull)
+	frame_profiles.rebuild(hull,bridge,json)
 	fittings.rebuild(hull)
 	is_shell_preview = hull.has("lofted_shell") and not hull.lofted_shell
 	has_steel_shell = not is_shell_preview and mesh != null and has_all_steel_frames(hull)
@@ -473,6 +474,9 @@ func _gui_input(event: InputEvent) -> void:
 		if event.pressed:
 			grab_focus()
 			manual.click(event.position)
+		return
+	if placement.is_valid() and event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_LEFT:
+		placement.call(event.position)
 		return
 	if handles and handles.handle(event):
 		return

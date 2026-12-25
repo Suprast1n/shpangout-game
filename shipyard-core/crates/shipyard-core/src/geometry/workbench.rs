@@ -40,6 +40,9 @@ pub enum Component {
     Light,
     Valve,
     Motor,
+    Boiler,
+    SteamEngine,
+    Condenser,
     Shaft,
     Propeller,
     Sensor,
@@ -100,6 +103,7 @@ pub enum DecorProfile {
     Vent,
     Winch,
     Boat,
+    Roof,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -252,9 +256,9 @@ impl Block {
                 self.kind,
                 Battery | Light | Motor | Pump | Sensor | Display | Switch
             ),
-            Channel::Fluid | Channel::Steam => matches!(self.kind, Pump | Valve | Motor),
+            Channel::Fluid | Channel::Steam => matches!(self.kind, Pump | Valve | Motor | Boiler | SteamEngine | Condenser),
             Channel::Air => matches!(self.kind, Valve | Pump),
-            Channel::Torque => matches!(self.kind, Shaft | Propeller | Motor | Pump),
+            Channel::Torque => matches!(self.kind, Shaft | Propeller | Motor | Pump | SteamEngine),
         }
     }
 }
@@ -481,7 +485,7 @@ impl Workbench {
 
 impl Hull {
     pub fn equipment_load(&self) -> (f64, [f64; 3]) {
-        let (mut mass, mut moment) = super::panel_load(&self.parts);
+        let (mut mass, mut moment) = super::part::panels(&self.parts,self.fit_walls.then_some(self), |_| {});
         if self.lofted_shell.is_some() {
             for (extra, extra_moment) in [self.lofted_member_load(), self.lofted_shell_load()] {
                 mass += extra;

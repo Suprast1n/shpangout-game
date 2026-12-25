@@ -78,6 +78,10 @@ pub struct Hull {
     /// None — старый чертёж, Some(false) — каркас, Some(true) — стальная оболочка.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lofted_shell: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rib_runs: Vec<[f64;3]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fit_walls: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lofted_stringers: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -108,6 +112,8 @@ impl Hull {
             workbench: None,
             block_hull: false,
             lofted_shell: None,
+            rib_runs: vec![],
+            fit_walls: false,
             lofted_stringers: false,
             profiled_keel: false,
             steel_wear: 0,
@@ -157,6 +163,8 @@ impl Hull {
         if let Some(w) = &self.workbench {
             w.validate()?;
         }
+        self.rib_stations()?;
+        if self.fit_walls && self.lofted_shell.is_none() {return Err(CoreError::Invalid("Для подгонки стен нужны согласованные обводы"));}
         for part in &self.parts {
             part.validate()?;
         }

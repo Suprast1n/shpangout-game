@@ -51,7 +51,7 @@ func exercise() -> void:
 	await tree.scene_changed
 	var menu: Control=tree.current_scene
 	var card: Control=menu.get_node("%Blueprint")
-	check(card.visible and not card.is_recent and card.lines.size()>20,"menu draws the sample blueprint before first save")
+	check(card.visible and not card.is_recent and card.lines.size()==17,"menu draws the 17 sections of Ladoga before first save")
 	menu.get_node("%Appearance").pressed.emit()
 	var dialog: Control=menu.appearance
 	await settle()
@@ -135,5 +135,20 @@ func exercise() -> void:
 	check(editor.project_path.is_empty() and editor.underlay.texture==null,"new hull cannot overwrite the previous project")
 	check(FileAccess.get_file_as_string(file_path)==good,"opening and creating did not write the file")
 	DirAccess.remove_absolute(file_path)
+	tree.change_scene_to_file(MENU)
+	await tree.scene_changed
+	tree.current_scene.get_node("%Ladoga").pressed.emit()
+	await tree.scene_changed
+	editor=tree.current_scene
+	check(editor.hull.name=="Ладога" and editor.project_path.is_empty(),"образец открывается своей копией")
+	editor._project_action(10)
+	if tree.current_scene==editor:
+		printerr(editor._status.text)
+		tree.quit(1)
+		return
+	await tree.scene_changed
+	var voyage=tree.current_scene
+	check(voyage.slipway!=null and voyage.blocks.rounded.counts.get("boiler",0)==2,"собранное судно на стапеле")
+	check(voyage.hull.get_node("LoftMembers").stations.size()==71,"набор сохранён в рейсе")
 	print("ACCEPTANCE PROJECT MENU: ","PASS" if ok else "FAIL")
 	tree.quit(0 if ok else 1)

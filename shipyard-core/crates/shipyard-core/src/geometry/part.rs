@@ -66,6 +66,10 @@ impl Stock {
 /// Масса листов и первые моменты. Последняя деталь перекрывает предыдущую
 /// в своей плоскости, поэтому проёмы вырезают материал один раз.
 pub fn panel_load(parts: &[Part]) -> (f64, [f64; 3]) {
+    panels(parts, None, |_| {})
+}
+
+pub(super) fn panels(parts:&[Part], hull:Option<&super::Hull>, mut emit:impl FnMut([[f64;3];3])) -> (f64,[f64;3]) {
     let mut mass = 0.;
     let mut moments = [0.; 3];
     for (i, p) in parts.iter().enumerate() {
@@ -110,6 +114,19 @@ pub fn panel_load(parts: &[Part]) -> (f64, [f64; 3]) {
                     .iter()
                     .any(|q| q.covers(u, center[u]) && q.covers(v, center[v]))
                 {
+                    continue;
+                }
+                if let Some(h) = hull.filter(|_|p.kind == Tool::Wall) {
+                    h.wall_faces(p,[x[0],x[1]],[y[0],y[1]],|triangle| {
+                        let [a,b,c]=triangle;
+                        let area=((b[u]-a[u])*(c[v]-a[v])-(b[v]-a[v])*(c[u]-a[u])).abs()*0.5;
+                        if area>0. {
+                            let dm=area*p.material.surface_density();
+                            mass+=dm;
+                            for k in 0..3 {moments[k]+=dm*(a[k]+b[k]+c[k])/3.;}
+                            emit(triangle);
+                        }
+                    });
                     continue;
                 }
                 let dm = (x[1] - x[0]) * (y[1] - y[0]) * p.material.surface_density();

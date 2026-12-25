@@ -72,6 +72,25 @@ fn main() {
         });
     };
 
+    {
+        use shipyard_core::geometry::{Part, Stock, Tool};
+        let mut h = Hull::barge("Стапель", 10., 4., 3., 3);
+        h.lofted_shell = Some(false);
+        h.fit_walls = true;
+        h.rib_runs = vec![[-5., 0., 1.], [0., 5., 0.5]];
+        let ribs = 16. * 14. * 0.04 * 0.04 * 7850.;
+        add("Верфь", "16 рам по 14 м", "кг", h.equipment_load().0, ribs, 1e-8);
+        h.parts.push(Part {
+            kind: Tool::Wall,
+            a: [0., -5., 0.],
+            b: [0., 5., 5.],
+            material: Stock::Steel,
+        });
+        let (m, moments) = h.equipment_load();
+        add("Верфь", "Переборка 4 × 3 м", "кг", m - ribs, 4. * 3. * 0.004 * 7850., 1e-8);
+        add("Верфь", "Высота ЦТ", "м", moments[2] / m, 1.5, 1e-10);
+    }
+
     // Из напора 0,5 м: Q = 0,7 A sqrt(2gh), дальность до сухого пола
     // при падении на 1 м = 2 Cd sqrt(h·1). Не используем функции решателя в эталоне.
     let mut tank = FloodingNetwork::new(1.5);

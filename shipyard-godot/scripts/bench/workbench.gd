@@ -8,7 +8,7 @@ const Grid := preload("res://scripts/bench/chunks.gd")
 const DriveMesh := preload("res://scripts/bench/propulsion_mesh.gd")
 const Select := preload("res://scripts/bench/selection.gd")
 const TYPES := {"block":"Блок", "decor":"Декор", "door":"Дверь","window":"Окно","hatch":"Люк","stairs":"Лестница","pump":"Насос","battery":"Батарея","switch":"Кнопка","light":"Свет","valve":"Клапан","motor":"Мотор","shaft":"Вал","propeller":"Гребной винт","sensor":"Датчик","display":"Дисплей",
-	"keel":"Киль","girder":"Балка · X","beam":"Бимс · Y","webframe":"Шпангоут · Z","pillar":"Пиллерс","solid":"Массив"}
+	"keel":"Киль","girder":"Балка · X","beam":"Бимс · Y","webframe":"Шпангоут · Z","pillar":"Пиллерс","solid":"Массив","boiler":"Котёл","steamengine":"Паровая машина","condenser":"Конденсатор"}
 const PROFILES := {
 	"keel":[[1,2,3],[1200,20,30]],
 	"girder":[[1,2,3],[400,20,30]],
@@ -96,6 +96,7 @@ func _section(caption: String, opened := false) -> void:
 	sidebar.add_theme_constant_override("separation",7)
 	tab.add_child(sidebar)
 
+var navigator
 var special := false
 var detail_window: Window
 var detail_undo := []
@@ -147,6 +148,7 @@ func _check(box: Control, text: String, fn: Callable) -> CheckBox:
 func _ready() -> void:
 	size_flags_vertical = SIZE_EXPAND_FILL
 	var tools := HFlowContainer.new()
+	tools.visible=special
 	tools.add_theme_constant_override("h_separation",5)
 	add_child(tools)
 	var group := ButtonGroup.new()
@@ -183,6 +185,7 @@ func _ready() -> void:
 		build_on_deck.tooltip_text="Поставить строительную плоскость на верх обшивки посередине корпуса. Сетка не будет цепляться за детали."
 		build_on_deck.hide()
 	var mid := HBoxContainer.new()
+	mid.name="WorkArea"
 	mid.size_flags_vertical = SIZE_EXPAND_FILL
 	add_child(mid)
 	var left := VBoxContainer.new()
@@ -192,6 +195,7 @@ func _ready() -> void:
 	stage.action.connect(_action)
 	stage.hovered.connect(func(p):coords.text="X %s   Y %s   Z %s" % [Units.length(p.x*0.01),Units.length(p.y*0.01),Units.length(p.z*0.01)])
 	var view := HFlowContainer.new()
+	view.visible=special
 	left.add_child(view)
 	_check(view,"Сетка",func(on):stage.visible_grid=on;stage.update_grid()).button_pressed = true
 	_check(view,"Рентген",func(on):stage.xray=on;_update())
@@ -226,6 +230,7 @@ func _ready() -> void:
 	help.add_theme_font_size_override("font_size",13)
 	status.add_theme_color_override("font_color",Color("95e3dc"))
 	var scroll := ScrollContainer.new()
+	scroll.visible=special
 	mid.add_child(scroll)
 	scroll.custom_minimum_size.x = 340
 	scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
@@ -651,7 +656,7 @@ func load_data(hull: Dictionary, canonical: String, bridge) -> void:
 	stage.cancel_drag()
 	if refit and free_build and not data.blocks.is_empty():
 		_fit()
-	stage.geometry(hull,null if free_build else ship.design_mesh(canonical))
+	stage.geometry(hull,null if free_build else ship.design_mesh(canonical),ship,canonical)
 	stage.spans.rebuild(data,ship,canonical)
 	stage.decks.rebuild(hull,canonical,ship)
 	if cladding != null:
@@ -699,6 +704,7 @@ func _update() -> void:
 	if not special:
 		frames.refresh()
 	_member_display()
+	if navigator: navigator.layers()
 
 func part_count() -> int:
 	return data.blocks.size()+data.get("spans",[]).size()

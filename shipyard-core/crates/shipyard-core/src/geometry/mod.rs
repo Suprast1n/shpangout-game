@@ -18,6 +18,7 @@ mod outline;
 mod plating;
 pub use outline::{Cut, Outline};
 mod shell;
+mod yard;
 pub use shell::ShellSeed;
 mod part;
 pub use part::{panel_load, Part, Stock, Tool};

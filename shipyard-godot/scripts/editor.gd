@@ -49,7 +49,9 @@ const LINER_LESSON := "Учебный лайнер с чертежом"
 const LEGACY_LINER_LESSON := "Лайнер · по чертежу"
 const LINER_SECTION := 48
 var liner_guide := preload("res://scripts/liner_lesson.gd").new()
-const BUILDS := {"Грузовой пароход · 136 м":"cargo_steamer","Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Палубы · проба":"deck_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors", LINER_LESSON:"liner_lesson"}
+const SAMPLE := "Ладога · 48 м"
+var yard := preload("res://scripts/bench/yard.gd").new()
+const BUILDS := {SAMPLE:"ladoga","Грузовой пароход · 136 м":"cargo_steamer","Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Палубы · проба":"deck_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors", LINER_LESSON:"liner_lesson"}
 var plan := preload("res://scripts/interior_plan.gd").new()
 var hull_controls: Array[Control] = []
 const UNDO_CAP := 100
@@ -90,7 +92,7 @@ const LEVEL_COLORS := {
 func _ready() -> void:
 	ship = ClassDB.instantiate("ShipSim")
 	theme = Theme.new()
-	theme.default_font_size=15
+	theme.default_font_size=14
 	var bg := ColorRect.new()
 	bg.color=Color("0c1724")
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -112,15 +114,13 @@ func _ready() -> void:
 	_refresh_timer.one_shot = true
 	_refresh_timer.timeout.connect(refresh_panel)
 	add_child(_refresh_timer)
-	for n in ship.preset_names():
-		_preset_menu.add_item(n)
-	for title in BUILDS:
+	for title in [SAMPLE,"Пустой стапель"]:
 		_preset_menu.add_item(title)
 	if TrialSession.new_project:
 		TrialSession.new_project = false
 		load_preset("Пустой стапель")
 	elif TrialSession.blueprint.is_empty():
-		load_preset("Баржа")
+		load_preset(SAMPLE)
 	else:
 		if load_json(TrialSession.blueprint):
 			project_path=TrialSession.project_path
@@ -155,8 +155,13 @@ func _build_ui() -> void:
 	margin.add_child(root)
 
 	var bar := HFlowContainer.new()
+	bar.name="EditorBar"
 	bar.add_theme_constant_override("h_separation", 4)
 	root.add_child(bar)
+	var brand := _lbl("  Ш П А Н Г О У Т    /    ВЕРФЬ   ")
+	brand.add_theme_color_override("font_color",Color("edc385"))
+	brand.add_theme_font_size_override("font_size",14)
+	bar.add_child(brand)
 	var menu_b := Button.new()
 	menu_b.text = "Меню"
 	menu_b.pressed.connect(_confirm_main_menu)
@@ -164,6 +169,13 @@ func _build_ui() -> void:
 	_preset_menu = OptionButton.new()
 	_preset_menu.item_selected.connect(func(i: int): load_preset(_preset_menu.get_item_text(i)))
 	bar.add_child(_preset_menu)
+	_preset_menu.hide()
+	var fresh:=MenuButton.new()
+	fresh.text="Создать  ▾"
+	fresh.get_popup().add_item("Пустой стапель")
+	fresh.get_popup().add_item(SAMPLE)
+	fresh.get_popup().id_pressed.connect(func(i): _replace_project("Пустой стапель" if i==0 else SAMPLE))
+	bar.add_child(fresh)
 	bar.add_child(VSeparator.new())
 	for m in ["Сечение", "Бок", "Полуширота", "Интерьер", "3D"]:
 		view_choice.add_item(m)
@@ -214,6 +226,13 @@ func _build_ui() -> void:
 	file_menu.get_popup().add_item("Два корпуса, один шторм…",9)
 	file_menu.get_popup().id_pressed.connect(_project_action)
 	bar.add_child(file_menu)
+	bar.move_child(file_menu,2)
+	var save:=Button.new()
+	save.text="Сохранить"
+	save.tooltip_text="Сохранить проект   Ctrl+S"
+	save.pressed.connect(_project_action.bind(0))
+	bar.add_child(save)
+	bar.move_child(save,4)
 	var space := Control.new()
 	space.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	bar.add_child(space)
@@ -226,7 +245,7 @@ func _build_ui() -> void:
 	bar.add_child(sim_b)
 	var walk_b := Button.new()
 	walk_b.name = "LaunchAndWalk"
-	walk_b.text = "Спуск и прогулка"
+	walk_b.text = "Прогулка"
 	walk_b.pressed.connect(handoff_to_simulation.bind(true))
 	bar.add_child(walk_b)
 	start_blueprint.text="Начать по чертежу"
@@ -234,31 +253,34 @@ func _build_ui() -> void:
 	start_blueprint.pressed.connect(func():
 		_set_mode(0)
 		underlay_toggle.button_pressed=true)
-	bar.add_child(start_blueprint)
+	var extra:=HBoxContainer.new()
+	extra.hide()
+	root.add_child(extra)
+	extra.add_child(start_blueprint)
 	plate_button.name="PlateHull"
 	plate_button.pressed.connect(_plate_hull)
 	plate_button.hide()
-	bar.add_child(plate_button)
+	extra.add_child(plate_button)
 	shape_view_button.text="Сечения ↔ 3D"
 	shape_view_button.pressed.connect(func(): _set_mode(0 if view_choice.selected==4 else 4))
 	shape_view_button.hide()
-	bar.add_child(shape_view_button)
+	extra.add_child(shape_view_button)
 	stringer_button.name="AddStringers"
 	stringer_button.pressed.connect(func(): _edit_plan({"kind":"shell_stringers"}))
 	stringer_button.hide()
-	bar.add_child(stringer_button)
+	extra.add_child(stringer_button)
 	fair_frames.name="EvenFrameSpacing"
 	fair_frames.text="Выровнять шпации"
 	fair_frames.tooltip_text="Распределить шпангоуты равномерно от кормы до носа, сохранив их контуры и крайние станции."
 	fair_frames.pressed.connect(func(): _edit_plan({"kind":"shell_even"}))
 	fair_frames.hide()
-	bar.add_child(fair_frames)
+	extra.add_child(fair_frames)
 	fair_hull.name="FairHullShape"
 	fair_hull.text="Сгладить корпус"
 	fair_hull.tooltip_text="Мягкий проход по форме шпангоутов. Оконечности, киль и верхняя кромка сохраняются. Можно отменить."
 	fair_hull.pressed.connect(func(): _edit_plan({"kind":"shell_fair"}))
 	fair_hull.hide()
-	bar.add_child(fair_hull)
+	extra.add_child(fair_hull)
 
 	deck_button.name="DeckTool"
 	deck_button.text="Палубы"
@@ -275,11 +297,11 @@ func _build_ui() -> void:
 	deck_panel.selected.connect(func(i): _view.active_deck=i; _view.queue_redraw())
 	deck_panel.edited.connect(_edit_plan)
 
-	var frow := HBoxContainer.new()
+	var frow := HFlowContainer.new()
 	frame_row=frow
-	frow.add_theme_constant_override("separation", 6)
+	frow.add_theme_constant_override("h_separation", 6)
 	root.add_child(frow)
-	frow.add_child(_lbl("Шпангоут:"))
+	frow.add_child(_lbl("Сечение"))
 	_frame_spin = SpinBox.new()
 	_frame_spin.min_value = 0
 	_frame_spin.max_value = 0
@@ -311,7 +333,7 @@ func _build_ui() -> void:
 	_weld_spin.value_changed.connect(_on_weld)
 	frow.add_child(_weld_spin)
 	var add_b := Button.new()
-	add_b.text = "+ шпангоут"
+	add_b.text = "+ сечение"
 	add_b.tooltip_text = "У цельного каркаса новая рама встаёт посередине самого длинного пролёта."
 	add_b.pressed.connect(add_frame)
 	frow.add_child(add_b)
@@ -320,7 +342,7 @@ func _build_ui() -> void:
 	refine_points.pressed.connect(func(): _edit_plan({"kind":"shell_refine"}))
 	frow.add_child(refine_points)
 	var del_b := Button.new()
-	del_b.text = "− шпангоут"
+	del_b.text = "− сечение"
 	del_b.pressed.connect(remove_frame)
 	frow.add_child(del_b)
 
@@ -446,7 +468,25 @@ func _build_ui() -> void:
 
 	_status = Label.new()
 	_status.add_theme_font_size_override("font_size", 12)
+	_status.clip_text=true
 	root.add_child(_status)
+	yard.setup(self)
+
+func _replace_project(title: String) -> void:
+	var confirm:=ConfirmationDialog.new()
+	confirm.title="Сменить проект"
+	confirm.dialog_text="Открыть «%s»? Несохранённые изменения будут потеряны." % title
+	confirm.ok_button_text="Открыть"
+	confirm.cancel_button_text="Остаться"
+	add_child(confirm)
+	confirm.confirmed.connect(func():
+		if load_preset(title):
+			_set_mode(4)
+			yard.open_page(0))
+	confirm.visibility_changed.connect(func():
+		if not confirm.visible:
+			confirm.queue_free())
+	confirm.popup_centered()
 
 
 func _lbl(text: String) -> Label:
@@ -519,6 +559,8 @@ func _plate_hull() -> void:
 	_edit_plan({"kind":"shell_plate"})
 
 func _edit_plan(edit: Dictionary) -> void:
+	if edit.kind=="place" and hull.has("lofted_shell"):
+		edit.fit=true
 	var previous := canonical
 	deck_panel.hold = true if edit.kind in ["deck_set","deck_remove"] else false
 	var applied := _apply_edit(edit)
@@ -610,6 +652,9 @@ func _commit_trace() -> void:
 
 func _set_mode(m: int) -> void:
 	view_choice.select(m)
+	deck_button.visible=m<3 and hull.has("lofted_shell")
+	deck_panel.visible=deck_panel.visible and m<3
+	_view.deck_tools=deck_panel.visible
 	var blank: bool=hull.get("frames",[]).is_empty()
 	section_tools.visible=m<3
 	underlay_toggle.visible=m<2
@@ -683,6 +728,11 @@ func load_preset(name: String) -> bool:
 		return false
 	if not load_json(pj):
 		return false
+	# Внутренний идентификатор открытого образца для архивных уроков.
+	if _preset_menu.item_count>2:
+		_preset_menu.remove_item(2)
+	if name!=SAMPLE and name!="Пустой стапель":
+		_preset_menu.add_item(name)
 	for i in _preset_menu.item_count:
 		if _preset_menu.get_item_text(i)==name:
 			_preset_menu.select(i)
@@ -696,10 +746,8 @@ func load_preset(name: String) -> bool:
 		_set_mode(4)
 		_status.text="Грузовой пароход: корпус и палубные детали можно править."
 	if name=="Пустой стапель":
-		bench._select_type(0)
-		bench.brush_axes=[1,2,3]
-		for spin in bench.dimensions:
-			spin.value=bench.step.value
+		bench.choose(6)
+		yard._help()
 	return true
 
 
@@ -738,7 +786,7 @@ func load_json(json: String) -> bool:
 	refresh_panel()
 	_status.text = "Чертёж «%s»" % hull.name
 	if not hull.get("block_hull",false):
-		_status.text += "  ·  %d шпангоутов" % hull.frames.size()
+		_status.text += "  ·  %d сечений" % hull.frames.size()
 	storm_reference={}
 	if '"section_underlay"' in json or '"profile_underlay"' in json or '"storm_reference"' in json:
 		var project: Dictionary=JSON.parse_string(json)
@@ -972,8 +1020,8 @@ func _apply_edit(edit: Dictionary) -> bool:
 func _sync_frame_ui() -> void:
 	var free_build: bool = hull.get("block_hull",false)
 	plate_button.visible=hull.has("lofted_shell")
-	deck_button.visible=plate_button.visible
-	if not deck_button.visible:
+	deck_button.visible=plate_button.visible and view_choice.selected<3
+	if not plate_button.visible:
 		deck_panel.hide()
 		_view.deck_tools=false
 	deck_panel.set_hull(hull)
@@ -999,6 +1047,8 @@ func _sync_frame_ui() -> void:
 	bench.load_data(hull,canonical,ship)
 	_view.deck_geometry=bench.stage.decks
 	bench.stage.handles.sync()
+	plan.stations=bench.stage.frame_profiles.stations
+	yard.sync()
 	var frames: Array = hull.get("frames", [])
 	refine_points.visible=plate_button.visible
 	if refine_points.visible and not frames.is_empty():
@@ -1068,7 +1118,7 @@ func refresh_panel() -> Dictionary:
 		bench.status.text="Каркас · %d станций. Для спуска установите обшивку." % hull.frames.size()
 		return {}
 	if hull.frames.is_empty():
-		bench.status.text = "Каркас  ·  %d дет.   Добавьте обшивку для спуска." % bench.part_count() if not bench.data.blocks.is_empty() else "Откройте «Каркас и шпангоуты» или начните с любой детали."
+		bench.status.text = "Каркас  ·  %d дет.   Добавьте обшивку для спуска." % bench.part_count() if not bench.data.blocks.is_empty() else "Задайте размеры судна или откройте чертёж."
 		return {}
 	var rep = JSON.parse_string(ship.design_hydro_report(canonical))
 	if typeof(rep) != TYPE_DICTIONARY or rep.is_empty():

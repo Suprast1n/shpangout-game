@@ -185,8 +185,8 @@ func run_scenario(ship, verbose: bool) -> Dictionary:
 		and stage.shell.mesh.get_surface_count() == 1, "единая обшивка 270 м")
 	ok = ok and expect(ed.bench.cladding.visible and ed.bench.cladding.button_pressed
 		and stage.opaque.get_shader_parameter("riveted_steel"), "сталь размечается автоматически")
-	ok = ok and expect(stage.grid.get_aabb().size.x >= 270.0 and stage.step == 25,
-		"сетка покрывает стапель, шаг установки 25 см")
+	ok = ok and expect(not stage.visible_grid and not stage.grid.visible and not stage.building,
+		"стапель без сетки и блочной кисти")
 	var liner_json: String = ed.current_json()
 	ed.bench.cladding.button_pressed = false
 	ok = ok and expect(not stage.opaque.get_shader_parameter("riveted_steel")

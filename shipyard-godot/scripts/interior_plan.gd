@@ -5,7 +5,8 @@ signal edit_requested(edit: Dictionary)
 const TOOLS := {"wall":"Стена", "floor":"Пол", "door":"Дверь", "stairs":"Лестничный проём", "window":"Окно", "cut":"Проём", "pump":"Насос"}
 const SURFACES := {"steel":"Сталь", "wood":"Дерево", "aluminum":"Алюминий"}
 const COLORS := {"steel":Color("9fb5cb"), "wood":Color("eab879"), "aluminum":Color("e5eef3"), "door":Color("f7c85a"), "stairs":Color("6fe1b0"), "window":Color("76d5ff"), "cut":Color("c5abfc"), "pump":Color("ff8970")}
-const GRID := [0.25, 0.1, 0.5, 1.0, 0.0]
+const GRID := [0.0, 0.01, 0.05, 0.1]
+var stations: Array=[]
 const TEXT := Color("a6c6d6")
 
 var canvas := Control.new()
@@ -60,7 +61,7 @@ func _ready() -> void:
 	level.value = 0
 	height.value = 3
 	for step in GRID:
-		snap.add_item("Сетка %s м" % step if step else "Без привязки")
+		snap.add_item("Точность %s м" % step if step else "Свободно")
 	row.add_child(snap)
 	var reset := Button.new()
 	reset.text = "Вписать"
@@ -143,6 +144,11 @@ func _world(pos: Vector2) -> Vector2:
 			if absf(value - raw[axis]) < dist:
 				dist = absf(value - raw[axis])
 				p[axis] = value
+		if axis==0:
+			for x in stations:
+				if absf(x-raw.x)<dist:
+					dist=absf(x-raw.x)
+					p.x=x
 		for part in parts:
 			for corner in [part.a, part.b]:
 				if absf(corner[axis] - raw[axis]) < dist:
@@ -235,18 +241,11 @@ func _render() -> void:
 	for p in outline:
 		shape.append(screen(p))
 	canvas.draw_colored_polygon(shape, Color("18374b"))
-	var unit := _scale_factor()
-	var spacing := maxf(GRID[snap.selected], 0.1)
-	while unit * spacing < 9:
-		spacing *= 2
-	var origin := screen(Vector2.ZERO)
-	for axis in 2:
-		var vector := Vector2.RIGHT if axis == 0 else Vector2.DOWN
-		var from := floori(-origin[axis] / (unit * spacing))
-		for i in range(from, from + int(canvas.size[axis] / (unit * spacing)) + 2):
-			var point := vector * (origin[axis] + i * unit * spacing)
-			var col := Color("417588") if i == 0 else Color("ffffff16")
-			canvas.draw_line(point, point + vector.orthogonal().abs() * canvas.size, col)
+	var center:=screen(Vector2.ZERO)
+	canvas.draw_line(Vector2(0,center.y),Vector2(canvas.size.x,center.y),Color("417588"))
+	for x in stations:
+		var px:=screen(Vector2(x,0.)).x
+		canvas.draw_line(Vector2(px,center.y-4),Vector2(px,center.y+4),Color("638793"))
 	canvas.draw_polyline(shape, Color("75afc4"), 2, true)
 	for active in [false,true]:
 		for part in parts:

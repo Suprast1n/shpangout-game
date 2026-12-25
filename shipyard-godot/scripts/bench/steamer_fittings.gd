@@ -63,7 +63,7 @@ func rebuild(blocks: Array) -> void:
 	counts.clear()
 	var mast_tops: Array[Vector3] = []
 	for b in blocks:
-		var appearance: String=b.decor_profile
+		var appearance: String=b.get("decor_profile",b.kind)
 		counts[appearance]=counts.get(appearance,0)+1
 		var size := Vector3(b.size[0],b.size[2],b.size[1])*0.01
 		var base := Vector3(b.at[0],b.at[2],-b.at[1])*0.01+Vector3(size.x,0,-size.z)*0.5
@@ -73,17 +73,29 @@ func rebuild(blocks: Array) -> void:
 		var iron := Color("#343c41")
 		var rope := Color("#4c463d")
 		match appearance:
+			"boiler","condenser","steamengine":
+				_plant(appearance,base,size)
+			"roof":
+				_box(base+Vector3.UP*size.y*0.5,size,color)
+				for side in [-1,1]:
+					_box(base+Vector3(0,size.y*0.6,side*size.z*0.5),Vector3(size.x,0.13,0.06),Color("8a5631"))
+			"pump":
+				_box(base+Vector3.UP*size.y*0.09,Vector3(size.x,size.y*0.18,size.z),iron)
+				var wheel:=base+Vector3.UP*size.y*0.45
+				_tube(wheel-Vector3.BACK*size.z*0.4,wheel+Vector3.BACK*size.z*0.4,size.y*0.3,size.y*0.3,Color("487773"),true,20)
+				_tube(wheel,base+Vector3.UP*size.y,size.z*0.17,size.z*0.17,Color("c4905d"),true)
 			"mast":
 				var head := top-Vector3.RIGHT*size.y*0.063
 				_tube(base,head,radius,radius*0.25,color)
 				mast_tops.append(head)
 				var band := base.lerp(head,0.42)
+				var scale_mast:=minf(size.y/17.,1.)
 				_tube(band-Vector3.UP*0.12,band+Vector3.UP*0.12,radius*0.85,radius*0.82,iron,true)
 				for side in [-1.0,1.0]:
-					var foot := base+Vector3(-4.3,0.0,side*5.25)
+					var foot := base+Vector3(-2.2*scale_mast,0.0,side*3.1*scale_mast)
 					_tube(head-Vector3.UP*0.7,foot,0.026,0.023,rope,false,5)
-					var aft := base+Vector3(-8.1,1.05,side*3.1)
-					var fore := base+Vector3(6.7,2.1,side*3.35)
+					var aft := base+Vector3(-6.0*scale_mast,1.05,side*2.*scale_mast)
+					var fore := base+Vector3(5.5*scale_mast,1.5,side*1.9*scale_mast)
 					var heel := base.lerp(head,0.12)
 					_tube(heel,aft,0.108,0.064,color)
 					_tube(heel,fore,0.102,0.059,color)
@@ -118,3 +130,61 @@ func rebuild(blocks: Array) -> void:
 		var mid := (from+to)*0.5-Vector3.UP*0.85
 		_tube(from,mid,0.022,0.022,Color("#3b3935"),false,5)
 		_tube(mid,to,0.022,0.022,Color("#3b3935"),false,5)
+
+# Местные оси машинного отделения. Основание совпадает с отметкой установки.
+func _plant(kind: String, p: Vector3, s: Vector3) -> void:
+	var brass := Color("bd884f")
+	var cast := Color("324548")
+	var steel := Color("839399")
+	var dark := Color("192730")
+	var h := s.y
+	var length := s.x
+	var w := s.z
+	_box(p+Vector3.UP*h*0.045,Vector3(length,h*0.09,w),dark)
+	if kind=="steamengine":
+		# Три цилиндра с растущим диаметром, направляющие и общий вал.
+		var shaft:=p+Vector3.UP*h*0.21
+		_tube(shaft-Vector3.RIGHT*length*0.5,shaft+Vector3.RIGHT*length*0.5,w*0.057,w*0.057,steel,true)
+		for i in 3:
+			var v:=p+Vector3.RIGHT*(i-1)*length*0.32
+			var r:=minf(length*0.146,w*0.405)*(0.62+0.19*i)
+			for side in [-1,1]:
+				_tube(v+Vector3(0,h*0.1,side*w*0.42),v+Vector3(0,h*0.72,side*r*0.71),w*0.062,w*0.04,cast,true)
+			_tube(v+Vector3.UP*h*0.2,v+Vector3.UP*h*0.7,w*0.034,w*0.034,steel,true)
+			_tube(v+Vector3.UP*h*0.65,v+Vector3.UP*h*0.96,r,r,cast,true,24)
+			for z in [0.64,0.94]:
+				_tube(v+Vector3.UP*h*z,v+Vector3.UP*h*(z+0.04),r*1.06,r*1.06,brass,true,24)
+			var crank:=v+Vector3.UP*h*0.21
+			_tube(crank-Vector3.RIGHT*0.05*length,crank+Vector3.RIGHT*0.05*length,r*0.55,r*0.55,brass,true)
+		return
+	var radius:=minf(h*0.405,w*0.47)
+	var axis:=p+Vector3.UP*(radius+h*0.10)
+	var end:=Vector3.RIGHT*length*0.46
+	_tube(axis-end,axis+end,radius,radius,cast if kind=="boiler" else steel,true,32)
+	for f in [-1.,-0.65,0.65,1.]:
+		var ring:Vector3=axis+end*f
+		_tube(ring-0.03*end,ring+0.03*end,radius*1.025,radius*1.025,brass,true,32)
+	if kind=="boiler":
+		# Продольная паровая магистраль и арматура на барабане.
+		var header:=axis+Vector3.UP*radius*1.11
+		_tube(header-end*0.87,header+end*0.87,radius*0.048,radius*0.048,brass,true)
+		for f in [-0.86,0.86]:
+			var valve:Vector3=header+end*f
+			_tube(valve-Vector3.UP*radius*0.18,valve,radius*0.06,radius*0.06,brass,true)
+		for i in [-1,0,1]:
+			var door:=axis-end+Vector3(0,-radius*0.36,i*radius*0.52)
+			_tube(door,door-end*0.047,radius*0.23,radius*0.23,steel,true,24)
+			_tube(door-end*0.048,door-end*0.06,radius*0.18,radius*0.18,dark)
+			for j in range(-1,2):
+				var handle:Vector3=door-end*0.063+Vector3.UP*j*radius*0.065
+				_tube(handle-Vector3.BACK*radius*0.13,handle+Vector3.BACK*radius*0.13,0.012,0.012,steel)
+		for j in 18:
+			var stud:=axis-end*1.04+Vector3(0,sin(j*TAU/18),cos(j*TAU/18))*radius*0.89
+			_sphere(stud,Vector3.ONE*0.055,dark)
+		_tube(axis,p+Vector3.UP*h,radius*0.24,radius*0.24,brass,true)
+	else:
+		for i in range(-2,3):
+			var side:=Vector3.BACK*radius*i*0.32
+			for j in range(-2,3):
+				var t:=axis+side+Vector3.UP*radius*j*0.32
+				_tube(t-end*1.05,t+end*1.05,radius*0.096,radius*0.096,brass,true,8)

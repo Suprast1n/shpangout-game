@@ -1,7 +1,7 @@
 extends Control
 ## Живая схема из шпангоутов, не картинка с нарисованными кнопками.
 const RECENT := "user://menu_hull_preview.json"
-const SAMPLE := "res://blueprints/liner_lesson.json"
+const SAMPLE := "res://blueprints/ladoga.json"
 const CHALK := Color("#d3e2e1")
 const DIM := Color("#8aa7b5")
 const COPPER := Color("#d5976a")
@@ -52,7 +52,7 @@ func load_card() -> void:
 	is_recent=recent is Dictionary and _geometry(recent)
 	if not is_recent:
 		_geometry(JSON.parse_string(FileAccess.get_file_as_string(SAMPLE)))
-		status_caption="Учебный корпус"
+		status_caption="Ладога"
 	queue_redraw()
 
 
@@ -119,7 +119,7 @@ func _draw() -> void:
 		draw_line(p,p+Vector2(0,d.y*23),DIM,1.4,true)
 	var font := get_theme_default_font()
 	draw_string(font,Vector2(23,32),"ЛИСТ 01   /   ВЕРФЬ",HORIZONTAL_ALIGNMENT_LEFT,size.x-46,15,CHALK)
-	draw_string(font,Vector2(23,54),"Последний проект: "+status_caption if is_recent else "Теоретический чертёж · учебный корпус",
+	draw_string(font,Vector2(23,54),"Последний проект: "+status_caption if is_recent else "Почтовый пароход   /   Ладога",
 		HORIZONTAL_ALIGNMENT_LEFT,size.x-46,13,DIM)
 	draw_line(Vector2(22,size.y-40),Vector2(size.x-22,size.y-40),Color("#446273"))
 	draw_string(font,Vector2(24,size.y-19),"ПРОЕКТНЫЙ СТАПЕЛЬ",HORIZONTAL_ALIGNMENT_LEFT,size.x-48,11,DIM)

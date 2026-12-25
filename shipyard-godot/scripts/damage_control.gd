@@ -133,7 +133,7 @@ func _ready() -> void:
 		var profiles := preload("res://scripts/bench/loft_members.gd").new()
 		hull.add_child(profiles)
 		profiles.name="LoftMembers"
-		profiles.rebuild(design)
+		profiles.rebuild(design,ship,TrialSession.blueprint)
 		fittings.rebuild(design)
 	elif not design.get("block_hull",false) and WorkbenchStage.has_all_steel_frames(design):
 		# Контурные стальные корпуса используют тот же базовый цвет, что верстак.
@@ -997,7 +997,9 @@ func _build_trial_controls() -> void:
 		dusk_button.focus_mode=Control.FOCUS_NONE
 		dusk_button.tooltip_text="Только освещение. Ветер, волны и ход судна не меняются."
 		dusk_button.toggled.connect(_set_dusk)
-		column.add_child(dusk_button)
+	else:
+		dusk_button.hide()
+	column.add_child(dusk_button)
 	weather_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	weather_label.add_theme_font_size_override("font_size", 14)
 	inside.controls(column)

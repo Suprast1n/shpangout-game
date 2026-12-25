@@ -30,15 +30,47 @@ func _batch(items: Array[Transform3D], color: Color) -> void:
 	n.material_override=mat
 	add_child(n)
 
-func rebuild(hull: Dictionary) -> void:
+@onready var walls := MeshInstance3D.new()
+var stations: Array = []
+var lines: Array = []
+
+static func world(v: Array) -> Vector3:
+	return Vector3(v[0],v[2],-v[1])
+
+func rebuild(hull: Dictionary, bridge = null, json := "") -> void:
+	if walls.get_parent():
+		remove_child(walls)
+	walls.mesh=null
+	stations=[]
+	lines=[]
 	for child in get_children():
 		remove_child(child)
 		child.queue_free()
+	add_child(walls)
 	if not hull.has("lofted_shell"):
 		return
 	var keel: Array[Transform3D] = []
 	var ribs: Array[Transform3D] = []
 	var stringers: Array[Transform3D] = []
+	if bridge and (hull.has("rib_runs") or hull.get("fit_walls",false)):
+		var data: Dictionary=JSON.parse_string(bridge.yard_geometry(json))
+		stations=data.get("stations",[])
+		lines=data.get("ribs",[])
+		for line in lines:
+			ribs.append(_segment(world(line[0]),world(line[1]),0.04))
+		if not data.get("walls",[]).is_empty():
+			var st:=SurfaceTool.new()
+			st.begin(Mesh.PRIMITIVE_TRIANGLES)
+			for tri in data.walls:
+				for v in tri:
+					st.add_vertex(world(v))
+			st.generate_normals()
+			walls.mesh=st.commit()
+			var mat:=StandardMaterial3D.new()
+			mat.albedo_color=Color("858e8b")
+			mat.cull_mode=BaseMaterial3D.CULL_DISABLED
+			mat.roughness=0.68
+			walls.material_override=mat
 	var frames: Array = hull.frames
 	for i in frames.size():
 		var f: Dictionary = frames[i]
@@ -49,7 +81,7 @@ func rebuild(hull: Dictionary) -> void:
 				var stride := 1 << int(hull.get("lofted_refinements",0))
 				if f.section.size()>6*stride:
 					keel.append(_segment(point(f,0),point(f,5*stride).lerp(point(f,6*stride),0.5),0.10))
-		for j in f.section.size():
+		for j in (f.section.size() if lines.is_empty() else 0):
 			ribs.append(_segment(point(f,j),point(f,(j+1)%f.section.size()),0.04))
 		if i>0 and hull.get("lofted_stringers",false):
 			for row in [2,4,7,9]:

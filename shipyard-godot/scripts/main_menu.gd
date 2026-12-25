@@ -21,6 +21,12 @@ func _ready() -> void:
 		var result := TrialSession.launch_comparison()
 		if result != OK:
 			%Status.text = error_string(result))
+	%Ladoga.pressed.connect(func():
+		var result:=TrialSession.enter_editor("", "")
+		if result==OK:
+			TrialSession.new_project=false
+		else:
+			%Status.text=error_string(result))
 	%Build.pressed.connect(_enter_editor.bind("", ""))
 	%OpenProject.pressed.connect(_choose_project)
 	%WakeLab.pressed.connect(_open_scene.bind("res://scenes/wake_lab.tscn"))
@@ -28,7 +34,7 @@ func _ready() -> void:
 	%Sandbox.pressed.connect(_open_scene.bind("res://scenes/damage_control.tscn"))
 	%Promenade.pressed.connect(_open_scene.bind("res://scenes/promenade_trial.tscn"))
 	%Exit.pressed.connect(func(): get_tree().quit())
-	%Build.grab_focus()
+	%Ladoga.grab_focus()
 
 
 func _fit_sheet() -> void:
@@ -82,7 +88,7 @@ func _apply_sheet_style() -> void:
 	var primary := _enamel("#2a4554","#55727e")
 	primary.border_color=Color("#d89d77")
 	primary.border_width_left=4
-	%Build.add_theme_stylebox_override("normal",primary)
+	%Ladoga.add_theme_stylebox_override("normal",primary)
 
 
 func _enamel(tint: String, edge: String) -> StyleBoxFlat:

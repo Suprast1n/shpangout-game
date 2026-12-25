@@ -157,7 +157,7 @@ impl InstalledDrive {
         use crate::geometry::{Component, GRID};
         let bench = hull.workbench.as_ref()?;
         let specs: Vec<_> = bench.blocks.iter().filter(|b| b.kind == Component::Propeller)
-            .filter_map(|b| b.drive.map(|settings| (b, settings, bench.shaft_for(b))))
+            .filter_map(|b| b.drive.map(|settings| (b, settings, bench.shaft_for(b).filter(|s| bench.shaft_supplied(s.id)))))
             .collect();
         if specs.is_empty() { return None; }
         let powered = specs.iter().filter(|(_, _, shaft)| shaft.is_some()).count().max(1);

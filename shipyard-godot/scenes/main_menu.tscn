@@ -89,13 +89,20 @@ text = "Собери корпус. Испытай его на воде."
 layout_mode = 2
 custom_minimum_size = Vector2(0, 7)
 
-[node name="Build" type="Button" parent="Sheet/Main/Left/Menu"]
+[node name="Ladoga" type="Button" parent="Sheet/Main/Left/Menu"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 43)
 layout_mode = 2
-text = "Новый корпус"
+text = "Верфь   ·   Ладога"
 alignment = 0
-tooltip_text = "Открыть пустой стапель"
+tooltip_text = "Открыть редактируемый почтовый пароход"
+
+[node name="Build" type="Button" parent="Sheet/Main/Left/Menu"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 36)
+layout_mode = 2
+text = "Пустой стапель"
+alignment = 0
 
 [node name="OpenProject" type="Button" parent="Sheet/Main/Left/Menu"]
 unique_name_in_owner = true

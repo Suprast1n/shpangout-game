@@ -72,7 +72,11 @@ func exercise() -> void:
 	click(cursor)
 	check(editor.selected_frame==44 and handles.station==44 and handles.focus_station.text.contains("44"),"pick selects the frame and displays its number")
 	check(camera_before.is_equal_approx(stage.camera.global_transform) and blueprint==editor.current_json() and history==editor.undo_stack.size(),"click does not refocus, edit, or add undo")
+	# При смене ширины инспектора прежний пиксель может попасть на раму.
 	var empty := Vector2(stage.size.x-20,110)
+	while empty.x>20 and handles._pick_frame(empty)>=0:
+		empty.x-=4
+	check(handles._pick_frame(empty)<0,"clear pixel outside the contour pick radius")
 	click(empty)
 	check(editor.selected_frame==44,"miss keeps selection")
 	var another := pixel(editor.hull.frames[45])

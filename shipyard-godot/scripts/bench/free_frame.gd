@@ -104,7 +104,7 @@ func reset(_value=null) -> void:
 	snap_deck.visible=post
 	_fields()
 	chain.visible=not post and mode.selected not in [5,6]
-	info.text="ЛКМ ставит стойку на сетке. Основание на плоскости Z или верхней грани настила." if post else "ЛКМ по первой стойке, затем по второй. Esc завершает цепочку."
+	info.text="ЛКМ ставит стойку. Основание на плоскости Z или верхней грани настила." if post else "ЛКМ по первой стойке, затем по второй. Esc завершает цепочку."
 
 	if mode.selected==6:
 		info.text="Выберите стойку, затем укажите новую точку верха. Основание останется на месте."

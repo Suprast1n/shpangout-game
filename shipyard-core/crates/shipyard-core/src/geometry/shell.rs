@@ -344,14 +344,19 @@ impl Hull {
                 *sum += m * p * 0.5;
             }
         };
+        for [a,b] in self.rib_lines() {
+            segment(a,b,0.04);
+        }
         for (i, f) in self.frames.iter().enumerate() {
             let pt = |p: Point2D| [f.station, p.x, p.y];
-            for j in 0..f.section.len() {
-                segment(
-                    pt(f.section[j]),
-                    pt(f.section[(j + 1) % f.section.len()]),
-                    0.04,
-                );
+            if self.rib_runs.is_empty() {
+                for j in 0..f.section.len() {
+                    segment(
+                        pt(f.section[j]),
+                        pt(f.section[(j + 1) % f.section.len()]),
+                        0.04,
+                    );
+                }
             }
             if self.profiled_keel {
                 let bottom = pt(f.section[0]);

@@ -528,6 +528,17 @@ impl ShipSim {
     }
 
     #[func]
+    fn yard_geometry(&self, json: GString) -> GString {
+        let Ok(h) = Self::parse_hull(&json.to_string()) else { return "{}".into(); };
+        let data = serde_json::json!({
+            "stations":h.rib_stations().unwrap_or_default(),
+            "ribs":h.rib_lines(),
+            "walls":h.wall_triangles()
+        });
+        GString::from(data.to_string().as_str())
+    }
+
+    #[func]
     fn span_layout(&mut self, json: GString) -> GString {
         let Ok(hull) = Self::parse_hull(&json.to_string()) else { return "[]".into(); };
         let Some(w) = hull.workbench else { return "[]".into(); };
@@ -2413,7 +2424,7 @@ impl ShipSim {
             }
         };
         let kind = edit.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-        let global = matches!(kind, "workbench" | "shell_seed" | "trace_shell" | "shell_plate" | "shell_stringers" | "shell_even" | "shell_paint" | "shell_refine" | "shell_fair" | "deck_set" | "deck_remove" | "deck_scuppers");
+        let global = matches!(kind, "yard_layout" | "workbench" | "shell_seed" | "trace_shell" | "shell_plate" | "shell_stringers" | "shell_even" | "shell_paint" | "shell_refine" | "shell_fair" | "deck_set" | "deck_remove" | "deck_scuppers");
         let fi = if global || matches!(kind, "place" | "erase") {
             0
         } else {
@@ -2425,6 +2436,14 @@ impl ShipSim {
         }
         let fi = fi as usize;
         match kind {
+            "yard_layout" => {
+                let Ok(runs) = serde_json::from_value(edit["runs"].clone()) else {
+                    self.last_error = "Проверьте границы и шаг набора".into();
+                    return GString::new();
+                };
+                hull.rib_runs = runs;
+                hull.fit_walls = true;
+            }
             "trace_shell" => {
                 let Ok(half) = serde_json::from_value::<Vec<Point2D>>(edit["half"].clone()) else {
                     self.last_error = "Не удалось прочитать точки сечения".into();
@@ -2585,7 +2604,12 @@ impl ShipSim {
                 Err(e)=>{self.last_error=format!("Верфь: {e}");return GString::new();}
             },
             "place" => match serde_json::from_value(edit["part"].clone()) {
-                Ok(p) => hull.parts.push(p),
+                Ok(p) => {
+                    if hull.lofted_shell.is_some() && edit["fit"].as_bool() == Some(true) {
+                        hull.fit_walls = true;
+                    }
+                    hull.parts.push(p);
+                },
                 Err(e) => {self.last_error=format!("Деталь: {e}");return GString::new();}
             },
             "erase" => {
