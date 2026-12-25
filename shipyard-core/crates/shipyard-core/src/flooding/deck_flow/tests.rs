@@ -490,6 +490,7 @@ fn released(open: bool) -> FloodingNetwork {
         0.002,
         h,
         crate::GRAVITY,
+        None,
     );
     assert_eq!(released, 0.002);
     n

@@ -277,6 +277,11 @@ impl FloodingNetwork {
                     moved,
                     h,
                     GRAVITY * self.up.z,
+                    self.stream_breakup.then(|| {
+                        let o = &self.openings[k];
+                        let speed = moved / (h * o.cd * o.effective_area()).max(1e-14);
+                        (self.time, speed)
+                    }),
                 );
                 // transfer уже снял воду с донора и зарезервировал место
                 // внизу. Пока она летит, исключаем её из местного напора.

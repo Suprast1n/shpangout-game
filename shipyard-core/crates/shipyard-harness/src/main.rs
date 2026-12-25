@@ -683,6 +683,49 @@ fn main() {
         n.add_opening(hatch);
         let dt = 1. / 120.;
         let v = 0.7 * (2. * GRAVITY * 0.01).sqrt() * dt;
+        // Пульсации изменяют относительные траектории, но суммарный
+        // горизонтальный импульс и момент равны нулю. Через один шаг
+        // полёта центр порции опустится на g·dt²/2.
+        let mut stream = n.clone();
+        stream.stream_breakup = true;
+        stream.step(dt);
+        stream.openings[0].open = false;
+        stream.step(dt);
+        let drift = stream.hatch_displacement();
+        let load = stream.current_load_at(Default::default());
+        add(
+            "Струи",
+            "Объём выпуска",
+            "м³",
+            stream.airborne_volume(),
+            v,
+            1e-12,
+        );
+        add(
+            "Струи",
+            "Снос центра без качки",
+            "м",
+            drift.x.hypot(drift.y),
+            0.,
+            1e-12,
+        );
+        add(
+            "Струи",
+            "Падение центра",
+            "м",
+            -drift.z,
+            GRAVITY * dt * dt / 2.,
+            1e-12,
+        );
+        add(
+            "Струи",
+            "Боковая реакция",
+            "Н",
+            load.0.x.hypot(load.0.y),
+            0.,
+            1e-10,
+        );
+        add("Струи", "Момент рыскания", "Н·м", load.1.z, 0., 1e-10);
         n.step(dt);
         n.openings[0].open = false;
         add(

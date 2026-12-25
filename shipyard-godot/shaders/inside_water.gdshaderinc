@@ -116,24 +116,28 @@ void fragment() {
 		float swell = noise2(q*0.68+noise2(local.xz+launch*2.7));
 		vec2 fine = q*vec2(4.7,2.4)+swell*3.1;
 		float grain = noise2(fine)*0.63+noise2(fine*2.1)*0.37;
-		float air = smoothstep(0.49,0.99,grain+age*0.08+(swell-0.5)*0.52);
-		NORMAL = normalize(NORMAL+(grain-0.5)*0.49*along_x+(swell-0.5)*0.4*along_z);
+		// В вытянутых участках потока воздушные включения рассеивают
+		// свет. Мелкие нити движутся с водой, не привязаны к экрану.
+		float thread = noise2(q*vec2(12.7,1.9)+vec2(2.4*grain,swell));
+		float fall = smoothstep(0.08,0.82,age);
+		float air = smoothstep(0.32,0.98,0.69*grain+0.31*thread+fall*0.13+(swell-0.5)*0.28);
+		NORMAL = normalize(NORMAL+(grain+thread-1.0)*0.36*along_x+(swell-0.5)*0.35*along_z);
 		float rim = 1.0-clamp(abs(dot(NORMAL,VIEW)),0.0,1.0);
-		float scatter = clamp(0.24+0.45*air+0.29*rim*rim,0.0,0.92);
-		vec3 light = mix(vec3(0.10,0.22,0.24),vec3(0.58,0.72,0.75),air);
+		float scatter = clamp(0.18+0.59*air+0.25*rim*rim,0.0,0.92);
+		vec3 light = mix(vec3(0.10,0.22,0.24),vec3(0.60,0.74,0.76),air);
 		if (OUTPUT_IS_SRGB) { light = sqrt(light); }
 		EMISSION = light*0.74;
 #ifdef HOLD_REFRACTION
-		vec2 uv = SCREEN_UV + NORMAL.xy*(0.012+grain*0.024);
+		vec2 uv = SCREEN_UV + NORMAL.xy*(0.006+grain*0.014);
 		float z = textureLod(hold_z,uv,0.0).r;
 		if (surface_only && z>0.000001 && sea_view_position(uv,z,INV_PROJECTION_MATRIX).z<VERTEX.z) {
-			vec3 behind = textureLod(hold_scene,uv,0.0).rgb*vec3(0.76,0.9,0.94);
+			vec3 behind = textureLod(hold_scene,uv,0.0).rgb*vec3(0.85,0.94,0.96);
 			EMISSION = mix(behind,light,scatter);
 		}
 #endif
-		ALBEDO = light*0.12;
-		SPECULAR = 0.17;
-		ROUGHNESS = 0.22+0.16*air;
+		ALBEDO = light*0.10;
+		SPECULAR = 0.13;
+		ROUGHNESS = 0.25+0.21*air;
 	} else if (UV.y >= 13.5) {
 		vec2 q = vec2(UV.y*42.0,UV.x*5.0-sim_time*9.0);
 		float edge = noise2(q)*0.6+noise2(q*2.9)*0.4;

@@ -525,6 +525,9 @@ pub struct FloodingNetwork {
     /// В прежних рейсах весь объём сразу оставался на месте удара.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub impact_spray: bool,
+    /// Согласованные поперечные пульсации при отрыве от кромки.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stream_breakup: bool,
     #[serde(skip)]
     landing_n: f64,
     /// Следы пиллерсов [x0, y0, x1, y1] в метрах. None сохраняет прежний
@@ -658,6 +661,7 @@ impl FloodingNetwork {
             profile_steps: vec![],
             ballistic_hatch: false,
             impact_spray: false,
+            stream_breakup: false,
             landing_n: 0.,
             floor_posts: None,
             deck_flow: Default::default(),

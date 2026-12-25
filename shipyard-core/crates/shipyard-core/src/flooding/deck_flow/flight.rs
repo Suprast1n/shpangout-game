@@ -2,6 +2,7 @@
 //! До касания она не создаёт напора и недоступна насосам.
 use super::{FloodingNetwork, Floor, Port, Vec3, Water};
 mod ballistic;
+mod breakup;
 mod spray;
 use crate::flooding::WaterVertex;
 use ballistic::Drop;
@@ -130,6 +131,8 @@ impl Floor {
         v: f64,
         dt: f64,
         g: f64,
+        // Время отрыва и скорость по фактически прошедшему расходу.
+        inlet: Option<(f64, f64)>,
     ) -> f64 {
         let Port::Compartment(i) = port else {
             return 0.;
@@ -138,7 +141,12 @@ impl Floor {
             return 0.;
         };
         if self.ballistic {
-            return self.release(i, center, size, v, dt, g);
+            let start = self.air.len();
+            let emitted = self.release(i, center, size, v, dt, g);
+            if let Some((time, speed)) = inlet {
+                breakup::disperse(&mut self.air[start..], time, speed);
+            }
+            return emitted;
         }
         // Только для повторов со старой дискретизацией.
         // На длинной стороне отбираем воду с шагом настила, чтобы струя

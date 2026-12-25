@@ -26,12 +26,12 @@ pub(super) fn draw(floor: &Floor, out: &mut Vec<WaterVertex>) {
     if !lo.x.is_finite() {
         return;
     }
-    let mut dx = 0.072;
+    let mut dx = 0.065;
     let (origin, n, total) = loop {
         let start = lo.map(|x| (x / dx).floor() - 6.);
         let n: [usize; 3] = std::array::from_fn(|a| ((hi[a] / dx).ceil() - start[a] + 7.) as usize);
         let total = n[0].saturating_mul(n[1]).saturating_mul(n[2]);
-        if total <= 260_000 {
+        if total <= 580_000 {
             break (start * dx, n, total);
         }
         dx *= 1.5;
@@ -40,8 +40,18 @@ pub(super) fn draw(floor: &Floor, out: &mut Vec<WaterVertex>) {
     let mut field = vec![Sample::default(); total];
     for (pos, v, age, bed, lip, tile) in floor.cloud_sample() {
         let p = (pos - origin) / dx;
-        let r = Vec3::new(2.4, 2.4, 2.4 + (age * 2.).min(1.8));
-        let scale = 315. * v / (64. * std::f64::consts::PI * r.x * r.y * r.z * dx.powi(3));
+        // По мере вытягивания струи уменьшаем поперечный радиус
+        // сглаживания. Метровые размеры ядра не зависят от шага сетки.
+        let fall = (lip - pos.z).max(0.);
+        let stretch = fall / (0.65 + fall);
+        let width = ((0.169 - 0.071 * stretch) / dx).max(1.35);
+        let length = ((0.175 + 0.134 * stretch) / dx).max(1.8);
+        let r = Vec3::new(width, width, length);
+        // Плотный поток остаётся единым. При разрежении слабые края
+        // соседних струй не должны создавать сплошную перемычку.
+        let scale = 315. * v
+            / (64. * std::f64::consts::PI * r.x * r.y * r.z * dx.powi(3))
+            / (1. + 2.4 * stretch);
         if scale < 1e-8 {
             continue;
         }

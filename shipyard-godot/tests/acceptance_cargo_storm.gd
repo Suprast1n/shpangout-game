@@ -80,6 +80,8 @@ func exercise() -> void:
 		if spray > spray_peak:
 			spray_peak = spray
 			spray_tick = tick
+		if tick in [384,400,416,432]:
+			measure_sheet(tick)
 		if tick == 420:
 			check(spray > 0.001, "Брызги в момент сохранения")
 			splash_save = ship.trial_save()
@@ -139,6 +141,11 @@ func exercise() -> void:
 	check(washed and leak < 1e-9 and ship.spray_volume_m3() == 0., "Через закрытый люк нет перелива")
 	print("STORM shut ",leak," hash ",ship.state_hash())
 	var closed_hash: String = ship.state_hash()
+	var curtain := OS.get_environment("STORM_BEFORE_BREAKUP")
+	if not curtain.is_empty():
+		check(ship.load_trial(FileAccess.get_file_as_string(curtain)), "Рейс 51f7729")
+		check(ship.state_hash() == "31e61c84b366e032", "Повтор до распада потока")
+		print("STORM before breakup ",ship.state_hash())
 	var before := OS.get_environment("STORM_BEFORE_SPRAY")
 	if not before.is_empty():
 		check(ship.load_trial(FileAccess.get_file_as_string(before)), "Рейс 092b02c")
@@ -212,3 +219,47 @@ func snap(trial, side: String, frame: int, eye: Vector3, aim: Vector3, fov: floa
 	await RenderingServer.frame_post_draw
 	var img := get_viewport().get_texture().get_image()
 	check(img.save_png(directory.path_join("%s-%03d.png" % [side,frame])) == OK, "Снимок")
+
+# Измеряем просветы через контур падающего потока. Для каждой отметки
+# берём пересечения треугольников с горизонтальной плоскостью и объединяем
+# их проекции на продольную ось в пределах марша.
+func measure_sheet(tick: int) -> void:
+	var a: Array = ship.flood_mesh().surface_get_arrays(0)
+	var xyz: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
+	var uv: PackedVector2Array = a[Mesh.ARRAY_TEX_UV]
+	var coverage := []
+	var gaps := []
+	for height in [5.4,6.0,6.6,7.2,7.8,8.4]:
+		var blocked := PackedByteArray()
+		blocked.resize(800)
+		for k in range(0,uv.size(),3):
+			if uv[k].y != 20.:
+				continue
+			var first := INF
+			var last := -INF
+			for i in 3:
+				var p := xyz[k+i]
+				var q := xyz[k+(i+1)%3]
+				if (p.y > height) != (q.y > height):
+					var x := lerpf(p.x,q.x,(height-p.y)/(q.y-p.y))
+					first = minf(first,x)
+					last = maxf(last,x)
+			if first <= last:
+				for j in range(maxi(0,ceili(100.*(first-24.6)-0.5)),mini(800,ceili(100.*(last-24.6)-0.5))):
+					blocked[j] = 1
+		coverage.append(blocked.count(1))
+		# Считаем только зазоры между струями, исключаем сухие края.
+		var gap := 0
+		var previous := -1
+		for j in blocked.size():
+			if blocked[j] == 1:
+				if previous >= 0:
+					gap = maxi(gap, j-previous-1)
+				previous = j
+		gaps.append(gap)
+	print("SHEET ",tick," ",coverage," gaps cm ",gaps)
+	if tick == 384:
+		check(coverage[4] > 400, "Плотный поток под люком")
+	if tick == 400 or tick == 416:
+		check(coverage[2] > 80 and coverage[2] < 760 and gaps[2] >= 5,
+			"На высоте 6,6 м видны струи с просветом от 5 см, шаг %d" % tick)
