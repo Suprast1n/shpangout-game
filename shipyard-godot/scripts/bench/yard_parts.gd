@@ -31,7 +31,7 @@ static func seed(length: float, width: float, depth: float, count: int) -> Dicti
 		var t:=2.*i/(count-1)-1.
 		rise.append(0.42*pow(absf(t),10.))
 	return {"kind":"shell_seed","seed":{"x0":-length/2,"length":length,"beam":width,"height":depth,
-		"stern":width*0.21,"bow":width*0.025,"count":count,"z":0.},"keel_rise":rise,
+		"stern":width*0.21,"bow":maxf(0.1,width*0.025),"count":count,"z":0.},"keel_rise":rise,
 		"workbench":{"bounds":[ceili(length*160),ceili(width*240),maxi(2500,ceili(depth*500))],"step_cm":1,"blocks":[],"links":[]}}
 
 static func deck(index: int, title: String, start: float, end: float, z: float, upper := false) -> Dictionary:

@@ -558,12 +558,12 @@ func _deck_drag(i: int, point: int, height: float) -> void:
 func _plate_hull() -> void:
 	_edit_plan({"kind":"shell_plate"})
 
-func _edit_plan(edit: Dictionary) -> void:
+func _edit_plan(edit: Dictionary, follow:=Callable()) -> void:
 	if edit.kind=="place" and hull.has("lofted_shell"):
 		edit.fit=true
 	var previous := canonical
 	deck_panel.hold = true if edit.kind in ["deck_set","deck_remove"] else false
-	var applied := _apply_edit(edit)
+	var applied := _apply_edit(edit,follow)
 	deck_panel.hold=false
 	if applied:
 		deck_panel.set_hull(hull)
@@ -1001,8 +1001,11 @@ func remove_frame() -> bool:
 
 
 ## Правка уходит в ядро: канонический JSON — единственный источник истины.
-func _apply_edit(edit: Dictionary) -> bool:
+func _apply_edit(edit: Dictionary, follow:=Callable()) -> bool:
 	var res: String = ship.edit_blueprint(canonical, JSON.stringify(edit))
+	# Стапель и выбранная корма образуют одну правку, включая откат при ошибке.
+	if res!="" and follow.is_valid():
+		res=ship.edit_blueprint(res,JSON.stringify(follow.call(JSON.parse_string(res))))
 	if res == "":
 		_status.text = "Правка: " + ship.last_error()
 		return false

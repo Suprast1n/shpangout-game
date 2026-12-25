@@ -2,6 +2,13 @@ extends Node
 ## Единое рабочее место. Панели отправляют те же транзакции редактора,
 ## что и правки на чертеже. Смена слоя не меняет проект.
 const Parts=preload("res://scripts/bench/yard_parts.gd")
+const Stern=preload("res://scripts/bench/stern.gd")
+var stern_edit:=false
+var stern_kind:=0
+var lift:=float(Stern.SHAPES[0][0])
+var breadth:=float(Stern.SHAPES[0][1])
+var stern_tool: Stern
+var seed_style: OptionButton
 const PAGES=["Корпус","Набор","Палубы","Переборки","Надстройка","Механизмы","Оснащение"]
 const STEEL=["pillar","beam","girder","keel","webframe"]
 const ENGINE=["boiler","steamengine","condenser","pump","shaft","propeller"]
@@ -197,6 +204,7 @@ func sync():
 	if not stage: return
 	if current_project!=e.hull.name:
 		current_project=e.hull.name
+		stern_edit=false
 		page=0
 		layer=0
 		selected_run=-1
@@ -255,6 +263,7 @@ func show_layer(i: int):
 func open_page(i: int):
 	if tabs[i].disabled: return
 	page=i
+	stern_edit=false
 	tabs[i].button_pressed=true
 	stage.placement=Callable()
 	stage.handles.toggle.button_pressed=false
@@ -292,6 +301,8 @@ func _rebuild():
 		_field("w","Ширина",8.4,0.5,200.)
 		_field("h","Высота борта",4.6,0.7,100.)
 		_field("n","Сечений",17,3,128,1.)
+		_note("Форма кормы")
+		seed_style=_menu(["По исходным обводам"]+Stern.NAMES,Callable())
 		_button(form,"Заложить киль",_seed,true)
 		_button(form,"Начать с чертежа",func():e.start_blueprint.pressed.emit())
 		return
@@ -303,8 +314,20 @@ func _rebuild():
 	form.add_child(HSeparator.new())
 	match page:
 		0:
+			if stern_edit and h.has("lofted_shell"):
+				_note("КОРМА    /    золотом — новый контур",GOLD)
+				stern_tool=Stern.new()
+				if Stern.join(h.frames)>0:
+					stern_tool.setup(self)
+				else:
+					stern_tool.free()
+					_note("Добавьте опорное сечение между кормой и миделем.")
+					_button(form,"К корпусу",_show_stern.bind(false))
+				return
 			_note("ОБВОДЫ",GOLD)
 			_button(form,"Редактировать сечение",e._set_mode.bind(0),true)
+			if h.has("lofted_shell"):
+				_button(form,"Форма кормы…",_show_stern.bind(true))
 			var row:=_line()
 			for i in [1,2]:
 				_button(row,["","Вид сбоку","Полуширота"][i],e._set_mode.bind(i))
@@ -364,8 +387,24 @@ func _inner_height() -> float:
 		if d.edge_z[1]<e._depth()*0.5: z=maxf(z,d.edge_z[1])
 	return z
 
+func _show_stern(enabled: bool):
+	stern_edit=enabled
+	if enabled:
+		var frames: Array=e.hull.frames
+		var length: float=frames[Stern.join(frames)].station-frames[0].station
+		stage.cancel_drag()
+		stage.target=Vector3(frames[0].station+length*0.25,e._depth()*0.5,0)
+		stage.yaw=-0.98
+		stage.pitch=0.31
+		stage.extent=maxf(length*1.6,e._depth()*3.)
+		stage._camera()
+	_rebuild()
+	scroller.scroll_vertical=0
+
 func _seed():
-	e._edit_plan(Parts.seed(_v("l"),_v("w"),_v("h"),int(_v("n"))))
+	var kind:=seed_style.selected-1
+	var follow:=Stern.initial.bind(kind) if kind>=0 else Callable()
+	e._edit_plan(Parts.seed(_v("l"),_v("w"),_v("h"),int(_v("n"))),follow)
 	if not e.hull.frames.is_empty():
 		e._set_mode(4)
 		open_page(1)
