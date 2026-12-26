@@ -143,6 +143,15 @@ func draw_preview(_mark:=-1):
 			continue
 		for f in [[0,1,3,2],[4,5,7,6],[0,1,5,4],[2,3,7,6],[0,2,6,4],[1,3,7,5]]:
 			_quad(st,Grid.pos(box.get_endpoint(f[0])),Grid.pos(box.get_endpoint(f[1])),Grid.pos(box.get_endpoint(f[2])),Grid.pos(box.get_endpoint(f[3])))
+	# Кромки выгородки оставляют видимым набор на нижних палубах.
+	for wall in report.get("walls",[]):
+		st.set_color(Color("92acc9"))
+		var a:=Vector3(wall.a[0],wall.a[2],-wall.a[1])
+		var b:=Vector3(wall.b[0],wall.a[2],-wall.b[1])
+		var step:=(b-a).normalized()*0.045
+		var rise:Vector3=Vector3.UP*(wall.b[2]-wall.a[2])
+		_quad(st,a,a+step,a+rise+step,a+rise)
+		_quad(st,b,b-step,b+rise-step,b+rise)
 	var material:=StandardMaterial3D.new()
 	material.shading_mode=BaseMaterial3D.SHADING_MODE_UNSHADED
 	material.cull_mode=BaseMaterial3D.CULL_DISABLED
@@ -198,6 +207,7 @@ static func show_member(y,id:int) -> bool:
 		y._field("rail_y","От оси Y",p.at[1]+p.size[1]*0.5,-100000,100000,0.5).suffix="см"
 	if route.type in ["rim","half"]:
 		y._note("Палуба · "+y.e.hull.decks[route.deck].name)
+		if route.has("slot"): y._note("Открытый проём №%d"%route.slot)
 		if route.type=="rim": y._note("Комингс над настилом · %d см"%route.lip_cm)
 		else: y._note("Бортовая кница · %d см"%route.knee_cm)
 		return true

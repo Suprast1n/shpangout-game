@@ -202,7 +202,7 @@ impl Hull {
                 return Err(CoreError::Invalid("Основание пиллерса выходит за борт"));
             }
         }
-        if d.hatch.as_ref().is_some_and(|h| {
+        if d.openings().any(|h| {
             h.x[0] < f64::from(end[0]) * 0.01
                 && h.x[1] > f64::from(p.at[0]) * 0.01
                 && h.y[0] < f64::from(end[1]) * 0.01

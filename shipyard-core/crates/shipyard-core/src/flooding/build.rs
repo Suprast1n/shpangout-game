@@ -149,7 +149,7 @@ impl FloodingNetwork {
         let exposed = hull.decks.iter().position(|d| {
             d.follow_hull
                 && !hull.block_hull
-                && d.hatch.is_some()
+                && d.openings().next().is_some()
                 && d.x[0] <= hull.frames[0].station
                 && d.x[1] >= hull.frames[hull.frames.len() - 1].station
                 && hull
@@ -347,12 +347,14 @@ impl FloodingNetwork {
                     }
                     if let Some(lower) = column.last() {
                         let profile_hatch = hull.decks.iter().enumerate().find(|(i, d)| {
-                            d.hatch.as_ref().is_some_and(|h| h.contains(xy[0], xy[1]))
+                            d.openings().any(|h| h.contains(xy[0], xy[1]))
                                 && deck_spans[*i].is_some_and(|span| d.height_with_span(xy[0], xy[1], span) == z[0])
                                 && z[0] - d.thickness == lower.top
                         });
                         let floor = cover_at(z[0]);
-                        if let Some((id, _)) = profile_hatch {
+                        if profile_hatch.is_some_and(|(_,d)| d.shafts.iter().any(|h|h.contains(xy[0],xy[1]))) {
+                            net.deck_hole(port, lower.port, xy, z[0], l*(y[1]-y[0]), Some(Tool::Cut));
+                        } else if let Some((id, _)) = profile_hatch {
                             let mut o = Opening::new(
                                 format!("Палубный люк №{}", id + 1), port, lower.port,
                                 l * (y[1] - y[0]), z[0], Kind::Hatch,

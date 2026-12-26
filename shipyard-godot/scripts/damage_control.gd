@@ -135,6 +135,7 @@ func _ready() -> void:
 		profiles.name="LoftMembers"
 		profiles.rebuild(design,ship,TrialSession.blueprint)
 		blocks.beams=profiles.beams
+		onboard.fitted_walls=profiles.walls.mesh
 		fittings.rebuild(design)
 	elif not design.get("block_hull",false) and WorkbenchStage.has_all_steel_frames(design):
 		# Контурные стальные корпуса используют тот же базовый цвет, что верстак.

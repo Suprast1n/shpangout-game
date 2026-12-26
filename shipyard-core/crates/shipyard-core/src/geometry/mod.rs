@@ -6,6 +6,7 @@ mod camber;
 pub use camber::DeckBeam;
 mod sweep;
 mod hatch_frame;
+mod shaft;
 pub use hatch_frame::HatchFrame;
 pub mod longitudinal;
 pub use longitudinal::{LongRun, Route};

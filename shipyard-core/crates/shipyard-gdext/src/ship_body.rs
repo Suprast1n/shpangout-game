@@ -2454,7 +2454,7 @@ impl ShipSim {
             }
         };
         let kind = edit.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-        let global = matches!(kind, "hatch_frame" | "long_run" | "beam_run" | "bindings" | "lines" | "yard_layout" | "workbench" | "shell_seed" | "trace_shell" | "shell_plate" | "shell_stringers" | "shell_even" | "shell_paint" | "shell_refine" | "shell_fair" | "deck_set" | "deck_remove" | "deck_scuppers");
+        let global = matches!(kind, "shaft" | "hatch_frame" | "long_run" | "beam_run" | "bindings" | "lines" | "yard_layout" | "workbench" | "shell_seed" | "trace_shell" | "shell_plate" | "shell_stringers" | "shell_even" | "shell_paint" | "shell_refine" | "shell_fair" | "deck_set" | "deck_remove" | "deck_scuppers");
         let fi = if global || matches!(kind, "place" | "erase") {
             0
         } else {
@@ -2466,12 +2466,16 @@ impl ShipSim {
         }
         let fi = fi as usize;
         match kind {
-            "hatch_frame" => {
+            "shaft" | "hatch_frame" => {
                 let Ok(run) = serde_json::from_value::<shipyard_core::geometry::HatchFrame>(edit.clone()) else {
                     self.last_error = "Проверьте параметры обрамления".into();
                     return GString::new();
                 };
-                match hull.with_hatch_frame(run) {
+                let result = if kind == "shaft" {
+                    let through = edit["through"].as_u64().unwrap_or(u64::MAX) as usize;
+                    hull.with_shaft(run, through, edit["casing"].as_bool().unwrap_or(false))
+                } else { hull.with_hatch_frame(run) };
+                match result {
                     Ok(next) => hull = next,
                     Err(e) => { self.last_error = e.to_string(); return GString::new(); }
                 }
@@ -2851,7 +2855,7 @@ impl ShipSim {
             hull.prune_members();
         }
         if let Err(e) = hull.rebuild_blocks().and_then(|_| {
-            if matches!(kind, "lines" | "beam_run" | "long_run" | "hatch_frame") || hull.bindings.is_empty() {
+            if matches!(kind, "lines" | "beam_run" | "long_run" | "shaft" | "hatch_frame") || hull.bindings.is_empty() {
                 hull.validate_draft()
             } else {
                 hull.refit_bound()

@@ -101,16 +101,35 @@ impl Hull {
                         last = end;
                     }
                 };
-                if let Some(h) = d.hatch.as_ref().filter(|h| x >= h.x[0] && x <= h.x[1]) {
-                    let (lo, hi) = (a[1].min(b[1]), a[1].max(b[1]));
-                    if lo < h.y[0] {
-                        segment(lo, hi.min(h.y[0]));
+                let (mut lo, hi) = (a[1].min(b[1]), a[1].max(b[1]));
+                let mut holes: Vec<_> = d
+                    .openings()
+                    .filter(|h| x >= h.x[0] && x <= h.x[1])
+                    .collect();
+                if holes.is_empty() {
+                    segment(a[1], b[1]);
+                    continue;
+                }
+                // Порядок обхода перемычки должен совпасть с соседним участком рамы.
+                let mut pieces = Vec::new();
+                holes.sort_by(|a, b| a.y[0].total_cmp(&b.y[0]));
+                for h in holes {
+                    if lo < h.y[0] && lo < hi {
+                        pieces.push((lo, hi.min(h.y[0])));
                     }
-                    if hi > h.y[1] {
-                        segment(lo.max(h.y[1]), hi);
+                    lo = lo.max(h.y[1]);
+                }
+                if lo < hi {
+                    pieces.push((lo, hi));
+                }
+                if a[1] > b[1] {
+                    for (l, r) in pieces.into_iter().rev() {
+                        segment(r, l);
                     }
                 } else {
-                    segment(a[1], b[1]);
+                    for (l, r) in pieces {
+                        segment(l, r);
+                    }
                 }
             }
             *lines = out;
@@ -177,7 +196,7 @@ impl Hull {
                 "Для погиби нужен настил от борта до борта",
             ));
         }
-        if d.hatch.as_ref().is_some_and(|h| {
+        if d.openings().any(|h| {
             h.x[0] < x + p.width / 2. && h.x[1] > x - p.width / 2. && h.y[0] < hi && h.y[1] > lo
         }) {
             return Err(CoreError::Invalid("Бимс проходит поперёк люка"));

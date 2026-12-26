@@ -30,6 +30,7 @@ var available := false
 var deck_candidates: Array[AABB] = []
 var profiled_decks: Array = []
 var profiled_meshes: Array = []
+var fitted_walls: Mesh
 var preferred_deck := -1
 var _choose_deck_for_entry := false
 const DeckSurface := preload("res://scripts/deck_surface.gd")
@@ -133,6 +134,11 @@ func _box(body: StaticBody3D, lo: Vector3, hi: Vector3) -> void:
 func _build() -> void:
 	_built = true
 	var fixed := _body(self)
+	if fitted_walls:
+		var wall_shape:=fitted_walls.create_trimesh_shape()
+		if wall_shape:
+			wall_shape.backface_collision=true
+			_shape(fixed,wall_shape)
 	if span_model:
 		for contact in span_model.contacts:
 			var body := fixed
@@ -399,6 +405,9 @@ func _profile_foot(index: int, uv: Vector2) -> Vector3:
 	if free_width<=0.0:
 		return Vector3(INF,INF,INF)
 	var z: float=-(0.5*(span.x+span.y)+free_width*(0.5-uv.y))
+	for hole in d.get("shafts",[]):
+		if x>hole.x[0]-RADIUS and x<hole.x[1]+RADIUS and -z>hole.y[0]-RADIUS and -z<hole.y[1]+RADIUS:
+			return Vector3(INF,INF,INF)
 	var key:=DeckSurface.hatch_id(index)
 	if deck_model and deck_model.hatches.has(key) and deck_model.hatches[key].open:
 		var h: Dictionary=d.hatch

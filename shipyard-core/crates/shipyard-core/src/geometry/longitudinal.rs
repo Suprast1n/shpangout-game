@@ -24,16 +24,26 @@ pub enum Route {
     },
     Half {
         deck: usize,
+        #[serde(default, skip_serializing_if = "zero_slot")]
+        slot: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outer: Option<(usize, u16)>,
         right: bool,
         knee_cm: u16,
         width_cm: u16,
     },
     Rim {
         deck: usize,
+        #[serde(default, skip_serializing_if = "zero_slot")]
+        slot: usize,
         edge: u8,
         lip_cm: u16,
     },
     Keelson,
+}
+
+fn zero_slot(value: &usize) -> bool {
+    *value == 0
 }
 
 impl Route {
@@ -230,7 +240,7 @@ impl Hull {
                     .ok_or(Invalid("Бимсы должны опираться на одну палубу"))?;
                 let lo = f64::from(p.at[1]) * GRID;
                 let hi = f64::from(p.end()[1]) * GRID;
-                if d.hatch.as_ref().is_some_and(|h| {
+                if d.openings().any(|h| {
                     h.x[0] < f64::from(p.end()[0]) * GRID
                         && h.x[1] > f64::from(p.at[0]) * GRID
                         && h.y[0] < hi

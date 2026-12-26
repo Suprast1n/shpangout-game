@@ -19,14 +19,13 @@ pub struct HatchFrame {
 
 impl Hull {
     pub(super) fn fit_opening(&self, p: &mut Block, route: Route) -> Result<()> {
-        let deck = match route {
-            Route::Half { deck, .. } | Route::Rim { deck, .. } => deck,
+        let (deck, slot) = match route {
+            Route::Half { deck, slot, .. } | Route::Rim { deck, slot, .. } => (deck, slot),
             _ => return Err(Invalid("Нет привязки люка")),
         };
         let d = self.decks.get(deck).ok_or(Invalid("Нет палубы люка"))?;
         let h = d
-            .hatch
-            .as_ref()
+            .opening(slot)
             .ok_or(Invalid("Сначала снимите обрамление люка"))?;
         let level = d.edge_height(h.x[0]);
         if d.camber.abs() > 1e-8 || d.controls().any(|q| (q[1] - level).abs() > 1e-8) {
@@ -46,14 +45,31 @@ impl Hull {
         }
         match route {
             Route::Half {
-                right, width_cm, ..
+                right,
+                width_cm,
+                outer,
+                ..
             } => {
                 self.fit_beam(p, Some(deck))?;
                 let w = i32::from(width_cm);
                 if w < 2 || p.at[0] >= b + w || p.end()[0] <= a - w {
                     return Err(Invalid("Полубимс потерял опору на карлингс люка"));
                 }
-                let end = p.end()[1];
+                let mut end = p.end()[1];
+                // Между двумя шахтами отрезок опирается на два карлингса.
+                if let Some((other, inset)) = outer {
+                    let neighbor = d.opening(other).ok_or(Invalid("Нет второй опоры бимса"))?;
+                    if p.at[0] >= cm(neighbor.x[1]) + i32::from(inset)
+                        || p.end()[0] <= cm(neighbor.x[0]) - i32::from(inset)
+                    {
+                        return Err(Invalid("Соседняя шахта больше не поддерживает бимс"));
+                    }
+                    if right {
+                        end = cm(neighbor.y[0]) - i32::from(inset);
+                    } else {
+                        p.at[1] = cm(neighbor.y[1]) + i32::from(inset);
+                    }
+                }
                 if right {
                     p.at[1] = r + w;
                     p.size[1] = end - p.at[1];
@@ -107,6 +123,10 @@ impl Hull {
     }
 
     pub fn with_hatch_frame(&self, r: HatchFrame) -> Result<Self> {
+        self.frame_cut(r, false)
+    }
+
+    pub(super) fn frame_cut(&self, r: HatchFrame, shaft: bool) -> Result<Self> {
         self.validate()?;
         if !(-100000..=100000).contains(&r.x_cm)
             || !(-100000..=100000).contains(&r.y_cm)
@@ -131,16 +151,24 @@ impl Hull {
             x: interval(r.x_cm, r.length_cm),
             y: interval(r.y_cm, r.breadth_cm),
         };
-        if d.hatch.as_ref().is_some_and(|old| {
-            old.x
-                .iter()
-                .chain(&old.y)
-                .zip(h.x.iter().chain(&h.y))
-                .any(|(a, b)| (a - b).abs() > 1e-7)
-        }) {
+        if !shaft
+            && d.hatch.as_ref().is_some_and(|old| {
+                old.x
+                    .iter()
+                    .chain(&old.y)
+                    .zip(h.x.iter().chain(&h.y))
+                    .any(|(a, b)| (a - b).abs() > 1e-7)
+            })
+        {
             return Err(Invalid("У палубы уже есть другой вырез"));
         }
-        d.hatch = Some(h.clone());
+        let slot = if shaft {
+            d.shafts.push(h.clone());
+            d.shafts.len()
+        } else {
+            d.hatch = Some(h.clone());
+            0
+        };
         next.validate_base(true)?;
         let w = next
             .workbench
@@ -159,13 +187,28 @@ impl Hull {
         let end = start + r.length_cm + 2 * width;
         let mut added = vec![];
         for link in &mut next.bindings {
-            let Binding::Arch {
-                id,
-                deck: i,
-                knee_cm,
-            } = *link
-            else {
-                continue;
+            let (id, i, knee_cm, left_bound, right_bound) = match *link {
+                Binding::Arch { id, deck, knee_cm } => (id, deck, knee_cm, None, None),
+                Binding::Rail {
+                    id,
+                    route:
+                        Route::Half {
+                            deck,
+                            knee_cm,
+                            right,
+                            slot,
+                            width_cm,
+                            outer,
+                        },
+                } => {
+                    let edge = Some((slot, width_cm));
+                    if right {
+                        (id, deck, knee_cm, edge, outer)
+                    } else {
+                        (id, deck, knee_cm, outer, edge)
+                    }
+                }
+                _ => continue,
             };
             if i != deck {
                 continue;
@@ -175,33 +218,51 @@ impl Hull {
                 .iter_mut()
                 .find(|q| q.id == id)
                 .ok_or(Invalid("Нет бимса"))?;
-            if b.at[0] >= end || b.end()[0] <= start {
+            let lo = r.y_cm - r.breadth_cm / 2 - width;
+            let hi = lo + r.breadth_cm + width * 2;
+            if b.at[0] >= end || b.end()[0] <= start || b.at[1] >= hi || b.end()[1] <= lo {
                 continue;
             }
             if self.bindings.iter().any(|q|matches!(q,Binding::Rail{route:Route::Carling{aft,fore},..} if *aft==id||*fore==id)) {
                 return Err(Invalid("Сначала снимите карлингсы с пересекаемых бимсов"));
             }
-            let half = |id, right| Binding::Rail {
+            if lo <= b.at[1] || hi >= b.end()[1] {
+                return Err(Invalid("Нет места между обрамлениями или у борта"));
+            }
+            let half = |id, right, outer: Option<(usize, u16)>| Binding::Rail {
                 id,
                 route: Route::Half {
                     deck,
+                    slot,
+                    outer,
                     right,
-                    knee_cm,
+                    knee_cm: if outer.is_some() { 0 } else { knee_cm },
                     width_cm,
                 },
             };
-            *link = half(id, false);
-            b.name = "Полубимс ЛБ".into();
+            *link = half(id, false, left_bound);
+            b.name = if left_bound.is_some() {
+                "Бимс между шахтами"
+            } else {
+                "Полубимс ЛБ"
+            }
+            .into();
             let mut other = b.clone();
             other.id = alloc()?;
-            other.name = "Полубимс ПБ".into();
-            added.push(half(other.id, true));
+            other.name = if right_bound.is_some() {
+                "Бимс между шахтами"
+            } else {
+                "Полубимс ПБ"
+            }
+            .into();
+            added.push(half(other.id, true, right_bound));
             w.blocks.push(other);
         }
         next.bindings.extend(added);
         for edge in 0..4 {
             let id = alloc()?;
             let route = Route::Rim {
+                slot,
                 edge,
                 deck,
                 lip_cm: r.lip_cm,

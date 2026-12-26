@@ -52,6 +52,9 @@ pub struct Deck {
     pub thickness: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hatch: Option<DeckHatch>,
+    /// Незакрываемые вырезы. Номер в списке связывает обвязку с вырезом.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shafts: Vec<DeckHatch>,
     /// Кромки идут по обоим бортам на заданной высоте.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub follow_hull: bool,
@@ -69,6 +72,14 @@ pub struct Deck {
 }
 
 impl Deck {
+    pub fn openings(&self) -> impl Iterator<Item = &DeckHatch> {
+        self.hatch.iter().chain(&self.shafts)
+    }
+
+    pub(super) fn opening(&self, slot: usize) -> Option<&DeckHatch> {
+        if slot == 0 { self.hatch.as_ref() } else { self.shafts.get(slot-1) }
+    }
+
     pub fn controls(&self) -> impl Iterator<Item = [f64; 2]> + '_ {
         let base = [
             [0., self.edge_z[0]],
@@ -235,20 +246,17 @@ impl Deck {
             })
             .chain(custom)
             .chain(
-                self.hatch
-                    .iter()
+                self.openings()
                     .flat_map(move |h| if axis == 0 { h.x } else { h.y }),
             )
     }
 
     fn grid_width(&self) -> f64 {
         // Ширина параметрической сетки для раскладки выреза, не предел обводов.
-        self.hatch
-            .as_ref()
-            .filter(|_| self.follow_hull)
-            .map_or(self.width, |h| {
-                self.width.max(2. * h.y[0].abs().max(h.y[1].abs()) + 0.1)
-            })
+        if !self.follow_hull { return self.width; }
+        self.openings().fold(self.width, |w,h| {
+            w.max(2. * h.y[0].abs().max(h.y[1].abs()) + 0.1)
+        })
     }
 
     fn mesh_axes(&self, hull: Option<&Hull>) -> (Vec<f64>, Vec<f64>) {
@@ -256,7 +264,7 @@ impl Deck {
         let mut ys: Vec<_> = (0..=NY)
             .map(|j| self.grid_width() * (j as f64 / NY as f64 - 0.5))
             .collect();
-        if let Some(h) = &self.hatch {
+        for h in self.openings() {
             for (points, bounds) in [(&mut xs, h.x), (&mut ys, h.y)] {
                 // Отдаём приоритет точной кромке выреза.
                 points.retain(|p| bounds.iter().all(|q| (*p - q).abs() > 1e-8));
@@ -299,13 +307,15 @@ impl Deck {
             for &x in xs {
                 let half = self.grid_width() * 0.5;
                 let (lo, hi) = self.span(hull, x).unwrap_or((-half, half));
+                // Все активные кромки, в том числе у двух шахт на одном X,
+                // остаются в корабельных координатах. Тянутся только поля.
+                let edges = self.openings().filter(|h| x>=h.x[0] && x<=h.x[1])
+                    .map(|h| h.y).reduce(|a,b| [a[0].min(b[0]), a[1].max(b[1])]);
                 for &y in ys {
                     let y = if self.follow_hull && hull.is_some() {
                         // Фиксируем границы люка в корабельных осях по всей
                         // длине выреза, а не растягиваем вместе с настилом.
-                        if let Some(h) = self.hatch.as_ref().filter(|h| x >= h.x[0] && x <= h.x[1])
-                        {
-                            let [a, b] = h.y;
+                        if let Some([a,b]) = edges {
                             if y < a {
                                 lo + (a - lo) * (y + half) / (a + half)
                             } else if y > b {
@@ -329,7 +339,7 @@ impl Deck {
             i < nx
                 && j < ny
                 && !(cut
-                    && self.hatch.as_ref().is_some_and(|h| {
+                    && self.openings().any(|h| {
                         h.contains((xs[i] + xs[i + 1]) * 0.5, (ys[j] + ys[j + 1]) * 0.5)
                     }))
         };
@@ -388,7 +398,7 @@ impl Deck {
     pub fn load_on(&self, hull: Option<&Hull>) -> (f64, [f64; 3]) {
         // Крышка изготовлена из того же листа, общая масса не зависит
         // от координат выреза, а её малое вращение не меняет центровку.
-        let (xs, ys) = if self.follow_hull {
+        let (xs, ys) = if self.follow_hull || !self.shafts.is_empty() {
             self.mesh_axes(hull)
         } else {
             (
@@ -409,6 +419,10 @@ impl Deck {
         {
             let [a, b, c] = [t[0], t[1], t[2]]
                 .map(|i| crate::hydrostatics::Vec3::from(mesh.vertices[i as usize]));
+            if !self.shafts.is_empty() {
+                let mid=(a+b+c)/3.;
+                if self.shafts.iter().any(|h| h.contains(mid.x,mid.y)) {continue;}
+            }
             let m = (b - a).cross(&(c - a)).norm()
                 * 0.5
                 * self.thickness
@@ -517,13 +531,18 @@ impl Hull {
                 }
                 // Наружная стена салона в 1,70 м от края, внутренняя в 4,65 м.
                 let y = if saloon.port_side { [outer+1.70,outer+4.65] } else { [outer-4.65,outer-1.70] };
-                if d.hatch.as_ref().is_some_and(|h|
+                if d.openings().any(|h|
                     h.x[0] < x+2.9 && h.x[1] > x-2.9 && h.y[0] < y[1]+0.12 && h.y[1] > y[0]-0.12)
                 {
                     return Err(CoreError::Invalid("салон перекрывает грузовой люк; сдвиньте его вдоль палубы"));
                 }
             }
-            if let Some(h) = &d.hatch {
+            if d.shafts.len()>16 { return Err(CoreError::Invalid("На одном настиле допускается до 16 открытых шахт")); }
+            for (i,h) in d.openings().enumerate() {
+                if d.openings().take(i).any(|p| p.x[1]+0.049>h.x[0] && h.x[1]+0.049>p.x[0]
+                    && p.y[1]+0.049>h.y[0] && h.y[1]+0.049>p.y[0]) {
+                    return Err(CoreError::Invalid("Оставьте между проёмами не менее 5 см"));
+                }
                 let mut usable = h.x.iter().chain(&h.y).all(|v| v.is_finite())
                     && h.x[1] - h.x[0] >= 0.39
                     && h.y[1] - h.y[0] >= 0.39
@@ -747,6 +766,7 @@ mod tests {
             straight: false,
             camber: 0.15,
             thickness: 0.02,
+            shafts: vec![],
             hatch: None,
             follow_hull: false,
             guardrails: false,
@@ -779,6 +799,7 @@ mod tests {
             straight: false,
             camber: 0.,
             thickness: 0.02,
+            shafts: vec![],
             hatch: None,
             follow_hull: false,
             guardrails: false,
@@ -816,6 +837,7 @@ mod tests {
             straight: false,
             camber: 0.2,
             thickness: 0.02,
+            shafts: vec![],
             hatch: Some(DeckHatch {
                 x: [-1., 1.],
                 y: [-0.75, 0.5],
@@ -894,6 +916,7 @@ mod tests {
             straight: false,
             camber: 0.12,
             thickness: 0.02,
+            shafts: vec![],
             hatch: None,
             follow_hull: false,
             guardrails: false,

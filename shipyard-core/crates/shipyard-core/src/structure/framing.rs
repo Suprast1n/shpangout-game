@@ -34,7 +34,7 @@ fn seated(hull: &Hull, p: &Block) -> bool {
         Binding::Foot { id, deck } if *id == p.id => hull.decks.get(*deck).is_some_and(|d| {
             let [x, y, _] = p.center();
             d.span(Some(hull), x).is_some_and(|(lo, hi)| y >= lo && y <= hi)
-                && !d.hatch.as_ref().is_some_and(|h| x >= h.x[0] && x <= h.x[1] && y >= h.y[0] && y <= h.y[1])
+                && !d.openings().any(|h| x >= h.x[0] && x <= h.x[1] && y >= h.y[0] && y <= h.y[1])
                 && (d.height_on(hull, x, y) - p.at[2] as f64 * GRID).abs() <= 0.005001
         }),
         _ => false,

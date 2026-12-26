@@ -73,6 +73,25 @@ fn main() {
     };
 
     {
+        use shipyard_core::geometry::DeckHatch;
+        let h = Hull::from_json(include_str!("../../../../shipyard-godot/blueprints/ladoga.json")).unwrap();
+        let mut d = h.decks[0].clone();
+        d.follow_hull = false;
+        d.width = 8.;
+        d.x = [-6., 6.];
+        // Два выреза по 3 м² и люк с крышкой. Крышка сохраняет массу листа.
+        d.hatch = Some(DeckHatch {x:[-2.,1.], y:[-0.5,0.5]});
+        let before = d.load();
+        for y in [-2., 2.] {
+            d.shafts.push(DeckHatch {x:[-2.,1.], y:[y-0.5,y+0.5]});
+        }
+        let after = d.load();
+        let removed = 6.*0.009*7850.;
+        add("Верфь", "Масса листа в двух открытых шахтах", "кг", before.0-after.0, removed, 1e-8);
+        add("Верфь", "Первый момент вырезов по длине", "кг·м", after.1[0]-before.1[0], 0.5*removed, 1e-8);
+    }
+
+    {
         use shipyard_core::geometry::{longitudinal::Mode, LongRun, Stock};
         let mut h = Hull::from_json(include_str!(
             "../../../../shipyard-godot/blueprints/ladoga.json"

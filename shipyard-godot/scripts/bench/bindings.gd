@@ -20,8 +20,9 @@ static func typed(link:Dictionary) -> Dictionary:
 	for key in ["id","deck","index","knee_cm"]:
 		if value.get(key)!=null: value[key]=int(value[key])
 	if value.has("route"):
-		for key in ["aft","fore","deck","girder","edge","knee_cm","width_cm","lip_cm"]:
+		for key in ["aft","fore","deck","girder","edge","slot","knee_cm","width_cm","lip_cm"]:
 			if value.route.has(key): value.route[key]=int(value.route[key])
+		if value.route.has("outer"): value.route.outer=value.route.outer.map(func(n):return int(n))
 	return value
 
 func setup(y):

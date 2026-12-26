@@ -343,6 +343,7 @@ func _form() -> Dictionary:
 		var w: float=hatch_fields.w.value*0.5
 		d.hatch={"x":[x-l,x+l],"y":[y-w,y+w]}
 	if not applying_new and index>=0 and index<original.size():
+		if original[index].has("shafts"): d.shafts=original[index].shafts.duplicate(true)
 		var profile: Array=original[index].get("profile",[]).duplicate(true)
 		if not profile.is_empty():
 			for p in profile:

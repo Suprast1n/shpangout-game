@@ -125,7 +125,7 @@ pub(in crate::flooding) fn compile(
             // по всему судну. Его профиль поднимает только местный пол.
             if !blocked && net.flow_floor.is_some_and(|z| (z - at[2]).abs() < 1e-6) {
                 let profile = hull.decks.iter().find(|d| {
-                    d.hatch.as_ref().is_some_and(|h| {
+                    d.openings().any(|h| {
                         h.contains(at[0], at[1])
                             && end[0] <= h.x[1] + 1e-7
                             && end[1] <= h.y[1] + 1e-7
