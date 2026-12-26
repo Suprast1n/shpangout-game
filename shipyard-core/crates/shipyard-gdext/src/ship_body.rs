@@ -2386,6 +2386,23 @@ impl ShipSim {
         }
     }
 
+    /// Масса и центровка комплекта до подтверждения монтажа.
+    #[func]
+    fn plant_report(&self, json: GString, first: i64) -> GString {
+        let Ok(hull) = Self::parse_hull(&json.to_string()) else {return "{}".into()};
+        let mut mass = 0.;
+        let mut coal = 0.;
+        let mut moment = [0.;3];
+        for b in hull.workbench.iter().flat_map(|w| &w.blocks).filter(|b| i64::from(b.id) >= first) {
+            let m = b.mass();
+            mass += m;
+            coal += b.coal_mass();
+            for (p,c) in moment.iter_mut().zip(b.load_center()) { *p += m*c; }
+        }
+        if mass<=0. {return "{}".into();}
+        serde_json::json!({"mass":mass,"coal":coal,"cg":moment.map(|v|v/mass)}).to_string().as_str().into()
+    }
+
     /// Полушироты ватерлинии проектной осадки по станциям (вид «Полуширота»):
     /// клиппинг сечений ядром на проектной ватерлинии. JSON
     /// `[{"station_m": …, "half_breadth_m": …}]`; ошибка → "[]" + last_error.
@@ -2863,6 +2880,14 @@ impl ShipSim {
         }) {
             self.last_error = format!("Чертёж: {e}");
             return GString::new();
+        }
+        if kind == "workbench" {
+            if let (Some(first), Some(deck)) = (edit["mount_from"].as_u64(), edit["mount_deck"].as_u64()) {
+                if let Err(e) = hull.check_plant(Some((first as u32, deck as usize))) {
+                    self.last_error = format!("Монтаж: {e}");
+                    return GString::new();
+                }
+            }
         }
         match hull.to_json() {
             Ok(j) => GString::from(j.as_str()),

@@ -98,7 +98,7 @@ func sync(blocks: Array, cut: Vector3i, shell_ids := {}) -> void:
 		var high := (low + xyz(b.size)).min(cut)
 		if low.x >= high.x or low.y >= high.y or low.z >= high.z:
 			continue
-		if b.kind in ["boiler","condenser","steamengine","pump"]:
+		if b.kind in ["boiler","condenser","steamengine","pump","bunker","uptake","stack"]:
 			if high==low+xyz(b.size):
 				styled.append(b)
 			continue

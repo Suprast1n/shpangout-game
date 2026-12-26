@@ -248,7 +248,8 @@ impl Hull {
                 ));
             }
         }
-        self.check_decks()
+        self.check_decks()?;
+        self.check_plant(None)
     }
 
     pub fn stations(&self) -> Vec<f64> {

@@ -113,6 +113,7 @@ impl BeamRun {
             glow: [false; 6],
             gauge_mm: self.gauge_mm,
             drive: None,
+            coal_pct: None,
             decor_profile: None,
             door_gap_mm: 0,
             limit: 90.,

@@ -41,6 +41,9 @@ pub enum Component {
     Valve,
     Motor,
     Boiler,
+    Bunker,
+    Uptake,
+    Stack,
     SteamEngine,
     Condenser,
     Shaft,
@@ -116,6 +119,8 @@ pub struct Block {
     pub kind: Component,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decor_profile: Option<DecorProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coal_pct: Option<u8>,
     #[serde(default = "default_gauge", skip_serializing_if = "is_default_gauge")]
     pub gauge_mm: u16,
     /// Искусственное препятствие при закрытии водонепроницаемой двери.
@@ -222,6 +227,7 @@ impl Block {
     }
 
     pub fn mass(&self) -> f64 {
+        if let Some(p) = self.plant_load() { return p.mass; }
         if let Some(d) = self.drive {
             let diameter = f64::from(d.diameter_cm)*GRID;
             let density = self.material.properties().density;
@@ -271,6 +277,7 @@ impl Workbench {
         let mut ids = BTreeMap::new();
         for b in &self.blocks {
             b.profile()?;
+            b.check_plant_size()?;
             if b.decor_profile.is_some() && b.kind != Component::Decor {
                 return Err(CoreError::Invalid("округлый профиль доступен только декору"));
             }
@@ -515,7 +522,7 @@ impl Hull {
             }
             let beams = self.deck_beams().unwrap_or_default();
             for b in &w.blocks {
-                let (m, center) = beams.get(&b.id).map_or_else(|| (b.mass(), b.center()), |q| (q.mass, q.center));
+                let (m, center) = beams.get(&b.id).map_or_else(|| (b.mass(), b.load_center()), |q| (q.mass, q.center));
                 mass += m;
                 for (sum, c) in moment.iter_mut().zip(center) {
                     *sum += c * m;
@@ -539,6 +546,7 @@ mod tests {
             blocks: vec![Block {
                 drive: None,
                 id: 1,
+                coal_pct: None,
                 decor_profile: None,
                 kind: Component::Block,
                 gauge_mm: 6,
@@ -589,6 +597,7 @@ mod tests {
         w.blocks.push(Block {
             drive: None,
             id: 2,
+            coal_pct: None,
             decor_profile: None,
             kind: Component::Decor,
             size: [5, 5, 5],
@@ -634,6 +643,7 @@ mod tests {
         w.blocks.push(Block {
             drive: None,
             id: 2,
+            coal_pct: None,
             decor_profile: None,
             kind: Component::Battery,
             active: true,

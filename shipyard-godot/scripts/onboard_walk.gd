@@ -23,7 +23,7 @@ var body_shape := CollisionShape3D.new()
 var standing_shape := CapsuleShape3D.new()
 
 const SURFACES := ["block","solid","decor","window","beam","keel","girder","webframe","pillar",
-	"battery","pump","motor","valve","display","sensor","switch","light","shaft"]
+	"battery","pump","motor","valve","display","sensor","switch","light","shaft","bunker","boiler","steamengine","condenser"]
 
 var active := false
 var available := false
@@ -240,6 +240,11 @@ func _build() -> void:
 			var ramp := ConvexPolygonShape3D.new()
 			ramp.points = points
 			_shape(fixed, ramp)
+		elif p.kind in ["uptake","stack"]:
+			var duct:=CylinderShape3D.new()
+			duct.height=hi.y-lo.y
+			duct.radius=(hi.x-lo.x)*0.5
+			_shape(fixed,duct,(lo+hi)*0.5)
 		elif p.kind in SURFACES:
 			var key := Vector3i((lo / 12.).floor())
 			if not batches.has(key):

@@ -1197,6 +1197,7 @@ fn main() {
     {
         use shipyard_core::geometry::{Block, Component, Stock, Workbench};
         let b = Block {
+            coal_pct: None,
             decor_profile: None,
             drive: None,
             id: 1,
@@ -1215,7 +1216,28 @@ fn main() {
             active: false,
         };
         add("верфь", "лист стали 4 мм, 1 м²", "кг", b.mass(), 31.4, 1e-9);
+        // Полезный объём 2 × 1 × 1 м, стенки и дно по 10 мм.
+        let mut bin = Block {
+            kind: Component::Bunker,
+            at: [0, 0, 200],
+            size: [202, 102, 101],
+            gauge_mm: 10,
+            coal_pct: Some(0),
+            ..b.clone()
+        };
+        let shell = bin.mass();
+        let empty_moment = bin.load_center()[2] * shell;
+        add("Котельная", "Открытый короб", "кг", shell, (2.02*1.02*0.01+2.*(2.02+1.)*0.01)*7850., 1e-8);
+        bin.coal_pct = Some(50);
+        add("Котельная", "Половина запаса угля", "кг", bin.mass()-shell, 800., 1e-8);
+        add("Котельная", "Вертикальный момент угля", "кг·м", bin.mass()*bin.load_center()[2]-empty_moment, 800.*2.26, 1e-8);
+        let pipe = Block {
+            kind: Component::Uptake, size: [100, 100, 400], gauge_mm: 10, ..b.clone()
+        };
+        let wall = std::f64::consts::PI*0.99*0.01*4.*7850.;
+        add("Котельная", "Тоннель дымохода", "кг", pipe.mass(), wall, 1e-8);
         let beam = Block {
+            coal_pct: None,
             decor_profile: None,
             kind: Component::Beam,
             at: [-10, -300, 270],
@@ -1225,6 +1247,7 @@ fn main() {
             ..b.clone()
         };
         let column = Block {
+            coal_pct: None,
             decor_profile: None,
             drive: None,
             id: 2,

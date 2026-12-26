@@ -32,7 +32,11 @@ var stern_tool: Stern
 var seed_style: OptionButton
 const PAGES=["Корпус","Набор","Палубы","Переборки","Надстройка","Механизмы","Оснащение"]
 const STEEL=["pillar","beam","girder","keel","webframe"]
-const ENGINE=["boiler","steamengine","condenser","pump","shaft","propeller"]
+const Plant=preload("res://scripts/bench/plant.gd")
+var plant_tool:Plant
+var plant_edit:=false
+const PIPE_PARTS=["boiler","steamengine","condenser","pump","shaft","propeller"]
+const ENGINE=["boiler","steamengine","condenser","pump","shaft","propeller","bunker","uptake","stack"]
 const OUTFIT=["roof","funnel","funnel_top","mast","boat","winch","vent","door","stairs","light"]
 const GOLD=Color("f1c781")
 const MUTED=Color("a8bdca")
@@ -100,11 +104,16 @@ func setup(editor) -> void:
 	tool_bar.add_child(camera)
 	_flat(_button(tool_bar,"Вписать",b._fit))
 	refit.text="К машинам"
+	refit.toggle_mode=true
+	refit.tooltip_text="Оставить в кадре только механизмы и их фундаменты. Повторное нажатие вернёт корпус."
 	refit.pressed.connect(func():
-		var engine=b.data.blocks.filter(func(item):return item.kind in ["boiler","condenser","steamengine","pump"])
-		if not engine.is_empty():
-			show_layer(3)
-			b._fit_boxes(engine))
+		layers()
+		if refit.button_pressed:
+			var engine=stage.blocks.filter(func(item):return item.kind not in ["stack","uptake","propeller","shaft"])
+			if not engine.is_empty():
+				stage.yaw=-1.12
+				stage.pitch=0.46
+				b._fit_boxes(engine))
 	tool_bar.add_child(refit)
 	var center:=CheckBox.new()
 	center.text="Центры"
@@ -273,6 +282,19 @@ func layers():
 	var model:Dictionary=b.data
 	if curve_tool and curve_tool.saved==e.canonical and not curve_tool.preview_data.is_empty():
 		model=curve_tool.preview_data
+	if plant_tool and plant_tool.saved==e.canonical and not plant_tool.proposed.is_empty():
+		model=plant_tool.command.data
+		if plant_tool.isolate.button_pressed:
+			stage.blocks=plant_tool.proposed
+			for n in [stage.shell,stage.fittings,stage.decks,stage.frame_profiles,stage.spans,stage.handles]: n.hide()
+			stage.model.sync(stage.blocks,stage.cut)
+			return
+	refit.visible=page==5 and not plant_edit and b.data.blocks.any(func(item):return item.kind in ["boiler","condenser","steamengine","pump","bunker"])
+	if refit.visible and refit.button_pressed:
+		stage.blocks=model.blocks.filter(func(item):return item.kind in ENGINE or item.name.begins_with("Фундамент ·"))
+		for n in [stage.shell,stage.fittings,stage.decks,stage.frame_profiles,stage.spans,stage.handles]: n.hide()
+		stage.model.sync(stage.blocks,stage.cut)
+		return
 	stage.blocks=model.blocks
 	if layer in [1,3]:
 		var deck_z:float=e._depth()*100
@@ -285,9 +307,11 @@ func layers():
 	else:
 		stage.model.sync(model.blocks,stage.cut)
 	stage.handles.visible=shaped and page==0 and not curve_edit
-	refit.visible=page==5 and b.data.blocks.any(func(item):return item.kind in ["boiler","condenser","steamengine","pump"])
 
 func show_layer(i: int):
+	refit.set_pressed_no_signal(false)
+	if plant_tool and is_instance_valid(plant_tool.isolate):
+		plant_tool.isolate.set_pressed_no_signal(false)
 	layer=i
 	views[i].button_pressed=true
 	layers()
@@ -295,6 +319,7 @@ func show_layer(i: int):
 func open_page(i: int):
 	if tabs[i].disabled: return
 	page=i
+	plant_edit=false
 	series_edit=false
 	binding_edit=false
 	curve_edit=false
@@ -316,6 +341,12 @@ func open_page(i: int):
 
 func _rebuild():
 	if not is_inside_tree() or e.hull.is_empty(): return
+	if plant_tool:
+		var restore:bool=plant_tool.saved==e.canonical
+		plant_tool.close(restore)
+		plant_tool=null
+		if not restore: plant_edit=false
+		layers()
 	if curve_tool:
 		curve_tool.close()
 		curve_tool=null
@@ -453,6 +484,11 @@ func _rebuild():
 			stage.plane=roundi(height*100.)
 			_note("Стойки можно поставить и в разделе «Набор» по номеру рамы.")
 		5:
+			if plant_edit:
+				plant_tool=Plant.new()
+				plant_tool.setup(self)
+				return
+			_button(form,"Котельная и фундаменты…",_show_plant.bind(true),true)
 			_catalogue(ENGINE,_inner_height())
 			_pipes()
 		6:
@@ -472,6 +508,15 @@ func _inner_height() -> float:
 func _can_curve() -> bool:
 	var h: Dictionary=e.hull
 	return h.has("lofted_shell") and h.frames.size()>=3 and h.frames[0].section.size()==(11<<int(h.get("lofted_refinements",0)))
+
+func _show_plant(on:bool):
+	plant_edit=on
+	refit.set_pressed_no_signal(false)
+	refit.visible=false
+	active_id=-1
+	b.ids.clear()
+	_rebuild()
+	scroller.scroll_vertical=0
 
 func _show_beam_run(enabled:bool,along:=false,hatch:=false,shaft:=false):
 	shaft_mode=shaft
@@ -672,6 +717,9 @@ func _catalogue(kinds: Array,level: float):
 		var spec:Array=Parts.TYPES[chosen]
 		for k in 3: fields["xyz"[k]].value=spec[k+1]
 		if chosen=="beam": fields.Z.value=level-spec[3]
+		if fields.has("stock"):
+			fields.stock.disabled=chosen in ["bunker","stack","uptake"]
+			if fields.stock.disabled: fields.stock.select(0)
 		_drive_fields(),kinds.find(chosen))
 	pick.disabled=active_id>=0
 	var spec:Array=Parts.TYPES[chosen]
@@ -687,10 +735,15 @@ func _catalogue(kinds: Array,level: float):
 		form.add_child(snap_toggle)
 	for k in 3:
 		_field("xyz"[k],["Длина","Ширина","Высота"][k],spec[k+1] if old.is_empty() else old.size[k]*0.01,0.01)
+	if page==5:
+		_field("coal","Уголь",old.get("coal_pct",75),0.,100.,1.).suffix="%"
 	_drive_fields()
 	if page==1:
 		_button(form,"Бимс по ширине рамы",_fit_beam)
 	var mat:=_menu(["Сталь","Дерево","Алюминий"],Callable(),b.STOCK.find(old.get("material","steel")))
+	if page==5:
+		fields.stock=mat
+		mat.disabled=chosen in ["bunker","stack","uptake"]
 	_button(form,"Применить" if active_id>=0 else "Установить",_put.bind(mat),true)
 	if active_id>=0:
 		var row:=_line()
@@ -705,9 +758,10 @@ func _catalogue(kinds: Array,level: float):
 		_note("Для хода соедините котёл и конденсатор с машиной по пару, их же с насосом по воде. Машину соедините с валом.")
 
 func _drive_fields():
-	fields.x.get_parent().visible=chosen!="propeller"
+	if fields.has("coal"): fields.coal.get_parent().visible=chosen=="bunker"
+	fields.x.get_parent().visible=chosen not in ["propeller","uptake","stack"]
 	fields.z.get_parent().visible=chosen not in ["shaft","propeller"]
-	fields.y.get_parent().get_child(0).text="Диаметр" if chosen in ["propeller","shaft"] else "Ширина"
+	fields.y.get_parent().get_child(0).text="Диаметр" if chosen in ["propeller","shaft","uptake","stack"] else "Ширина"
 
 func _fit_beam():
 	var x:=_v("X")
@@ -755,6 +809,10 @@ func _aim():
 		e._status.text="Координаты перенесены. Нажмите «Установить» или «Применить»."
 
 func _input(event):
+	if plant_edit and b.is_visible_in_tree() and event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
+		get_viewport().set_input_as_handled()
+		_show_plant(false)
+		return
 	if series_edit and b.is_visible_in_tree() and event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
 		get_viewport().set_input_as_handled()
 		_show_beam_run(false)
@@ -778,6 +836,10 @@ func _put(mat: OptionButton):
 		id=1
 		for part in d.blocks: id=maxi(id,int(part.id)+1)
 	var item:=Parts.item(id,chosen,_v("X"),_v("Y"),_v("Z"),[_v("x"),_v("y"),_v("z")],b.STOCK[mat.selected])
+	if chosen=="bunker": item.coal_pct=int(_v("coal"))
+	if chosen in ["uptake","stack"]:
+		item.size[0]=item.size[1]
+		item.at[0]=roundi(100.*_v("X")-0.5*item.size[0])
 	if active_id<0: d.blocks.append(item)
 	else:
 		for part in d.blocks:
@@ -785,6 +847,7 @@ func _put(mat: OptionButton):
 				part.at=item.at
 				part.size=item.size
 				part.material=item.material
+				if chosen=="bunker": part.coal_pct=item.coal_pct
 				if item.has("drive"):
 					part.drive.diameter_cm=item.drive.diameter_cm
 					part.drive.length_cm=item.drive.length_cm
@@ -792,7 +855,7 @@ func _put(mat: OptionButton):
 	if not b._find(id).is_empty(): _inspect(id)
 
 func _pick(_mouse,hit,_shift):
-	if series_edit or curve_edit or b.mode!=6 or hit.id<0: return
+	if plant_edit or series_edit or curve_edit or b.mode!=6 or hit.id<0: return
 	if binding_edit and binding_tool:
 		binding_tool.focus_member(int(hit.id))
 		return
@@ -818,7 +881,7 @@ func _pipes():
 	var items:=[]
 	var ids:=[]
 	for part in b.data.blocks:
-		if part.kind in ENGINE:
+		if part.kind in PIPE_PARTS:
 			ids.append(int(part.id))
 			items.append("№ %d    %s"%[part.id,part.name])
 	if ids.size()<2: return

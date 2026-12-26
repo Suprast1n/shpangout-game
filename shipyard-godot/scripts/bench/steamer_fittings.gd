@@ -73,6 +73,10 @@ func rebuild(blocks: Array) -> void:
 		var iron := Color("#343c41")
 		var rope := Color("#4c463d")
 		match appearance:
+			"bunker":
+				_bunker(base,size,color,b.get("coal_pct",0)*0.01,b.get("gauge_mm",6)*0.001)
+			"stack","uptake":
+				_flue(base,size,color,appearance=="stack")
 			"boiler","condenser","steamengine":
 				_plant(appearance,base,size)
 			"roof":
@@ -165,6 +169,12 @@ func _plant(kind: String, p: Vector3, s: Vector3) -> void:
 		var ring:Vector3=axis+end*f
 		_tube(ring-0.03*end,ring+0.03*end,radius*1.025,radius*1.025,brass,true,32)
 	if kind=="boiler":
+		# Передний щит с ревизионной крышкой и болтами.
+		_tube(axis-end*1.028,axis-end*1.036,radius*0.945,radius*0.945,cast,true,40)
+		var cover:=axis-end*1.038+Vector3.UP*radius*0.35
+		_tube(cover,cover-end*0.017,radius*0.31,radius*0.31,dark,true,28)
+		_tube(cover-end*0.017,cover-end*0.022,radius*0.265,radius*0.265,steel,true,28)
+		_box(cover-end*0.029,Vector3(length*0.009,radius*0.08,radius*0.49),brass)
 		# Продольная паровая магистраль и арматура на барабане.
 		var header:=axis+Vector3.UP*radius*1.11
 		_tube(header-end*0.87,header+end*0.87,radius*0.048,radius*0.048,brass,true)
@@ -173,7 +183,7 @@ func _plant(kind: String, p: Vector3, s: Vector3) -> void:
 			_tube(valve-Vector3.UP*radius*0.18,valve,radius*0.06,radius*0.06,brass,true)
 		for i in [-1,0,1]:
 			var door:=axis-end+Vector3(0,-radius*0.36,i*radius*0.52)
-			_tube(door,door-end*0.047,radius*0.23,radius*0.23,steel,true,24)
+			_tube(door,door-end*0.047,radius*0.23,radius*0.23,brass,true,24)
 			_tube(door-end*0.048,door-end*0.06,radius*0.18,radius*0.18,dark)
 			for j in range(-1,2):
 				var handle:Vector3=door-end*0.063+Vector3.UP*j*radius*0.065
@@ -181,10 +191,89 @@ func _plant(kind: String, p: Vector3, s: Vector3) -> void:
 		for j in 18:
 			var stud:=axis-end*1.04+Vector3(0,sin(j*TAU/18),cos(j*TAU/18))*radius*0.89
 			_sphere(stud,Vector3.ONE*0.055,dark)
-		_tube(axis,p+Vector3.UP*h,radius*0.24,radius*0.24,brass,true)
+		_tube(axis,p+Vector3.UP*h,radius*0.79,radius*0.51,dark,true,32)
 	else:
 		for i in range(-2,3):
 			var side:=Vector3.BACK*radius*i*0.32
 			for j in range(-2,3):
 				var t:=axis+side+Vector3.UP*radius*j*0.32
 				_tube(t-end*1.05,t+end*1.05,radius*0.096,radius*0.096,brass,true,8)
+
+# Открытая кромка трубы и тёмная внутренняя стенка, без сплошной заглушки.
+func _jacket(base:Vector3,h:float,r:float,color:Color,inward:=false):
+	var shell:=CylinderMesh.new()
+	shell.radial_segments=40
+	shell.rings=1
+	shell.top_radius=r
+	shell.bottom_radius=r
+	shell.height=h
+	shell.cap_top=false
+	shell.cap_bottom=false
+	shell.flip_faces=inward
+	_mesh(shell,base+Vector3.UP*h*0.5,Basis.IDENTITY,color,true)
+
+func _flue(base:Vector3,size:Vector3,color:Color,exposed:bool):
+	var r:=size.x*0.5
+	var h:=size.y
+	var dark:=Color("1c252b")
+	var seam:=Color("303a40")
+	var band:=minf(r*0.09,h*0.06)
+	var split:=h*0.78 if exposed else h
+	_jacket(base,split,r,color)
+	_jacket(base,h,r*0.994,Color("141a1e"),true)
+	if exposed: _jacket(base+Vector3.UP*split,h-split,r,dark)
+	var n:=clampi(ceili(split/1.25),1,24)
+	for i in range(n):
+		_jacket(base+Vector3.UP*(split*i/n),band,r*1.025,seam)
+	var lip:=base+Vector3.UP*h
+	_jacket(lip-Vector3.UP*band,band,r*1.04,dark)
+	var rim:=TorusMesh.new()
+	rim.inner_radius=r*0.96
+	rim.outer_radius=r*1.045
+	_mesh(rim,lip,Basis.IDENTITY,dark,true)
+	if exposed:
+		_jacket(base+Vector3.UP*(split-band),band,r*1.03,Color("a03e2d"))
+	else:
+		_tube(base,base+Vector3.UP*band,r,r,Color("222c32"),true,32)
+
+func _bunker(p:Vector3,s:Vector3,color:Color,fill:float,t:float):
+	var mid:=p+Vector3.UP*s.y*0.5
+	var edge:=minf(0.055,minf(s.x,s.z)*0.08)
+	var iron:=Color("62767d")
+	_box(p+Vector3.UP*t*0.5,Vector3(s.x,t,s.z),color)
+	for side in [-1,1]:
+		var long:Vector3=mid+Vector3.BACK*side*(s.z-t)*0.5
+		var end:Vector3=mid+Vector3.RIGHT*side*(s.x-t)*0.5
+		_box(long,Vector3(s.x,s.y,t),color)
+		_box(end,Vector3(t,s.y,s.z-2.*t),color)
+		for height in [-1,1]:
+			var offset:Vector3=Vector3.UP*height*(s.y-edge)*0.5
+			_box(long+offset,Vector3(s.x,edge,edge),iron)
+			_box(end+offset,Vector3(edge,edge,s.z),iron)
+		for i in 5:
+			_box(long+Vector3.RIGHT*(s.x-edge)*(i-2)*0.25,Vector3(edge,s.y,edge),iron)
+	var door:=mid+Vector3(-s.x*0.5,-s.y*0.21,0.)
+	_box(door,Vector3(edge,s.y*0.42,s.z*0.56),Color("202e34"))
+	_box(door-Vector3.RIGHT*edge*0.5,Vector3(edge*0.5,s.y*0.34,s.z*0.46),iron)
+	_box(door-Vector3.RIGHT*edge,Vector3(edge,edge,s.z*0.28),Color("c39960"))
+	if fill<=0.:return
+	# Рельеф ограничен отметками дна и борта. Форма кусков повторяема.
+	var surface:=SurfaceTool.new()
+	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+	surface.set_smooth_group(-1)
+	var nx:=clampi(ceili(s.x*9.),3,64)
+	var nz:=clampi(ceili(s.z*9.),3,48)
+	var level:=t+fill*(s.y-t)
+	var amp:=minf(0.054,minf(level-t,s.y-level))
+	var vertices:=PackedVector3Array()
+	for i in nx+1:
+		for j in nz+1:
+			var rough:=sin(i*21.51+j*3.97)*cos(j*18.6-i*5.7)
+			vertices.append(Vector3((s.x-2.*t)*(float(i)/nx-0.5),level+amp*rough,(s.z-2.*t)*(float(j)/nz-0.5)))
+	for i in nx:
+		for j in nz:
+			var a:=i*(nz+1)+j
+			var b:=a+nz+1
+			for k in [a,b,a+1,b,b+1,a+1]: surface.add_vertex(vertices[k])
+	surface.generate_normals()
+	_mesh(surface.commit(),p,Basis.IDENTITY,Color("202328"),true)

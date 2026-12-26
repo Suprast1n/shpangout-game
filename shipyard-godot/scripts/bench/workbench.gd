@@ -588,6 +588,7 @@ func _ints(raw: Dictionary) -> Dictionary:
 					b.drive[key]=int(b.drive[key])
 		if b.has("tip"):
 			b.tip=[int(b.tip[0]),int(b.tip[1])]
+		if b.has("coal_pct"): b.coal_pct=int(b.coal_pct)
 		if b.has("gauge_mm"):
 			b.gauge_mm = int(b.gauge_mm)
 		if b.has("door_gap_mm"):

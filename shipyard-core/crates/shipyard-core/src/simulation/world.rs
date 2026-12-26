@@ -230,7 +230,7 @@ impl ShipWorld {
                 }
                 let [x, y, z] = b.dimensions();
                 let m = b.mass();
-                let center = Vec3::from(b.center());
+                let center = Vec3::from(b.load_center());
                 base_mass -= m;
                 base_moment -= center * m;
                 let local = match b.profile() {
@@ -244,7 +244,7 @@ impl ShipWorld {
                         local
                     }
                     Ok(Some(p)) => Vec3::from(p.inertia(m)),
-                    _ => box_inertia(m, x, y, z),
+                    _ => b.plant_load().map_or_else(|| box_inertia(m, x, y, z), |p| p.inertia),
                 };
                 inertia += local + parallel(center - mass.cg(), m)
                     - box_inertia(m, hull.length(), hull.breadth(), hull.depth());

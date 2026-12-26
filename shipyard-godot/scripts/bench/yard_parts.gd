@@ -1,6 +1,9 @@
 extends RefCounted
 ## Метрические размеры. X и Y проходят через центр детали, Z по её подошве.
 const TYPES := {
+	"bunker":["Угольный бункер",3.6,1.2,1.9,"394e55"],
+	"uptake":["Дымоход",1.2,1.2,4.0,"52666c"],
+	"stack":["Труба котельной",1.2,1.2,5.5,"ce904f"],
 	"boiler":["Огнетрубный котёл",3.4,2.4,2.7,"426269"],
 	"steamengine":["Паровая машина",4.2,1.8,3.2,"476467"],
 	"condenser":["Конденсатор",2.4,1.2,1.4,"899493"],
@@ -58,6 +61,7 @@ static func item(id: int, kind: String, x: float, y: float, z: float, dims := []
 	var axes: Array={"pillar":[3,2,-1],"webframe":[3,1,2],"beam":[2,-1,3]}.get(kind,[1,2,3])
 	var b:={"id":id,"kind":kind,"at":at,"size":size,"material":mat,"axes":axes,"name":spec[0],
 		"colors":colors,"glow":[false,false,false,false,false,false],"active":true,"limit":90}
+	if kind=="bunker": b.coal_pct=75
 	if kind in FITTINGS:
 		b.kind="decor"
 		b.decor_profile=kind

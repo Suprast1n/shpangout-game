@@ -281,6 +281,7 @@ impl Hull {
                 glow: [false; 6],
                 gauge_mm: r.gauge_mm,
                 drive: None,
+                coal_pct: None,
                 decor_profile: None,
                 door_gap_mm: 0,
                 limit: 90.,
