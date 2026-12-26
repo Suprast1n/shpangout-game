@@ -2,6 +2,9 @@ extends Node
 ## Единое рабочее место. Панели отправляют те же транзакции редактора,
 ## что и правки на чертеже. Смена слоя не меняет проект.
 const Parts=preload("res://scripts/bench/yard_parts.gd")
+const Lines=preload("res://scripts/bench/lines.gd")
+var curve_edit:=false
+var curve_tool: Lines
 const Bow=preload("res://scripts/bench/bow.gd")
 var bow_edit:=false
 var bow_tool: Bow
@@ -208,6 +211,7 @@ func _v(key: String) -> float:
 
 func sync():
 	if not stage: return
+	if curve_tool and curve_tool.saved!=e.canonical: curve_edit=false
 	if current_project!=e.hull.name:
 		current_project=e.hull.name
 		stern_edit=false
@@ -259,7 +263,7 @@ func layers():
 		stage.model.sync(stage.blocks,stage.cut)
 	else:
 		stage.model.sync(b.data.blocks,stage.cut)
-	stage.handles.visible=shaped and page==0
+	stage.handles.visible=shaped and page==0 and not curve_edit
 	refit.visible=page==5 and b.data.blocks.any(func(item):return item.kind in ["boiler","condenser","steamengine","pump"])
 
 func show_layer(i: int):
@@ -270,6 +274,7 @@ func show_layer(i: int):
 func open_page(i: int):
 	if tabs[i].disabled: return
 	page=i
+	curve_edit=false
 	stern_edit=false
 	bow_edit=false
 	tabs[i].button_pressed=true
@@ -288,6 +293,11 @@ func open_page(i: int):
 
 func _rebuild():
 	if not is_inside_tree() or e.hull.is_empty(): return
+	if curve_tool:
+		curve_tool.close()
+		curve_tool=null
+		layers()
+		_help()
 	if form:
 		inspector.remove_child(form)
 		form.queue_free()
@@ -324,6 +334,15 @@ func _rebuild():
 	form.add_child(HSeparator.new())
 	match page:
 		0:
+			if curve_edit and _can_curve():
+				_note("ПРОДОЛЬНЫЕ ОБВОДЫ",GOLD)
+				curve_tool=Lines.new()
+				var view=stage.get_parent()
+				view.add_child(curve_tool)
+				view.move_child(curve_tool,1)
+				curve_tool.setup(self)
+				b.help.text="Ручки меняют изгиб   ·   Esc — отменить примерку   ·   Удерживайте «До» для сравнения"
+				return
 			if bow_edit and _can_bow():
 				_note("НОС    /    золотом — новый контур",GOLD)
 				bow_tool=Bow.new()
@@ -342,6 +361,7 @@ func _rebuild():
 			_note("ОБВОДЫ",GOLD)
 			_button(form,"Редактировать сечение",e._set_mode.bind(0),true)
 			if h.has("lofted_shell"):
+				if _can_curve(): _button(form,"Кривые Безье…",_show_lines.bind(true))
 				var ends:=_line()
 				var nose:=_button(ends,"Форма носа…",_show_bow.bind(true))
 				nose.disabled=not _can_bow()
@@ -405,6 +425,22 @@ func _inner_height() -> float:
 	for d in e.hull.get("decks",[]):
 		if d.edge_z[1]<e._depth()*0.5: z=maxf(z,d.edge_z[1])
 	return z
+
+func _can_curve() -> bool:
+	var h: Dictionary=e.hull
+	return h.has("lofted_shell") and h.frames.size()>=3 and h.frames[0].section.size()==(11<<int(h.get("lofted_refinements",0)))
+
+func _show_lines(enabled: bool):
+	curve_edit=enabled
+	stern_edit=false
+	bow_edit=false
+	if enabled:
+		stage.handles.toggle.button_pressed=false
+		stage.handles.plating.button_pressed=false
+		stage.cancel_drag()
+		show_layer(0)
+	_rebuild()
+	scroller.scroll_vertical=0
 
 func _can_bow() -> bool:
 	var h: Dictionary=e.hull
@@ -659,6 +695,10 @@ func _aim():
 		e._status.text="Координаты перенесены. Нажмите «Установить» или «Применить»."
 
 func _input(event):
+	if curve_edit and b.is_visible_in_tree() and event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
+		get_viewport().set_input_as_handled()
+		_show_lines(false)
+		return
 	if stage and stage.placement.is_valid() and event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
 		stage.placement=Callable()
 		e._status.text="Установка отменена."
@@ -684,7 +724,7 @@ func _put(mat: OptionButton):
 	if not b._find(id).is_empty(): _inspect(id)
 
 func _pick(_mouse,hit,_shift):
-	if b.mode!=6 or hit.id<0: return
+	if curve_edit or b.mode!=6 or hit.id<0: return
 	var item:Dictionary=b._find(hit.id)
 	if item.is_empty(): return
 	var kind=item.get("decor_profile",item.kind)

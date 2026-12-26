@@ -651,6 +651,9 @@ func _commit_trace() -> void:
 
 
 func _set_mode(m: int) -> void:
+	# 2D-чертёж читает кромки из той же 3D-сцены. Закрываем примерку
+	# до переключения вида, чтобы туда не попала временная палуба.
+	if m!=4 and yard.curve_edit: yard._show_lines(false)
 	view_choice.select(m)
 	deck_button.visible=m<3 and hull.has("lofted_shell")
 	deck_panel.visible=deck_panel.visible and m<3

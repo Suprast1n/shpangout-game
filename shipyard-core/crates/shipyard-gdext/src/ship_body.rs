@@ -2424,7 +2424,7 @@ impl ShipSim {
             }
         };
         let kind = edit.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-        let global = matches!(kind, "yard_layout" | "workbench" | "shell_seed" | "trace_shell" | "shell_plate" | "shell_stringers" | "shell_even" | "shell_paint" | "shell_refine" | "shell_fair" | "deck_set" | "deck_remove" | "deck_scuppers");
+        let global = matches!(kind, "lines" | "yard_layout" | "workbench" | "shell_seed" | "trace_shell" | "shell_plate" | "shell_stringers" | "shell_even" | "shell_paint" | "shell_refine" | "shell_fair" | "deck_set" | "deck_remove" | "deck_scuppers");
         let fi = if global || matches!(kind, "place" | "erase") {
             0
         } else {
@@ -2436,6 +2436,16 @@ impl ShipSim {
         }
         let fi = fi as usize;
         match kind {
+            "lines" => {
+                let Ok(curve) = serde_json::from_value::<shipyard_core::geometry::LinesEdit>(edit) else {
+                    self.last_error = "Проверьте параметры кривой Безье".into();
+                    return GString::new();
+                };
+                hull = match hull.with_lines(curve) {
+                    Ok(next) => next,
+                    Err(e) => { self.last_error = e.to_string(); return GString::new(); }
+                };
+            }
             "yard_layout" => {
                 let Ok(runs) = serde_json::from_value(edit["runs"].clone()) else {
                     self.last_error = "Проверьте границы и шаг набора".into();

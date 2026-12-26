@@ -14,6 +14,8 @@ pub use span::{Finish, Span, SpanBox};
 mod workbench;
 pub use workbench::{Block, Channel, Component, DriveChannel, DriveSettings, Link, Workbench, GRID};
 mod loft;
+mod lines;
+pub use lines::{Line, LinesEdit};
 mod outline;
 mod plating;
 pub use outline::{Cut, Outline};

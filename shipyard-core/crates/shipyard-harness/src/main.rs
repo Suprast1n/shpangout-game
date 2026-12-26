@@ -73,6 +73,17 @@ fn main() {
     };
 
     {
+        use shipyard_core::geometry::{Line, LinesEdit};
+        let h = Hull::from_json(include_str!("../../../../shipyard-godot/blueprints/ladoga.json")).unwrap();
+        // В середине кривая с двумя ручками +20% даёт 3/4 от 20%.
+        let widened = h.with_lines(LinesEdit {
+            line: Line::Breadth, range: [0,16],
+            handles: [[0.,0.],[0.2,20.],[0.8,20.],[1.,0.]],
+        }).unwrap();
+        add("Верфь", "Безье, ширина на миделе", "м", widened.breadth(), 8.4*1.15, 1e-9);
+    }
+
+    {
         // Прямоугольник 2 × 5 без двух нижних треугольников по 0,5 м².
         // Все образующие сходятся к одной вершине на расстоянии 3 м.
         use shipyard_core::geometry::{loft, Frame};

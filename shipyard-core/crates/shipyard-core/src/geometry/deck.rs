@@ -8,7 +8,7 @@ const NY: usize = 8;
 pub(crate) const FLOOD_NX: usize = 6;
 pub(crate) const FLOOD_NY: usize = 4;
 pub const MAX_DECKS: usize = 8;
-pub const MAX_PROFILE_POINTS: usize = 17;
+pub const MAX_PROFILE_POINTS: usize = 129;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeckHatch {
@@ -479,7 +479,7 @@ impl Hull {
                 })
                 || points.windows(2).any(|p| {
                     let du = p[1][0] - p[0][0];
-                    du < 0.01 || (p[1][1] - p[0][1]).abs() > 0.7 * du * (d.x[1] - d.x[0])
+                    du < (if d.straight { 1e-8 } else { 0.01 }) || (p[1][1] - p[0][1]).abs() > 0.7 * du * (d.x[1] - d.x[0])
                 })
             {
                 return Err(CoreError::Invalid(

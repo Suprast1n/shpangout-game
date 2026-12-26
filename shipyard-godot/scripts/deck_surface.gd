@@ -34,7 +34,7 @@ func sync_hatches(openings: Array) -> void:
 
 
 const CAMBER_HANDLE := 100
-const MAX_PROFILE_POINTS := 17
+const MAX_PROFILE_POINTS := 129
 
 static func controls(d: Dictionary) -> Array:
 	var profile: Array=d.get("profile",[])
