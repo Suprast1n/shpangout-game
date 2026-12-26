@@ -533,7 +533,8 @@ impl ShipSim {
         let data = serde_json::json!({
             "stations":h.rib_stations().unwrap_or_default(),
             "ribs":h.rib_lines(),
-            "walls":h.wall_triangles()
+            "walls":h.wall_triangles(),
+            "beams":h.deck_beams().unwrap_or_default()
         });
         GString::from(data.to_string().as_str())
     }

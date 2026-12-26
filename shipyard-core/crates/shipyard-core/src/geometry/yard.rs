@@ -71,7 +71,12 @@ impl Hull {
 
     pub fn rib_lines(&self) -> Vec<[V; 2]> {
         let mut lines = Vec::new();
-        for x in self.rib_stations().unwrap_or_default() {
+        let xs = if self.rib_runs.is_empty() && self.has_arch() {
+            self.stations()
+        } else {
+            self.rib_stations().unwrap_or_default()
+        };
+        for x in xs {
             if self.sharp_bow() && self.frames.last().is_some_and(|f| (f.station-x).abs()<1e-8) {
                 continue;
             }
@@ -82,6 +87,7 @@ impl Hull {
                 }
             }
         }
+        self.crown_ribs(&mut lines);
         lines
     }
 

@@ -3,6 +3,8 @@ extends Node3D
 ## Блоки хранятся разреженно. Участки по 4 м обновляются независимо.
 const CHUNK := 400
 const DriveMesh := preload("res://scripts/bench/propulsion_mesh.gd")
+const DeckBeam=preload("res://scripts/bench/deck_beam.gd")
+var beams:Dictionary={}
 var drives := {}
 var meshes := {}
 var joints := {}
@@ -89,6 +91,9 @@ func sync(blocks: Array, cut: Vector3i, shell_ids := {}) -> void:
 	var machinery := {}
 	var styled: Array = []
 	for b in blocks:
+		if b.kind=="beam" and beams.has(str(int(b.id))):
+			buckets["arch%d"%b.id]=[b,beams[str(int(b.id))],cut]
+			continue
 		var low := xyz(b.at)
 		var high := (low + xyz(b.size)).min(cut)
 		if low.x >= high.x or low.y >= high.y or low.z >= high.z:
@@ -165,7 +170,11 @@ func sync(blocks: Array, cut: Vector3i, shell_ids := {}) -> void:
 			if key is String and key.begins_with("profile"):
 				instance.scale = Vector3.ONE*0.05
 			meshes[key] = instance
-		meshes[key].mesh = _assemble(buckets[key])
+		if key is String and key.begins_with("arch"):
+			var params:Array=buckets[key]
+			meshes[key].mesh=DeckBeam.new().build(params[0],params[1],params[2])
+		else:
+			meshes[key].mesh = _assemble(buckets[key])
 		rebuilt += 1
 	for key in buckets:
 		if key is String and (key.begins_with("profile") or key.begins_with("timber")):

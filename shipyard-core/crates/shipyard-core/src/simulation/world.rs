@@ -218,7 +218,16 @@ impl ShipWorld {
                 |r: Vec3, m: f64| (Vec3::repeat(r.norm_squared()) - r.component_mul(&r)) * m;
             let mut base_mass = mass.mass;
             let mut base_moment = mass.cg() * mass.mass;
+            let beams = hull.deck_beams().unwrap_or_default();
             for b in &w.blocks {
+                if let Some(q) = beams.get(&b.id) {
+                    let center = Vec3::from(q.center);
+                    base_mass -= q.mass;
+                    base_moment -= center * q.mass;
+                    inertia += Vec3::from(q.inertia) + parallel(center - mass.cg(), q.mass)
+                        - box_inertia(q.mass, hull.length(), hull.breadth(), hull.depth());
+                    continue;
+                }
                 let [x, y, z] = b.dimensions();
                 let m = b.mass();
                 let center = Vec3::from(b.center());

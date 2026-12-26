@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Binding {
+    Arch { id: u32, deck: usize, knee_cm: u16 },
     Beam { id: u32, deck: Option<usize> },
     Foot { id: u32, deck: usize },
     Wall { index: usize },
@@ -18,6 +19,7 @@ impl Hull {
         self.bindings.retain_mut(|link| {
             let deck = match link {
                 Binding::Foot { deck, .. }
+                | Binding::Arch { deck, .. }
                 | Binding::Beam {
                     deck: Some(deck), ..
                 } => deck,
@@ -55,7 +57,9 @@ impl Hull {
             .map(|p| (p.id, p.kind))
             .collect();
         self.bindings.retain(|link| match *link {
-            Binding::Beam { id, .. } => ids.get(&id) == Some(&Component::Beam),
+            Binding::Arch { id, .. } | Binding::Beam { id, .. } => {
+                ids.get(&id) == Some(&Component::Beam)
+            }
             Binding::Foot { id, .. } => ids.get(&id) == Some(&Component::Pillar),
             Binding::Wall { .. } => true,
         });
@@ -82,6 +86,13 @@ impl Hull {
                     self.fit_walls
                         && walls.insert(index)
                         && self.parts.get(index).is_some_and(|p| p.kind == Tool::Wall)
+                }
+                Binding::Arch { id, deck, .. } => {
+                    members.insert(id)
+                        && deck < self.decks.len()
+                        && blocks.get(&id).is_some_and(|p| {
+                            p.kind == Component::Beam && p.axes.map(i8::unsigned_abs) == [2, 1, 3]
+                        })
                 }
                 Binding::Beam { id, deck } => {
                     members.insert(id)
@@ -199,7 +210,7 @@ impl Hull {
         if self.bindings.is_empty() {
             return Ok(());
         }
-        self.validate()?;
+        self.validate_base()?;
         let ids: BTreeMap<_, _> = self
             .workbench
             .iter()
@@ -228,7 +239,7 @@ impl Hull {
                     p.validate()?;
                     self.parts[index] = p;
                 }
-                Binding::Beam { id, .. } | Binding::Foot { id, .. } => {
+                Binding::Arch { id, .. } | Binding::Beam { id, .. } | Binding::Foot { id, .. } => {
                     let Some(&i) = ids.get(&id) else {
                         return Err(CoreError::Invalid("Нет опоры"));
                     };
@@ -238,6 +249,9 @@ impl Hull {
                         .ok_or(CoreError::Invalid("Нет набора"))?
                         .blocks[i]
                         .clone();
+                    if let Binding::Arch { deck, .. } = *link {
+                        self.fit_beam(&mut p, Some(deck))?;
+                    }
                     if let Binding::Beam { deck, .. } = *link {
                         self.fit_beam(&mut p, deck)?;
                     }

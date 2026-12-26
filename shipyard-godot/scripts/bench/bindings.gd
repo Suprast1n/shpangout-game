@@ -5,6 +5,7 @@ const Deck=preload("res://scripts/deck_surface.gd")
 var yard
 var rows: Array=[]
 var controls:Dictionary={}
+var knees:Dictionary={}
 var apply: Button
 var message: Label
 var links: Array=[]
@@ -39,16 +40,43 @@ func setup(y):
 			var d:Dictionary=decks[i]
 			options.append(("Под · " if beam else "На · ")+str(d.name))
 			values.append({"kind":kind,"id":p.id,"deck":i})
+			var straight:=values.size()-1
+			if beam and abs(p.axes[2])==3 and d.get("follow_hull",false):
+				options.append("По погиби · "+str(d.name))
+				values.append({"kind":"arch","id":p.id,"deck":i})
 			if x<d.x[0] or x>d.x[1]: continue
 			var distance:=absf(z-Deck.edge_height(d,x)+(float(d.thickness) if beam else 0.))
 			if distance<gap:
 				gap=distance
-				best=values.size()-1
+				best=values.size()-1 if d.camber>0. else straight
 		var title:="Бимс" if beam else "Пиллерс"
 		var length:float=(p.size[1] if beam else p.size[2])*0.01
 		_row("%s №%d   ·   %.2f м"%[title,p.id,length],options,values,best)
 		var menu:OptionButton=rows.back().menu
 		controls[p.id]=menu
+		if beam and values.any(func(v):return v.get("kind")=="arch"):
+			var leg:=0
+			for link in h.get("bindings",[]):
+				if link.kind=="arch" and link.id==p.id: leg=int(link.knee_cm)
+			var box:=VBoxContainer.new()
+			y.form.add_child(box)
+			rows.back().box=box
+			var actions_row:=HBoxContainer.new()
+			box.add_child(actions_row)
+			y._button(actions_row,"К бимсу",look_at_beam.bind(p))
+			var deck_button=y._button(actions_row,"Погибь",_open_deck.bind(menu,values))
+			rows.back().deck_button=deck_button
+			if p.material!="wood":
+				var field:SpinBox=y._field("knee%d"%p.id,"Кницы · пара",leg,0.,minf(300.,floorf(length*50.)),1.)
+				field.get_parent().reparent(box)
+				field.suffix="см"
+				field.tooltip_text="Длина и высота каждой кницы. 0 — без книц."
+				field.value_changed.connect(func(_v):_refresh())
+				knees[p.id]=field
+			var report:=Label.new()
+			report.add_theme_color_override("font_color",Color("67dec9"))
+			box.add_child(report)
+			rows.back().report=report
 		menu.tooltip_text="X %.2f м    Y %.2f м    Z %.2f м"%[x,(p.at[1]+p.size[1]*0.5)*0.01,p.at[2]*0.01]
 		menu.mouse_entered.connect(_highlight.bind(p))
 		menu.mouse_exited.connect(_unmark)
@@ -69,14 +97,31 @@ func _row(title:String,options:Array,values:Array,best:int):
 		var value:Dictionary=link.duplicate()
 		for key in ["id","deck","index"]:
 			if value.get(key)!=null: value[key]=int(value[key])
+		value.erase("knee_cm")
 		var i:=values.find(value)
 		if i>0: pick=i
 	var menu=yard._menu(options,_refresh,pick)
 	rows.append({"menu":menu,"values":values,"best":best})
 
+func _open_deck(menu:OptionButton,values:Array):
+	yard._deck(int(values[menu.selected].deck))
+
+func look_at_beam(p:Dictionary):
+	yard.show_layer(1)
+	var stage=yard.stage
+	stage.target=Vector3((p.at[0]+p.size[0]*0.5)*0.01,p.at[2]*0.01,-(p.at[1]+p.size[1]*0.5)*0.01)
+	stage.yaw=-PI*0.5
+	stage.pitch=-0.08
+	stage.extent=maxf(1.0,p.size[1]*0.0105)
+	stage._camera()
+
 func _highlight(p:Dictionary):
 	var pts:=PackedVector3Array()
-	yard.stage._box(pts,yard.b.Select.bounds([p]))
+	var path:Dictionary=yard.stage.model.beams.get(str(int(p.id)),{})
+	if path.is_empty():
+		yard.stage._box(pts,yard.b.Select.bounds([p]))
+	else:
+		pts=yard.stage.model.DeckBeam.outline(path,p.size[2]*0.01)
 	yard.stage._lines(yard.highlight,pts,yard.GOLD,true)
 
 func _unmark():
@@ -101,20 +146,39 @@ func clear():
 func _refresh(_index:=0):
 	links=[]
 	for row in rows:
-		if row.menu.selected>0: links.append(row.values[row.menu.selected])
+		var value:Dictionary=row.values[row.menu.selected].duplicate()
+		if row.has("box"):
+			row.box.visible=value.get("kind")=="arch"
+			if row.box.visible:
+				value.knee_cm=int(knees[value.id].value) if knees.has(value.id) else 0
+				row.deck_button.text="Погибь %.0f см…"%(yard.e.hull.decks[value.deck].camber*100.)
+				var path:Dictionary=yard.stage.model.beams.get(str(value.id),{})
+				row.report.text="" if path.is_empty() else "По дуге %.3f м   ·   %.1f кг"%[path.length,path.mass]
+		if not value.is_empty(): links.append(value)
 	apply.text="Применить   ·   %d"%links.size()
 	var e=yard.e
 	var draft:String=e.ship.edit_blueprint(e.canonical,JSON.stringify({"kind":"bindings","bindings":links}))
 	apply.disabled=draft.is_empty() or draft==e.canonical
+	for row in rows:
+		if row.has("box") and row.box.visible:
+			row.deck_button.disabled=draft!=e.canonical
+			row.deck_button.tooltip_text="Сначала примените привязки" if row.deck_button.disabled else "Изменить профиль настила"
+			row.report.visible=draft==e.canonical
 	message.add_theme_color_override("font_color",yard.MUTED if draft!="" else Color("ffac8b"))
 	if rows.is_empty():
 		message.text="Добавьте поперечный бимс, вертикальный пиллерс или переборку."
 	elif draft.is_empty():
 		message.text=e.ship.last_error()
 	elif apply.disabled:
-		message.text="Подбор ищет опоры в пределах 5 см от кромки палубы."
+		message.text="Кницы задаются парой. Введите 0 см, чтобы снять обе." if links.any(func(v):return v.kind=="arch") else "Подбор ищет опоры в пределах 5 см от кромки палубы."
 	else:
 		message.text="Снятие связи сохранит текущие размеры."
+		if links.any(func(v):return v.kind=="arch"):
+			message.text="После применения можно менять погибь в профиле палубы."
+		for old_link in e.hull.get("bindings",[]):
+			if old_link.kind=="arch" and not links.any(func(v):return v.kind=="arch" and v.id==old_link.id):
+				message.text="Бимс №%d выпрямится, кницы снимутся."%old_link.id
+				break
 		var shape:Dictionary=JSON.parse_string(draft)
 		for p in shape.get("workbench",{}).get("blocks",[]):
 			if p.kind!="beam": continue

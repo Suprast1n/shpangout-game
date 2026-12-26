@@ -185,7 +185,7 @@ impl Hull {
         };
         Ok(MemberCheck {
             id,
-            mass_kg: b.mass(),
+            mass_kg: self.deck_beams()?.get(&id).map_or_else(|| b.mass(), |q| q.mass),
             role,
             span_m: span,
             stress_mpa: stress / 1e6,
@@ -277,11 +277,12 @@ pub(super) fn reinforce(
             s.weight_per_m += load * shares[i] / weights[i];
         }
     }
+    let beams = hull.deck_beams()?;
     let attached = connected_members(hull, &w.blocks);
     for b in &w.blocks {
         let lo = GRID * b.at[0] as f64;
         let hi = GRID * b.end()[0] as f64;
-        let load = b.mass() * crate::GRAVITY / (hi - lo);
+        let load = beams.get(&b.id).map_or_else(|| b.mass(), |q| q.mass) * crate::GRAVITY / (hi - lo);
         let shares = distribute(lo, hi, stations);
         let [_, width, height] = b.dimensions();
         let profile = b

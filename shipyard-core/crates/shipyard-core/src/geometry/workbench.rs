@@ -508,10 +508,11 @@ impl Hull {
                     *sum += c * span.mass;
                 }
             }
+            let beams = self.deck_beams().unwrap_or_default();
             for b in &w.blocks {
-                let m = b.mass();
+                let (m, center) = beams.get(&b.id).map_or_else(|| (b.mass(), b.center()), |q| (q.mass, q.center));
                 mass += m;
-                for (sum, c) in moment.iter_mut().zip(b.center()) {
+                for (sum, c) in moment.iter_mut().zip(center) {
                     *sum += c * m;
                 }
             }

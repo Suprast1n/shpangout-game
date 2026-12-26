@@ -349,7 +349,7 @@ impl Hull {
         }
         for (i, f) in self.frames.iter().enumerate() {
             let pt = |p: Point2D| [f.station, p.x, p.y];
-            if self.rib_runs.is_empty() && !(i+1 == self.frames.len() && self.sharp_bow()) {
+            if self.rib_runs.is_empty() && !self.has_arch() && !(i+1 == self.frames.len() && self.sharp_bow()) {
                 for j in 0..f.section.len() {
                     segment(
                         pt(f.section[j]),

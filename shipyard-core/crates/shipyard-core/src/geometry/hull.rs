@@ -150,6 +150,12 @@ impl Hull {
 
     /// Проверка чертежа. Ошибки формулируются так, чтобы UI показал их человеку.
     pub fn validate(&self) -> Result<()> {
+        self.validate_base()?;
+        self.deck_beams()?;
+        Ok(())
+    }
+
+    pub(super) fn validate_base(&self) -> Result<()> {
         if self.outlines.iter().any(|(key, o)| {
             self.lofted_shell != Some(true)
                 || key / 11 >= self.frames.len().saturating_sub(1)

@@ -2,6 +2,8 @@
 //! полуплоскостью. Собственный простой клиппер (Sutherland–Hodgman), без
 //! внешних геометрических библиотек — как согласовано в стеке.
 
+mod camber;
+pub use camber::DeckBeam;
 mod binding;
 pub use binding::Binding;
 mod block_hull;

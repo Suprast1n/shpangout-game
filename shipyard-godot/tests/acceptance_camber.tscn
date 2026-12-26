@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://tests/acceptance_camber.gd" id="1_clk"]
+
+[node name="AcceptanceCamber" type="Node"]
+script = ExtResource("1_clk")

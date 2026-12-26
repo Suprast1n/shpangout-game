@@ -75,6 +75,12 @@ fn main() {
     {
         use shipyard_core::geometry::{Binding, Line, LinesEdit};
         let mut h = Hull::from_json(include_str!("../../../../shipyard-godot/blueprints/ladoga.json")).unwrap();
+        h.bindings.push(Binding::Arch { id: 17, deck: 1, knee_cm: 50 });
+        h.refit_bound().unwrap();
+        let beam = &h.deck_beams().unwrap()[&17];
+        // Двутавр 150 × 240 × 6, пролёт 7,08 м и две прямоугольные кницы.
+        let volume = (2.*0.150*0.006 + 0.228*0.006)*7.08 + 0.5*0.5*0.006;
+        add("Верфь", "Бимс и две кницы", "кг", beam.mass, volume*7850., 1e-8);
         h.bindings.push(Binding::Foot { id: 20, deck: 1 });
         let raised = h.with_lines(LinesEdit {
             line: Line::Sheer, range: [0,16],

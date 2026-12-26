@@ -31,6 +31,7 @@ func _batch(items: Array[Transform3D], color: Color) -> void:
 	add_child(n)
 
 @onready var walls := MeshInstance3D.new()
+var beams:Dictionary={}
 var stations: Array = []
 var lines: Array = []
 
@@ -41,6 +42,7 @@ func rebuild(hull: Dictionary, bridge = null, json := "") -> void:
 	if walls.get_parent():
 		remove_child(walls)
 	walls.mesh=null
+	beams={}
 	stations=[]
 	lines=[]
 	for child in get_children():
@@ -52,8 +54,9 @@ func rebuild(hull: Dictionary, bridge = null, json := "") -> void:
 	var keel: Array[Transform3D] = []
 	var ribs: Array[Transform3D] = []
 	var stringers: Array[Transform3D] = []
-	if bridge and (hull.has("rib_runs") or hull.get("fit_walls",false)):
+	if bridge and (hull.has("bindings") or hull.has("rib_runs") or hull.get("fit_walls",false)):
 		var data: Dictionary=JSON.parse_string(bridge.yard_geometry(json))
+		beams=data.get("beams",{})
 		stations=data.get("stations",[])
 		lines=data.get("ribs",[])
 		for line in lines:

@@ -237,6 +237,7 @@ static func has_all_steel_frames(hull: Dictionary) -> bool:
 func geometry(hull: Dictionary, mesh: ArrayMesh, bridge=null, json := "") -> void:
 	shell.mesh = mesh
 	frame_profiles.rebuild(hull,bridge,json)
+	model.beams=frame_profiles.beams
 	fittings.rebuild(hull)
 	is_shell_preview = hull.has("lofted_shell") and not hull.lofted_shell
 	has_steel_shell = not is_shell_preview and mesh != null and has_all_steel_frames(hull)
@@ -306,7 +307,9 @@ func update_model(data: Dictionary, ids: Array, channel: String) -> void:
 	frame_profiles.visible = is_shell_preview or xray or (handles and (handles.toggle.button_pressed or handles.plating.button_pressed))
 	var pts := PackedVector3Array()
 	var group := blocks.filter(func(b):return int(b.id) in ids)
-	if not group.is_empty():
+	if group.size()==1 and model.beams.has(str(int(group[0].id))):
+		pts=Grid.DeckBeam.outline(model.beams[str(int(group[0].id))],group[0].size[2]*0.01)
+	elif not group.is_empty():
 		_box(pts,Select.bounds(group).grow(1))
 	_lines(selected,pts,Color("ffcc69"),true)
 	for child in dots.get_children():
@@ -336,6 +339,18 @@ func pick(pixel: Vector2, ignore_plane := false) -> Dictionary:
 	var best := INF
 	var at := Vector3.ZERO
 	for b in blocks:
+		if model.beams.has(str(int(b.id))):
+			var node=model.meshes.get("arch%d"%b.id)
+			if not node: continue
+			var arch:Dictionary=Grid.DeckBeam.pick(node.mesh,o,d)
+			if arch.is_empty(): continue
+			var distance:=origin.distance_squared_to(arch.point)
+			if distance<best:
+				best=distance
+				hit.id=int(b.id)
+				hit.face=arch.face
+				at=((arch.point-dir*0.01)/step).floor()*step
+			continue
 		var low := Grid.xyz(b.at)
 		var high := (low+Grid.xyz(b.size)).min(cut)
 		if low.x>=high.x or low.y>=high.y or low.z>=high.z:
