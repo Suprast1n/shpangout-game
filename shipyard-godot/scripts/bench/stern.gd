@@ -11,6 +11,12 @@ var style: OptionButton
 var apply_button: Button
 var boundary: Label
 var clearance: Label
+var overhang: Vector2
+var shoulder: Vector2
+var drag:=-1
+var start: Vector2
+var initial_value: float
+var handle_index:=1
 
 static func join(frames: Array) -> int:
 	# Физическая четверть длины, даже при неравномерной расстановке.
@@ -23,7 +29,7 @@ static func join(frames: Array) -> int:
 			best=i
 	return best
 
-static func outline(frames: Array, end: int, kind: int, rise: float, breadth: float) -> Array:
+static func outline(frames: Array, end: int, kind: int, rise: float, breadth: float, counter:=1., rounding:=1.) -> Array:
 	# Строим от неизменяемого опорного сечения, чтобы повторная смена
 	# шаблона не накапливала деформации и работала после дробления рёбер.
 	if end<1: return []
@@ -35,7 +41,9 @@ static func outline(frames: Array, end: int, kind: int, rise: float, breadth: fl
 	if depth<=0.: return []
 	for i in end:
 		var t: float=(frames[i].station-frames[0].station)/(frames[end].station-frames[0].station)
-		var lift:=rise*pow(1.-t,SHAPES[kind][2])
+		var lift:=rise*pow(1.-t,SHAPES[kind][2]/counter)
+		# Независимое скругление в плане при фиксированных концах.
+		var u:=pow(t,1./rounding)
 		var sheer:=0.
 		for p in frames[i].section: sheer=maxf(sheer,p.y-base)
 		if sheer<=0. or frames[i].section.size()!=support.size(): return []
@@ -47,12 +55,12 @@ static func outline(frames: Array, end: int, kind: int, rise: float, breadth: fl
 				0:
 					# Свес и развал над узким подзором.
 					var flare:=lerpf(0.42,1.,smoothstep(0.,0.85,h))
-					width=lerpf(breadth,1.,1.-pow(1.-t,2.2))*lerpf(flare,1.,smoothstep(0.,1.,t))
+					width=lerpf(breadth,1.,1.-pow(1.-u,2.2))*lerpf(flare,1.,smoothstep(0.,1.,t))
 				1:
 					# Округление в плане, более полный подводный объём.
-					width=lerpf(breadth,1.,sqrt(t*(2.-t)))
+					width=lerpf(breadth,1.,sqrt(u*(2.-u)))
 				_:
-					width=lerpf(breadth,1.,t*(1.3-0.3*t))
+					width=lerpf(breadth,1.,u*(1.3-0.3*u))
 			var point: Dictionary=result[i].section[j]
 			point.x=p.x*width
 			point.y=base+sheer*lerpf(lift,1.,h)
@@ -84,6 +92,18 @@ func setup(y):
 	width.suffix="%"
 	lift.tooltip_text="Доля высоты борта у кормы"
 	width.tooltip_text="Доля ширины опорного сечения у верхней кромки"
+	if end>1:
+		handle_index=maxi(1,roundi(end*0.25))
+		var curve: SpinBox=y._field("counter","Свес",y.counter,50.,160.,1.)
+		var arc: SpinBox=y._field("rounding","Округлость",y.rounding,50.,160.,1.)
+		curve.suffix="%"
+		arc.suffix="%"
+		curve.tooltip_text="Протяжённость подъёма днища относительно шаблона"
+		arc.tooltip_text="Полнота плеча кормы относительно шаблона"
+		tooltip_text="Тяните слева вдоль корпуса, справа поперёк"
+		mouse_default_cursor_shape=CURSOR_CROSS
+		curve.value_changed.connect(_preview)
+		arc.value_changed.connect(_preview)
 	boundary=y._note("")
 	clearance=y._note("",Color("ffb07d"))
 	apply_button=y._button(y.form,"Применить корму",_apply,true)
@@ -94,6 +114,9 @@ func setup(y):
 
 func _choose(i: int):
 	yard.stern_kind=i
+	if yard.fields.has("counter"):
+		yard.fields.counter.set_value_no_signal(100.)
+		yard.fields.rounding.set_value_no_signal(100.)
 	yard.fields.lift.set_value_no_signal(SHAPES[i][0])
 	yard.fields.breadth.set_value_no_signal(SHAPES[i][1])
 	_preview()
@@ -101,7 +124,10 @@ func _choose(i: int):
 func _preview(_value:=0.):
 	yard.lift=yard._v("lift")
 	yard.breadth=yard._v("breadth")
-	after=outline(before,before.size()-1,yard.stern_kind,yard.lift*0.01,yard.breadth*0.01)
+	if yard.fields.has("counter"):
+		yard.counter=yard._v("counter")
+		yard.rounding=yard._v("rounding")
+	after=outline(before,before.size()-1,yard.stern_kind,yard.lift*0.01,yard.breadth*0.01,yard.counter*0.01,yard.rounding*0.01)
 	apply_button.disabled=after.is_empty()
 	boundary.text="Замена сечений 1–%d до X = %.2f м. Нос сохраняется."%[before.size()-1,before[-1].station]
 	if after.is_empty(): boundary.text="Проверьте высоту и число точек на корме."
@@ -163,6 +189,42 @@ func _draw():
 				var x: float=origin+(frame.station-family[0].station)*scale_m
 				edge.append(Vector2(x,y-high*scale_m))
 				other.append(Vector2(x,y-low*scale_m))
+			if is_same(family,after) and after.size()>2:
+				if plan:
+					shoulder=edge[handle_index]
+				else:
+					var height:=lerpf(other[0].y,other[-1].y,0.5)
+					overhang=other[0]
+					for i in range(1,other.size()):
+						if other[i].y>height:
+							overhang=other[i-1].lerp(other[i],inverse_lerp(other[i-1].y,other[i].y,height))
+							break
 			edge.reverse()
 			edge.append_array(other)
 			draw_polyline(edge,Color("829aad") if is_same(family,before) else Color("f1c781"),2.,true)
+
+	if after.size()>2:
+		draw_circle(overhang,5.,Color("56d8bd"))
+		draw_circle(shoulder,5.,Color("56d8bd"))
+
+func _gui_input(event):
+	if after.size()<3: return
+	if event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT:
+		drag=-1
+		if event.pressed:
+			start=event.position
+			if start.distance_to(overhang)<15.: drag=0
+			if start.distance_to(shoulder)<15.: drag=1
+			if drag>=0:
+				initial_value=yard.counter if drag==0 else yard.rounding
+				accept_event()
+	if event is InputEventMouseMotion and drag>=0:
+		if not event.button_mask&MOUSE_BUTTON_MASK_LEFT:
+			drag=-1
+			return
+		var delta: Vector2=event.position-start
+		if drag==0:
+			yard.fields.counter.value=initial_value+2.*delta.x
+		else:
+			yard.fields.rounding.value=initial_value-2.*delta.y
+		accept_event()

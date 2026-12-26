@@ -126,6 +126,25 @@ impl Hull {
         }
     }
 
+    /// На последней станции борта могут встретиться на ДП по линии
+    /// форштевня или в вершине наклонного носа. Внутренние рамы остаются
+    /// простыми кольцами положительной площади.
+    pub fn sharp_bow(&self) -> bool {
+        let Some(f) = self.frames.last() else { return false };
+        let row = 1usize << self.lofted_refinements.unwrap_or(0).min(2);
+        let p = &f.section;
+        if self.lofted_shell.is_none() || p.len() != 11 * row
+            || !p.iter().all(|v| v.x == 0. && v.y.is_finite())
+        {
+            return false;
+        }
+        let top = 5 * row;
+        p.iter().all(|v| v.y == p[0].y)
+            || (p[..=top].windows(2).all(|w| w[1].y > w[0].y)
+                && p[top..=6 * row].iter().all(|q| q.y == p[top].y)
+                && (1..=top).all(|i| (p[i].y - p[p.len()-i].y).abs() <= 1e-10))
+    }
+
     /// Проверка чертежа. Ошибки формулируются так, чтобы UI показал их человеку.
     pub fn validate(&self) -> Result<()> {
         if self.outlines.iter().any(|(key, o)| {
@@ -184,13 +203,14 @@ impl Hull {
                 || self.lofted_refinements.unwrap_or(0) > 2
                 || self.frames.len() > 128
                 || self.frames[0].section.len() > 64
-                || self.frames.iter().any(|f| {
+                || self.frames.iter().enumerate().any(|(i,f)| {
                     f.section.len() != self.frames[0].section.len()
                         || f.section.len() < 3
                         || !f.station.is_finite()
                         || !f.plate_thickness.is_finite()
-                        || super::signed_area(&f.section) <= 1e-8
-                        || !super::shell::simple_ring(&f.section)
+                        || (!(i + 1 == self.frames.len() && self.sharp_bow())
+                            && (super::signed_area(&f.section) <= 1e-8
+                                || !super::shell::simple_ring(&f.section)))
                 }))
         {
             return Err(CoreError::Invalid(

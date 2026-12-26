@@ -73,6 +73,22 @@ fn main() {
     };
 
     {
+        // Прямоугольник 2 × 5 без двух нижних треугольников по 0,5 м².
+        // Все образующие сходятся к одной вершине на расстоянии 3 м.
+        use shipyard_core::geometry::{loft, Frame};
+        let mut section = vec![Point2D::new(0., 0.)];
+        section.extend((1..=5).map(|i| Point2D::new(1., i as f64)));
+        section.extend((1..=5).rev().map(|i| Point2D::new(-1., i as f64)));
+        let mut h = Hull::new("Клин", vec![
+            Frame::new(0., section),
+            Frame::new(3., vec![Point2D::new(0., 5.); 11]),
+        ]);
+        h.lofted_shell = Some(true);
+        add("Верфь", "Острый нос, объём пирамиды", "м³",
+            loft(&h, 11).unwrap().signed_volume(), 9. * 3. / 3., 1e-10);
+    }
+
+    {
         use shipyard_core::geometry::{Part, Stock, Tool};
         let mut h = Hull::barge("Стапель", 10., 4., 3., 3);
         h.lofted_shell = Some(false);

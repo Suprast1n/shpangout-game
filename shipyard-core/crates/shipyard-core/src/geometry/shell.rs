@@ -349,7 +349,7 @@ impl Hull {
         }
         for (i, f) in self.frames.iter().enumerate() {
             let pt = |p: Point2D| [f.station, p.x, p.y];
-            if self.rib_runs.is_empty() {
+            if self.rib_runs.is_empty() && !(i+1 == self.frames.len() && self.sharp_bow()) {
                 for j in 0..f.section.len() {
                     segment(
                         pt(f.section[j]),
@@ -469,6 +469,15 @@ pub(super) fn simple_ring(points: &[Point2D]) -> bool {
                 continue;
             }
             let (c, d) = (points[k], points[l]);
+            // После дробления прямого пояса знаки почти нулевых
+            // определителей ненадёжны. Разнесённые отрезки не пересекаются.
+            if a.x.max(b.x) + 1e-10 < c.x.min(d.x)
+                || c.x.max(d.x) + 1e-10 < a.x.min(b.x)
+                || a.y.max(b.y) + 1e-10 < c.y.min(d.y)
+                || c.y.max(d.y) + 1e-10 < a.y.min(b.y)
+            {
+                continue;
+            }
             let (u, v, w, t) = (turn(a, b, c), turn(a, b, d), turn(c, d, a), turn(c, d, b));
             if ((u > 0.) != (v > 0.) && (w > 0.) != (t > 0.))
                 || on(a, b, c)

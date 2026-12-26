@@ -153,7 +153,8 @@ impl Deck {
                 // На высоте верха настила. Тонкий стык перекрывает погрешность
                 // аппроксимации линии пересечения между вершинами.
                 let (lo, hi) = hull.deck_horizontal_span(x, self.edge_height(x))?;
-                return Some((lo - 0.002, hi + 0.002));
+                let lap = (0.25 * (hi - lo)).min(0.002);
+                return Some((lo - lap, hi + lap));
             }
         }
         Some((-0.5 * self.width, 0.5 * self.width))
@@ -181,6 +182,9 @@ impl Deck {
             return self.height(x, y);
         }
         let (lo, hi) = span;
+        if hi <= lo {
+            return self.edge_height(x);
+        }
         let t = (2. * (y - lo) / (hi - lo) - 1.).clamp(-1., 1.);
         self.edge_height(x) + self.camber * (1. - t * t)
     }
@@ -330,7 +334,17 @@ impl Deck {
                     }))
         };
         let mut sides = Vec::new();
-        let mut triangle = |a, b, c| indices.extend([a as u32, b as u32, c as u32]);
+        // При нулевой ширине последнего ряда сходятся к одной вершине
+        // верхней и одной вершине нижней поверхности палубы.
+        let tip = nx * stride;
+        let pointed = vertices[tip] == vertices[tip + ny];
+        let weld = |k: usize| if pointed && k % n >= tip { k - k % stride } else { k };
+        let mut triangle = |a, b, c| {
+            let [a,b,c] = [a,b,c].map(weld);
+            if a != b && b != c && c != a {
+                indices.extend([a as u32, b as u32, c as u32]);
+            }
+        };
         for i in 0..nx {
             for j in 0..ny {
                 if !exists(i, j) {
@@ -560,8 +574,9 @@ impl Hull {
             // Верхний настил может немного выгибаться над кромкой борта.
             for x in d.sample_x(Some(self), if d.follow_hull { NX * 2 } else { NX }) {
                 if d.follow_hull {
+                    let tapered = self.sharp_bow() && x > self.frames[self.frames.len()-2].station;
                     if d.span(Some(self), x)
-                        .map_or(true, |(lo, hi)| hi - lo < 0.05)
+                        .is_none_or(|(lo, hi)| !tapered && hi - lo < 0.05)
                     {
                         return Err(CoreError::Invalid(
                             "палуба не пересекает борта: измените её высоту или длину",
@@ -628,9 +643,17 @@ impl Hull {
             .clamp(1, self.frames.len() - 1);
         let (a, b) = (&self.frames[r - 1], &self.frames[r]);
         let t = ((x - a.station) / (b.station - a.station)).clamp(0., 1.);
+        if (x-b.station).abs() < 1e-8 && r+1 == self.frames.len() && self.sharp_bow() {
+            let top = b.section[b.section.len()/11*5].y;
+            return (z >= b.section[0].y - 1e-8 && z <= top + 1e-8).then_some((0.,0.));
+        }
         let mut lo = f64::INFINITY;
         let mut hi = f64::NEG_INFINITY;
         let mut cross = |a: Point2D, b: Point2D| {
+            if (a.y-z).abs() <= 1e-10 {
+                lo = lo.min(a.x);
+                hi = hi.max(a.x);
+            }
             if (a.y < z && b.y >= z) || (b.y < z && a.y >= z) {
                 let y = a.x + (b.x - a.x) * (z - a.y) / (b.y - a.y);
                 lo = lo.min(y);

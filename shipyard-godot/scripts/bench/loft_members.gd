@@ -79,9 +79,10 @@ func rebuild(hull: Dictionary, bridge = null, json := "") -> void:
 				keel.append(_segment(point(frames[i-1],0),point(f,0),0.10))
 			if i==0 or i==frames.size()-1:
 				var stride := 1 << int(hull.get("lofted_refinements",0))
-				if f.section.size()>6*stride:
+				if f.section.size()>6*stride and f.section[0].y!=f.section[5*stride].y:
 					keel.append(_segment(point(f,0),point(f,5*stride).lerp(point(f,6*stride),0.5),0.10))
-		for j in (f.section.size() if lines.is_empty() else 0):
+		var stem: bool=i==frames.size()-1 and f.section.all(func(p):return p.x==0.)
+		for j in (f.section.size() if lines.is_empty() and not stem else 0):
 			ribs.append(_segment(point(f,j),point(f,(j+1)%f.section.size()),0.04))
 		if i>0 and hull.get("lofted_stringers",false):
 			for row in [2,4,7,9]:

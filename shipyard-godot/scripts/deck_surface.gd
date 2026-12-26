@@ -197,7 +197,7 @@ func _add_rails(deck: Node3D, outline: PackedVector3Array) -> void:
 		var last := Vector3.ZERO
 		var distance_to_post := 0.0
 		for i in range(side,outline.size(),2):
-			var point := outline[i].lerp(outline[i ^ 1],minf(0.20,0.17/outline[i].distance_to(outline[i ^ 1])))
+			var point := outline[i].lerp(outline[i ^ 1],minf(0.20,0.17/maxf(0.001,outline[i].distance_to(outline[i ^ 1]))))
 			if i>side:
 				for level in [0.48,1.02]:
 					transforms.append(_bar(last+Vector3.UP*level,point+Vector3.UP*level,0.046,0.052))
@@ -208,6 +208,7 @@ func _add_rails(deck: Node3D, outline: PackedVector3Array) -> void:
 					distance_to_post+=2.35
 				distance_to_post-=length
 			last=point
+		if side==1 and outline[-1].is_equal_approx(outline[-2]): continue
 		transforms.append(_bar(last-Vector3.UP*0.03,last+Vector3.UP*1.04,0.055))
 	var box := BoxMesh.new()
 	var steel := StandardMaterial3D.new()

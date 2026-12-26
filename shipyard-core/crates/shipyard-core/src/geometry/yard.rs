@@ -72,6 +72,9 @@ impl Hull {
     pub fn rib_lines(&self) -> Vec<[V; 2]> {
         let mut lines = Vec::new();
         for x in self.rib_stations().unwrap_or_default() {
+            if self.sharp_bow() && self.frames.last().is_some_and(|f| (f.station-x).abs()<1e-8) {
+                continue;
+            }
             let ring = self.contour(x);
             for (p, q) in ring.iter().zip(ring.iter().cycle().skip(1)) {
                 if p != q {

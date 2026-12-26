@@ -171,7 +171,16 @@ fn loft_impl(hull: &Hull, samples_per_section: usize, open_top: bool) -> Result<
             vertices.push([f.station, p.x, p.y]);
         }
     }
-    let idx = |si: usize, i: usize| (si * n + i) as u32;
+    let stem = hull.sharp_bow();
+    let top = 5 << hull.lofted_refinements.unwrap_or(0).min(2);
+    // В замкнутом объёме объединяем парные вершины. У листов оставляем
+    // разные индексы для нормалей двух бортов, разметки поясов и вырезов.
+    let idx = |si: usize, i: usize| {
+        let k = if stem && si == s-1 && !open_top {
+            if rings[si][0].y == rings[si][top].y { 0 } else { i.min(n-i).min(top) }
+        } else { i };
+        (si * n + k) as u32
+    };
 
     let mut indices: Vec<u32> = Vec::with_capacity((s - 1) * n * 6 + n * 6);
     let deck_edge = |j: usize| {
@@ -213,8 +222,18 @@ fn loft_impl(hull: &Hull, samples_per_section: usize, open_top: bool) -> Result<
         for t in super::shell::cap(&rings[0])? {
             indices.extend_from_slice(&[idx(0, t[0]), idx(0, t[2]), idx(0, t[1])]);
         }
-        for t in super::shell::cap(&rings[s - 1])? {
-            indices.extend_from_slice(&[idx(s - 1, t[0]), idx(s - 1, t[1]), idx(s - 1, t[2])]);
+        if stem {
+            // В вершине наклонного форштевня от каждого квада остаётся
+            // лишь один треугольник. Торцевого листа здесь нет.
+            indices = indices.chunks_exact(3).filter(|t| {
+                vertices[t[1] as usize] != vertices[t[2] as usize]
+                    && vertices[t[0] as usize] != vertices[t[1] as usize]
+                    && vertices[t[0] as usize] != vertices[t[2] as usize]
+            }).flatten().copied().collect();
+        } else {
+            for t in super::shell::cap(&rings[s - 1])? {
+                indices.extend_from_slice(&[idx(s - 1, t[0]), idx(s - 1, t[1]), idx(s - 1, t[2])]);
+            }
         }
     } else {
         for i in 1..n - 1 {
@@ -257,6 +276,35 @@ pub fn is_watertight(mesh: &LoftMesh) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stem_meets_deck_and_survives_refinement() {
+        let json = include_str!("../../../../../shipyard-godot/blueprints/ladoga.json");
+        for inclined in [false, true] {
+            let mut h = Hull::from_json(json).unwrap();
+            let end = h.frames.last_mut().unwrap();
+            for p in &mut end.section {
+                p.x = 0.;
+                if inclined { p.y = 4.6; }
+            }
+            for level in 0..=2 {
+                if level > 0 { h.refine_lofted_sections().unwrap(); }
+                h.validate().unwrap();
+                let mesh = loft(&h, 24).unwrap();
+                assert!(is_watertight(&mesh) && mesh.signed_volume() > 0.);
+                let skin = loft_skin(&h, 24).unwrap();
+                assert!(skin.indices.chunks_exact(3).all(|t|
+                    t.iter().any(|&i| skin.vertices[i as usize][0] < 24.)));
+                let deck = h.decks[1].mesh_on(Some(&h));
+                assert!(is_watertight(&deck));
+                assert!(deck.vertices.iter().flatten().all(|v| v.is_finite()));
+                assert!(deck.vertices.iter().filter(|v| v[0] == 24.).all(|v| v[1] == 0.));
+                assert!(h.lofted_shell_load().0.is_finite());
+            }
+            h.frames[1].section = h.frames.last().unwrap().section.clone();
+            assert!(h.validate().is_err());
+        }
+    }
 
     #[test]
     fn barge_loft_is_watertight_and_has_exact_volume() {

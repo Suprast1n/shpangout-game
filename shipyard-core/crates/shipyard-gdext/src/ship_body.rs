@@ -2624,6 +2624,33 @@ impl ShipSim {
                     self.last_error = "Не заданы точки сечения".into();
                     return GString::new();
                 };
+                // Перемещение опоры и кромки палубы проверяется вместе с
+                // контуром: промежуточный вариант может не пересекать борта.
+                if let Some(value) = edit.get("fore_support") {
+                    let n = hull.frames.len();
+                    let Some(x) = value.as_f64().filter(|x| n >= 4
+                        && hull.frames[n-3].station + 0.05 <= *x
+                        && *x <= hull.frames[n-1].station - 0.05) else {
+                        self.last_error = "Оставьте не менее 5 см между носовыми сечениями".into();
+                        return GString::new();
+                    };
+                    hull.frames[n-2].station=x;
+                }
+                if let Some(value) = edit.get("foredeck") {
+                    let Ok((i,profile)) = serde_json::from_value::<(usize,Vec<[f64;2]>)>(value.clone()) else {
+                        self.last_error = "Проверьте профиль палубы".into();
+                        return GString::new();
+                    };
+                    let Some(deck) = hull.decks.get_mut(i) else {
+                        self.last_error = "Палуба не найдена".into();
+                        return GString::new();
+                    };
+                    if let Some(end) = profile.last() {
+                        deck.edge_z[2] = end[1];
+                        deck.profile = profile;
+                        deck.straight = true;
+                    }
+                }
                 for point in points {
                     let parsed = serde_json::from_value::<(usize, usize, f64, f64)>(point.clone());
                     let Ok((station, index, x, y)) = parsed else {

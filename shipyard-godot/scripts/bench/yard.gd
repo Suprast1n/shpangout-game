@@ -2,9 +2,15 @@ extends Node
 ## Единое рабочее место. Панели отправляют те же транзакции редактора,
 ## что и правки на чертеже. Смена слоя не меняет проект.
 const Parts=preload("res://scripts/bench/yard_parts.gd")
+const Bow=preload("res://scripts/bench/bow.gd")
+var bow_edit:=false
+var bow_tool: Bow
+var bow_seed: OptionButton
 const Stern=preload("res://scripts/bench/stern.gd")
 var stern_edit:=false
 var stern_kind:=0
+var counter:=100.
+var rounding:=100.
 var lift:=float(Stern.SHAPES[0][0])
 var breadth:=float(Stern.SHAPES[0][1])
 var stern_tool: Stern
@@ -205,6 +211,7 @@ func sync():
 	if current_project!=e.hull.name:
 		current_project=e.hull.name
 		stern_edit=false
+		bow_edit=false
 		page=0
 		layer=0
 		selected_run=-1
@@ -264,6 +271,7 @@ func open_page(i: int):
 	if tabs[i].disabled: return
 	page=i
 	stern_edit=false
+	bow_edit=false
 	tabs[i].button_pressed=true
 	stage.placement=Callable()
 	stage.handles.toggle.button_pressed=false
@@ -301,6 +309,8 @@ func _rebuild():
 		_field("w","Ширина",8.4,0.5,200.)
 		_field("h","Высота борта",4.6,0.7,100.)
 		_field("n","Сечений",17,3,128,1.)
+		_note("Форштевень")
+		bow_seed=_menu(Bow.NAMES,Callable())
 		_note("Форма кормы")
 		seed_style=_menu(["По исходным обводам"]+Stern.NAMES,Callable())
 		_button(form,"Заложить киль",_seed,true)
@@ -314,6 +324,11 @@ func _rebuild():
 	form.add_child(HSeparator.new())
 	match page:
 		0:
+			if bow_edit and _can_bow():
+				_note("НОС    /    золотом — новый контур",GOLD)
+				bow_tool=Bow.new()
+				bow_tool.setup(self)
+				return
 			if stern_edit and h.has("lofted_shell"):
 				_note("КОРМА    /    золотом — новый контур",GOLD)
 				stern_tool=Stern.new()
@@ -327,7 +342,11 @@ func _rebuild():
 			_note("ОБВОДЫ",GOLD)
 			_button(form,"Редактировать сечение",e._set_mode.bind(0),true)
 			if h.has("lofted_shell"):
-				_button(form,"Форма кормы…",_show_stern.bind(true))
+				var ends:=_line()
+				var nose:=_button(ends,"Форма носа…",_show_bow.bind(true))
+				nose.disabled=not _can_bow()
+				nose.tooltip_text="Нужно четыре сечения и два носовых пролёта" if nose.disabled else "Форштевень, полнота и подъём палубы"
+				_button(ends,"Форма кормы…",_show_stern.bind(true))
 			var row:=_line()
 			for i in [1,2]:
 				_button(row,["","Вид сбоку","Полуширота"][i],e._set_mode.bind(i))
@@ -387,7 +406,29 @@ func _inner_height() -> float:
 		if d.edge_z[1]<e._depth()*0.5: z=maxf(z,d.edge_z[1])
 	return z
 
+func _can_bow() -> bool:
+	var h: Dictionary=e.hull
+	return h.has("lofted_shell") and h.frames.size()>=4 \
+		and h.frames[-1].section.size()==(11<<int(h.get("lofted_refinements",0))) \
+		and h.frames[-1].station-h.frames[-3].station>=0.1
+
+func _show_bow(enabled: bool):
+	bow_edit=enabled
+	stern_edit=false
+	if enabled:
+		var frames: Array=e.hull.frames
+		var length: float=frames[-1].station-frames[-3].station
+		stage.cancel_drag()
+		stage.target=Vector3(frames[-1].station-length*0.37,e._depth()*0.55,0.)
+		stage.yaw=0.6
+		stage.pitch=0.44
+		stage.extent=maxf(length*1.76,e._depth()*2.2)
+		stage._camera()
+	_rebuild()
+	scroller.scroll_vertical=0
+
 func _show_stern(enabled: bool):
+	bow_edit=false
 	stern_edit=enabled
 	if enabled:
 		var frames: Array=e.hull.frames
@@ -403,7 +444,7 @@ func _show_stern(enabled: bool):
 
 func _seed():
 	var kind:=seed_style.selected-1
-	var follow:=Stern.initial.bind(kind) if kind>=0 else Callable()
+	var follow:=Bow.initial.bind(kind,bow_seed.selected) if kind>=0 or bow_seed.selected!=2 else Callable()
 	e._edit_plan(Parts.seed(_v("l"),_v("w"),_v("h"),int(_v("n"))),follow)
 	if not e.hull.frames.is_empty():
 		e._set_mode(4)
