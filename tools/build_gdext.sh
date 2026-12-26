@@ -27,20 +27,24 @@ SRC="crates/shipyard-gdext/target/$PROFILE_DIR"
 DST="$ROOT/shipyard-godot/bin"
 mkdir -p "$DST"
 
-# Копируем артефакт под именем, которое ждёт .gdextension.
-if [[ -f "$SRC/libshipyard_gdext.so" ]]; then
-  cp "$SRC/libshipyard_gdext.so" "$DST/"
-  echo "OK: $DST/libshipyard_gdext.so"
-elif [[ -f "$SRC/shipyard_gdext.dll" ]]; then
-  cp "$SRC/shipyard_gdext.dll" "$DST/"
-  echo "OK: $DST/shipyard_gdext.dll"
-elif [[ -f "$SRC/libshipyard_gdext.dylib" ]]; then
-  cp "$SRC/libshipyard_gdext.dylib" "$DST/"
-  echo "OK: $DST/libshipyard_gdext.dylib"
-else
+# При повторной сборке старый файл может быть отображён в память
+# запущенного Godot. Публикуем готовую копию одним переименованием.
+artifact=""
+for name in libshipyard_gdext.so shipyard_gdext.dll libshipyard_gdext.dylib; do
+  if [[ -f "$SRC/$name" ]]; then
+    artifact="$name"
+    break
+  fi
+done
+if [[ -z "$artifact" ]]; then
   echo "ОШИБКА: артефакт не найден в $SRC" >&2
   exit 1
 fi
+staging="$(mktemp -d "$DST/.gdext.XXXXXXXX")"
+cp "$SRC/$artifact" "$staging/$artifact"
+mv -f "$staging/$artifact" "$DST/$artifact"
+rmdir "$staging"
+echo "OK: $DST/$artifact"
 
 echo ">> Проверка моста в Godot (headless):"
 echo "   godot --headless --path shipyard-godot --script res://tests/acceptance_phase2.gd"
