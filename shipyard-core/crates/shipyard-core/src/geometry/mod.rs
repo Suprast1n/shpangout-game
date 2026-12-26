@@ -2,6 +2,8 @@
 //! полуплоскостью. Собственный простой клиппер (Sutherland–Hodgman), без
 //! внешних геометрических библиотек — как согласовано в стеке.
 
+mod binding;
+pub use binding::Binding;
 mod block_hull;
 mod clip;
 pub(crate) mod deck;

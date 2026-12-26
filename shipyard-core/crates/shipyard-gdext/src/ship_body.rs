@@ -2424,7 +2424,7 @@ impl ShipSim {
             }
         };
         let kind = edit.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-        let global = matches!(kind, "lines" | "yard_layout" | "workbench" | "shell_seed" | "trace_shell" | "shell_plate" | "shell_stringers" | "shell_even" | "shell_paint" | "shell_refine" | "shell_fair" | "deck_set" | "deck_remove" | "deck_scuppers");
+        let global = matches!(kind, "bindings" | "lines" | "yard_layout" | "workbench" | "shell_seed" | "trace_shell" | "shell_plate" | "shell_stringers" | "shell_even" | "shell_paint" | "shell_refine" | "shell_fair" | "deck_set" | "deck_remove" | "deck_scuppers");
         let fi = if global || matches!(kind, "place" | "erase") {
             0
         } else {
@@ -2436,8 +2436,18 @@ impl ShipSim {
         }
         let fi = fi as usize;
         match kind {
+            "bindings" => {
+                let Ok(links) = serde_json::from_value(edit["bindings"].clone()) else {
+                    self.last_error = "Проверьте привязки".into();
+                    return GString::new();
+                };
+                hull.bindings = links;
+                if hull.bindings.iter().any(|k| matches!(k, shipyard_core::geometry::Binding::Wall { .. })) {
+                    hull.fit_walls = true;
+                }
+            }
             "lines" => {
-                let Ok(curve) = serde_json::from_value::<shipyard_core::geometry::LinesEdit>(edit) else {
+                let Ok(curve) = serde_json::from_value::<shipyard_core::geometry::LinesEdit>(edit.clone()) else {
                     self.last_error = "Проверьте параметры кривой Безье".into();
                     return GString::new();
                 };
@@ -2519,6 +2529,7 @@ impl ShipSim {
                 let Some(i)=edit["index"].as_u64().map(|n| n as usize).filter(|&i| i<hull.decks.len()) else {
                     self.last_error = "нет такой палубы".into(); return GString::new();
                 };
+                hull.unbind_deck(i);
                 hull.decks.remove(i);
             }
             "shell_fair" => {
@@ -2626,6 +2637,7 @@ impl ShipSim {
                 let Some(i)=edit["index"].as_u64().filter(|&i|i<hull.parts.len() as u64) else {
                     self.last_error="Нет такой детали".into();return GString::new();
                 };
+                hull.unbind_part(i as usize);
                 hull.parts.remove(i as usize);
             }
             "section_drag" => {
@@ -2782,7 +2794,16 @@ impl ShipSim {
                 return GString::new();
             }
         }
-        if let Err(e) = hull.rebuild_blocks().and_then(|_|hull.validate_draft()) {
+        if kind == "workbench" {
+            hull.prune_members();
+        }
+        if let Err(e) = hull.rebuild_blocks().and_then(|_| {
+            if kind == "lines" || hull.bindings.is_empty() {
+                hull.validate_draft()
+            } else {
+                hull.refit_bound()
+            }
+        }) {
             self.last_error = format!("Чертёж: {e}");
             return GString::new();
         }

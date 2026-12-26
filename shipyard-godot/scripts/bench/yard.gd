@@ -2,6 +2,9 @@ extends Node
 ## Единое рабочее место. Панели отправляют те же транзакции редактора,
 ## что и правки на чертеже. Смена слоя не меняет проект.
 const Parts=preload("res://scripts/bench/yard_parts.gd")
+const Bindings=preload("res://scripts/bench/bindings.gd")
+var binding_tool: Bindings
+var binding_edit:=false
 const Lines=preload("res://scripts/bench/lines.gd")
 var curve_edit:=false
 var curve_tool: Lines
@@ -214,6 +217,7 @@ func sync():
 	if curve_tool and curve_tool.saved!=e.canonical: curve_edit=false
 	if current_project!=e.hull.name:
 		current_project=e.hull.name
+		binding_edit=false
 		stern_edit=false
 		bow_edit=false
 		page=0
@@ -256,13 +260,16 @@ func layers():
 		child.visible=layer!=1 if child==stage.frame_profiles.walls else layer!=3
 	stage.spans.visible=layer in [0,2]
 	stage.model.visible=true
-	stage.blocks=b.data.blocks
+	var model:Dictionary=b.data
+	if curve_tool and curve_tool.saved==e.canonical and not curve_tool.preview_data.is_empty():
+		model=curve_tool.preview_data
+	stage.blocks=model.blocks
 	if layer in [1,3]:
 		var deck_z:float=e._depth()*100
-		stage.blocks=b.data.blocks.filter(func(item):return item.kind in STEEL if layer==1 else item.at[2]<deck_z)
+		stage.blocks=model.blocks.filter(func(item):return item.kind in STEEL if layer==1 else item.at[2]<deck_z)
 		stage.model.sync(stage.blocks,stage.cut)
 	else:
-		stage.model.sync(b.data.blocks,stage.cut)
+		stage.model.sync(model.blocks,stage.cut)
 	stage.handles.visible=shaped and page==0 and not curve_edit
 	refit.visible=page==5 and b.data.blocks.any(func(item):return item.kind in ["boiler","condenser","steamengine","pump"])
 
@@ -274,6 +281,7 @@ func show_layer(i: int):
 func open_page(i: int):
 	if tabs[i].disabled: return
 	page=i
+	binding_edit=false
 	curve_edit=false
 	stern_edit=false
 	bow_edit=false
@@ -298,6 +306,7 @@ func _rebuild():
 		curve_tool=null
 		layers()
 		_help()
+	binding_tool=null
 	if form:
 		inspector.remove_child(form)
 		form.queue_free()
@@ -387,7 +396,13 @@ func _rebuild():
 					pick.popup_closed.connect(func():b.palette.color=pick.color;b._paint_hull(k))
 				_note("Для правки отдельных листов включите «Листы» в окне модели.")
 		1:
-			if h.has("lofted_shell"): _runs(a,z)
+			if h.has("lofted_shell"):
+				if binding_edit:
+					binding_tool=Bindings.new()
+					binding_tool.setup(self)
+					return
+				_button(form,"Привязки к корпусу…   ·   %d"%h.get("bindings",[]).size(),_show_bindings.bind(true))
+				_runs(a,z)
 			_catalogue(STEEL,height)
 		2:
 			_note("НАСТИЛ ПО ОБВОДАМ",GOLD)
@@ -429,6 +444,11 @@ func _inner_height() -> float:
 func _can_curve() -> bool:
 	var h: Dictionary=e.hull
 	return h.has("lofted_shell") and h.frames.size()>=3 and h.frames[0].section.size()==(11<<int(h.get("lofted_refinements",0)))
+
+func _show_bindings(enabled:bool):
+	binding_edit=enabled
+	_rebuild()
+	scroller.scroll_vertical=0
 
 func _show_lines(enabled: bool):
 	curve_edit=enabled
@@ -605,6 +625,8 @@ func _catalogue(kinds: Array,level: float):
 	if not ids.has(active_id): active_id=-1
 	_menu(items,func(i):_inspect(ids[i]),ids.find(active_id))
 	var old:Dictionary=b._find(active_id)
+	if active_id>=0 and e.hull.get("bindings",[]).any(func(link):return link.get("id",-1)==active_id):
+		_note("Размеры зависят от обводов или палубы. Снять связь можно в «Привязках к корпусу».",GOLD)
 	if not old.is_empty(): chosen=old.get("decor_profile",old.kind)
 	if not kinds.has(chosen): chosen=kinds[0]
 	var pick:=_menu(kinds.map(func(k):return Parts.TYPES[k][0]),func(i):
@@ -695,6 +717,10 @@ func _aim():
 		e._status.text="Координаты перенесены. Нажмите «Установить» или «Применить»."
 
 func _input(event):
+	if binding_edit and b.is_visible_in_tree() and event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
+		get_viewport().set_input_as_handled()
+		_show_bindings(false)
+		return
 	if curve_edit and b.is_visible_in_tree() and event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
 		get_viewport().set_input_as_handled()
 		_show_lines(false)
@@ -725,6 +751,9 @@ func _put(mat: OptionButton):
 
 func _pick(_mouse,hit,_shift):
 	if curve_edit or b.mode!=6 or hit.id<0: return
+	if binding_edit and binding_tool:
+		binding_tool.focus_member(int(hit.id))
+		return
 	var item:Dictionary=b._find(hit.id)
 	if item.is_empty(): return
 	var kind=item.get("decor_profile",item.kind)

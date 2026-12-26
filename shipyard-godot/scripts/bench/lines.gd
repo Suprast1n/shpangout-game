@@ -15,6 +15,7 @@ const NAMES=["Кормовой край","Ручка 1","Ручка 2","Носо
 var yard
 var saved: String
 var original: Dictionary
+var preview_data:Dictionary={}
 var draft: String
 var command: Dictionary
 var mode: OptionButton
@@ -186,6 +187,10 @@ func _show(json: String):
 	var stage=yard.stage
 	stage.geometry(shape,e.ship.design_mesh(json),e.ship,json)
 	stage.decks.rebuild(shape,json,e.ship)
+	if not shape.get("bindings",[]).is_empty() and shape.has("workbench"):
+		preview_data=yard.b._ints(shape.workbench) if json!=saved else {}
+		stage.spans.rebuild(yard.b.data if preview_data.is_empty() else preview_data,e.ship,json)
+		stage.spans.section(stage.cut,stage.xray)
 	yard.layers()
 	showing=json!=saved
 	if showing:

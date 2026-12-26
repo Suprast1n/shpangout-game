@@ -73,6 +73,18 @@ fn main() {
     };
 
     {
+        use shipyard_core::geometry::{Binding, Line, LinesEdit};
+        let mut h = Hull::from_json(include_str!("../../../../shipyard-godot/blueprints/ladoga.json")).unwrap();
+        h.bindings.push(Binding::Foot { id: 20, deck: 1 });
+        let raised = h.with_lines(LinesEdit {
+            line: Line::Sheer, range: [0,16],
+            handles: [[0.,0.2],[0.33,0.2],[0.66,0.2],[1.,0.2]],
+        }).unwrap();
+        let post = raised.workbench.as_ref().unwrap().blocks.iter().find(|p|p.id==20).unwrap();
+        add("Верфь", "Высота пиллерса под крышей", "м", post.dimensions()[2], 7.-4.8, 1e-9);
+    }
+
+    {
         use shipyard_core::geometry::{Line, LinesEdit};
         let h = Hull::from_json(include_str!("../../../../shipyard-godot/blueprints/ladoga.json")).unwrap();
         // В середине кривая с двумя ручками +20% даёт 3/4 от 20%.

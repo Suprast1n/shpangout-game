@@ -633,7 +633,7 @@ impl Hull {
         Ok(())
     }
 
-    fn deck_horizontal_span(&self, x: f64, z: f64) -> Option<(f64, f64)> {
+    pub(super) fn deck_horizontal_span(&self, x: f64, z: f64) -> Option<(f64, f64)> {
         if self.frames.len() < 2 {
             return None;
         }

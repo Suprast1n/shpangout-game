@@ -25,6 +25,8 @@ func run() -> void:
 	await tree.scene_changed
 	var e=tree.current_scene
 	var b=e.bench
+	# Старый инструмент подготовки тестового судна скрыт в новой верфи.
+	b.sections.get_parent().show()
 	e.load_preset("Пустой стапель")
 	b.frames.fold.folded=false
 	b.frames.refresh()

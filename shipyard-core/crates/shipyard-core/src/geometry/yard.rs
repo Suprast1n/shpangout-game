@@ -43,7 +43,7 @@ impl Hull {
     }
 
     /// Обе половины каждого пояса пересекаются по его диагонали.
-    fn contour(&self, x: f64) -> Vec<P> {
+    pub(super) fn contour(&self, x: f64) -> Vec<P> {
         if self.frames.len() < 2
             || x < self.frames[0].station
             || x > self.frames[self.frames.len() - 1].station

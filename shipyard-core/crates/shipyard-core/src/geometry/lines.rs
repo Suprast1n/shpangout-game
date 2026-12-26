@@ -156,7 +156,11 @@ impl Hull {
                 d.straight = true;
             }
         }
-        next.validate()?;
+        if next.bindings.is_empty() {
+            next.validate()?;
+        } else {
+            next.refit_bound()?;
+        }
         Ok(next)
     }
 }

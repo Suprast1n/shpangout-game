@@ -83,16 +83,16 @@ impl Span {
         if ![a, b]
             .iter()
             .all(|p| p.kind == Component::Pillar && p.axes[0].unsigned_abs() == 3)
-            || a.at[2] != b.at[2]
-            || a.size[2] != b.size[2]
-            || a.size[2] <= 10
+            || a.end()[2] != b.end()[2]
+            || (a.at[2] != b.at[2] && (a.tip != [0; 2] || b.tip != [0; 2]))
+            || a.size[2].min(b.size[2]) <= 10
         {
             return Err(CoreError::Invalid(
-                "выберите вертикальные пиллерсы одного яруса и высоты",
+                "выберите вертикальные пиллерсы с общей отметкой верха",
             ));
         }
         let [x, y, _] = a.center_at(level);
-        let z = a.center()[2];
+        let z = if a.at[2] < b.at[2] { a } else { b }.center()[2];
         let [u, v, _] = b.center_at(level);
         let length = (u - x).hypot(v - y);
         let angle = (v - y).atan2(u - x);
@@ -109,7 +109,7 @@ impl Span {
             ));
         }
         let t = f64::from(self.mm) / 1000.;
-        let height = a.dimensions()[2];
+        let height = a.dimensions()[2].max(b.dimensions()[2]);
         // The upper 10 cm is reserved for the beam, even if the sheet is placed first.
         let (width, h, mid) = if self.beam {
             (0.08, 0.10, z + (height - 0.10) * 0.5)
@@ -160,7 +160,10 @@ pub(super) fn post_collision(a: &Block, b: &Block) -> bool {
 impl Span {
     fn build(&self, a: &Block, b: &Block) -> Result<SpanBox> {
         use crate::hydrostatics::Vec3;
-        let ht = a.dimensions()[2];
+        let ht = a.dimensions()[2].max(b.dimensions()[2]);
+        let (za, zb) = (a.center_at(0.)[2], b.center_at(0.)[2]);
+        let floor = za.min(zb);
+        let rise = (za - zb).abs();
         let (low, high) = if self.beam {
             (ht - 0.1, ht)
         } else {
@@ -176,8 +179,9 @@ impl Span {
             }
             lining = f.lining;
             if f.kind != 0 {
-                let bottom = f64::from(f.sill) * 0.01;
-                let top = bottom + f64::from(f.height) * 0.01;
+                let sill = rise + f64::from(f.sill) * 0.01;
+                let bottom = if f.sill == 0 { 0. } else { sill };
+                let top = sill + f64::from(f.height) * 0.01;
                 if f.width == 0
                     || f.height == 0
                     || top > high + 1e-8
@@ -244,7 +248,12 @@ impl Span {
                     Vec3::new(
                         q.center[0] + c * x - s * offset,
                         q.center[1] + s * x + c * offset,
-                        a.center_at(0.)[2] + band[i],
+                        // Нижняя кромка следует за опорами, верх и перемычка горизонтальны.
+                        if band[i] == 0. && za != zb {
+                            za + (zb - za) * (0.5 + x / q.size[0])
+                        } else {
+                            floor + band[i]
+                        },
                     )
                 };
                 let corners = |o: f64| {
@@ -313,10 +322,11 @@ impl Workbench {
                     ((start[0] - end[0]) * dx + (start[1] - end[1]) * dy) / (dx * dx + dy * dy);
                 link.slice(a, b, closest.clamp(0., 1.))?;
             }
-            let height = a.dimensions()[2];
+            let height = a.dimensions()[2].max(b.dimensions()[2]);
             let tilted = self.blocks.iter().any(|p| p.tip != [0; 2]);
             let samples = if tilted { 12 } else { 1 };
-            let floor = a.center_at(0.)[2] + if link.beam { height - 0.1 } else { 0. };
+            let base = a.center_at(0.)[2].min(b.center_at(0.)[2]);
+            let floor = base + if link.beam { height - 0.1 } else { 0. };
             let ceiling = floor + built.size[2];
             for step in 0..=samples {
                 let frac = f64::from(step) / f64::from(samples);
@@ -326,7 +336,7 @@ impl Workbench {
                     frac * (height - 0.1)
                 };
                 let span = link.slice(a, b, z / height)?;
-                let world_z = a.center_at(0.)[2] + z;
+                let world_z = base + z;
 
                 for k in 0..2 {
                     let r = span.radius(k as f64 * std::f64::consts::FRAC_PI_2);
@@ -368,8 +378,9 @@ impl Workbench {
                     }
                     let p = post(prior.a)?;
                     let q = post(prior.b)?;
-                    let dz = world_z - p.center_at(0.)[2];
-                    let h = p.dimensions()[2];
+                    let bottom = p.center_at(0.)[2].min(q.center_at(0.)[2]);
+                    let dz = world_z - bottom;
+                    let h = p.dimensions()[2].max(q.dimensions()[2]);
                     let (lo, hi) = if prior.beam {
                         (h - 0.1, h)
                     } else {
@@ -379,8 +390,8 @@ impl Workbench {
                         continue;
                     }
 
-                    if floor >= p.center_at(0.)[2] + hi - 1e-8
-                        || floor + built.size[2] <= p.center_at(0.)[2] + lo + 1e-8
+                    if floor >= bottom + hi - 1e-8
+                        || floor + built.size[2] <= bottom + lo + 1e-8
                     {
                         continue;
                     }
