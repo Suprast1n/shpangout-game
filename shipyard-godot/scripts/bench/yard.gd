@@ -5,6 +5,8 @@ const Parts=preload("res://scripts/bench/yard_parts.gd")
 const Bindings=preload("res://scripts/bench/bindings.gd")
 const BeamInspector=preload("res://scripts/bench/beam_inspector.gd")
 const BeamRun=preload("res://scripts/bench/beam_run.gd")
+const LongRun=preload("res://scripts/bench/long_run.gd")
+var longitudinal:=false
 var series_tool: BeamRun
 var series_edit:=false
 var binding_tool: Bindings
@@ -405,7 +407,7 @@ func _rebuild():
 		1:
 			if h.has("lofted_shell"):
 				if series_edit:
-					series_tool=BeamRun.new()
+					series_tool=LongRun.new() if longitudinal else BeamRun.new()
 					series_tool.setup(self)
 					return
 				if binding_edit:
@@ -413,7 +415,9 @@ func _rebuild():
 					binding_tool.setup(self)
 					return
 				if active_id>=0 and BeamInspector.show_beam(self,active_id): return
+				if active_id>=0 and LongRun.show_member(self,active_id): return
 				_button(form,"Бимсы по рамам…",_show_beam_run.bind(true),true)
+				_button(form,"Продольный набор…",_show_beam_run.bind(true,true),true)
 				_button(form,"Привязки к корпусу…   ·   %d"%h.get("bindings",[]).size(),_show_bindings.bind(true))
 				_runs(a,z)
 			_catalogue(STEEL,height)
@@ -458,7 +462,8 @@ func _can_curve() -> bool:
 	var h: Dictionary=e.hull
 	return h.has("lofted_shell") and h.frames.size()>=3 and h.frames[0].section.size()==(11<<int(h.get("lofted_refinements",0)))
 
-func _show_beam_run(enabled:bool):
+func _show_beam_run(enabled:bool,along:=false):
+	longitudinal=along
 	series_edit=enabled
 	if enabled: show_layer(1)
 	else: e._status.text="Примерка закрыта. Набор не изменён."
@@ -794,7 +799,7 @@ func _inspect(id: int):
 	b.ids=[] if id<0 else [id]
 	b._update()
 	_rebuild()
-	if stage.model.beams.has(str(id)): scroller.scroll_vertical=0
+	if stage.model.beams.has(str(id)) or fields.has("rail_width"): scroller.scroll_vertical=0
 
 func _pipes():
 	var items:=[]

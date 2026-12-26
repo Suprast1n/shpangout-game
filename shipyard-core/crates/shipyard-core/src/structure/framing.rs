@@ -2,7 +2,7 @@
 //! проба набора. Пробная нагрузка не добавляется к весу судна.
 use super::StructuralProperties;
 use crate::{
-    geometry::{Block, Component, Hull, Profile, GRID},
+    geometry::{Binding, Block, Component, Hull, Profile, Route, GRID},
     CoreError, Result,
 };
 use serde::Serialize;
@@ -29,7 +29,16 @@ fn face_contact(a: &Block, b: &Block, axis: usize) -> bool {
             .all(|k| a.at[k] < b.end()[k] && b.at[k] < a.end()[k])
 }
 fn seated(hull: &Hull, p: &Block) -> bool {
-    (!hull.block_hull && (p.at[2] as f64 * GRID - hull.min_y()).abs() < 1e-8)
+    hull.bindings.iter().any(|link| match link {
+        Binding::Rail { id, route: Route::Prop { .. } } => *id == p.id,
+        Binding::Foot { id, deck } if *id == p.id => hull.decks.get(*deck).is_some_and(|d| {
+            let [x, y, _] = p.center();
+            d.span(Some(hull), x).is_some_and(|(lo, hi)| y >= lo && y <= hi)
+                && !d.hatch.as_ref().is_some_and(|h| x >= h.x[0] && x <= h.x[1] && y >= h.y[0] && y <= h.y[1])
+                && (d.height_on(hull, x, y) - p.at[2] as f64 * GRID).abs() <= 0.005001
+        }),
+        _ => false,
+    }) || (!hull.block_hull && (p.at[2] as f64 * GRID - hull.min_y()).abs() < 1e-8)
         || hull.workbench.as_ref().is_some_and(|w| {
             w.blocks
                 .iter()
@@ -79,11 +88,16 @@ fn connected_members(hull: &Hull, blocks: &[Block]) -> std::collections::BTreeSe
     let mut attached = std::collections::BTreeSet::new();
     let mut pending = Vec::new();
     let mut loose = Vec::new();
+    // Опоры продольного набора проверены при посадке на корпус и бимсы.
+    let bound: std::collections::BTreeSet<_> = hull.bindings.iter().filter_map(|link| match *link {
+        Binding::Rail { id, route } if !matches!(route, Route::Prop { .. }) => Some(id),
+        _ => None,
+    }).collect();
     for b in blocks
         .iter()
         .filter(|b| b.kind.is_member() || b.kind.is_solid())
     {
-        if (hull.block_hull && b.kind.is_solid()) || touches_shell(hull, b) {
+        if bound.contains(&b.id) || (hull.block_hull && b.kind.is_solid()) || touches_shell(hull, b) {
             attached.insert(b.id);
             pending.push(b);
         } else {
@@ -164,6 +178,10 @@ impl Hull {
             (p.ih, p.width)
         };
         let stress = q * span.powi(2) * h / (16. * inertia);
+        let bound_role = self.bindings.iter().find_map(|link| match *link {
+            Binding::Rail { id: key, route } if key == id => Some(route.name()),
+            _ => None,
+        });
         let role = match axis {
             _ if b.kind == Component::Keel => "Киль",
             0 if b.center()[2] < self.min_y() + (self.depth() - self.min_y()) * 0.25 => "Кильсон",
@@ -186,7 +204,7 @@ impl Hull {
         Ok(MemberCheck {
             id,
             mass_kg: self.deck_beams()?.get(&id).map_or_else(|| b.mass(), |q| q.mass),
-            role,
+            role: bound_role.unwrap_or(role),
             span_m: span,
             stress_mpa: stress / 1e6,
             deflection_mm: 1000. * 5. * q * span.powi(4) / (384. * material.young * inertia),

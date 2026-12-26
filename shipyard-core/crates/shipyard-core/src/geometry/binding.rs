@@ -1,6 +1,6 @@
 //! Проектные привязки. Результат пересчёта хранится в обычных размерах
 //! деталей для общего пути от редактора до расчёта масс и рейса.
-use super::{Block, Component, Hull, Tool};
+use super::{Block, Component, Hull, Route, Tool};
 use crate::{CoreError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Binding {
+    Rail { id: u32, route: Route },
     Arch { id: u32, deck: usize, knee_cm: u16 },
     Beam { id: u32, deck: Option<usize> },
     Foot { id: u32, deck: usize },
@@ -18,7 +19,11 @@ impl Hull {
     pub fn unbind_deck(&mut self, index: usize) {
         self.bindings.retain_mut(|link| {
             let deck = match link {
-                Binding::Foot { deck, .. }
+                Binding::Rail {
+                    route: Route::Prop { deck, .. },
+                    ..
+                }
+                | Binding::Foot { deck, .. }
                 | Binding::Arch { deck, .. }
                 | Binding::Beam {
                     deck: Some(deck), ..
@@ -33,6 +38,7 @@ impl Hull {
             }
             true
         });
+        self.prune_rails();
     }
 
     pub fn unbind_part(&mut self, erased: usize) {
@@ -60,9 +66,11 @@ impl Hull {
             Binding::Arch { id, .. } | Binding::Beam { id, .. } => {
                 ids.get(&id) == Some(&Component::Beam)
             }
+            Binding::Rail { id, route } => ids.get(&id) == Some(&route.component()),
             Binding::Foot { id, .. } => ids.get(&id) == Some(&Component::Pillar),
             Binding::Wall { .. } => true,
         });
+        self.prune_rails();
     }
 
     pub(super) fn check_bindings(&self) -> Result<()> {
@@ -82,6 +90,12 @@ impl Hull {
             .collect();
         for link in &self.bindings {
             let valid = match *link {
+                Binding::Rail { id, route } => {
+                    members.insert(id)
+                        && blocks.get(&id).is_some_and(|p| {
+                            p.kind == route.component() && p.tip == [0; 2] && p.axes == route.axes()
+                        })
+                }
                 Binding::Wall { index } => {
                     self.fit_walls
                         && walls.insert(index)
@@ -176,7 +190,7 @@ impl Hull {
         Ok(())
     }
 
-    fn seat_post(&self, p: &mut Block, index: usize) -> Result<()> {
+    pub(super) fn seat_post(&self, p: &mut Block, index: usize) -> Result<()> {
         let d = &self.decks[index];
         let [x, y, _] = p.center();
         let end = p.end();
@@ -210,7 +224,7 @@ impl Hull {
         if self.bindings.is_empty() {
             return Ok(());
         }
-        self.validate_base()?;
+        self.validate_base(true)?;
         let ids: BTreeMap<_, _> = self
             .workbench
             .iter()
@@ -220,6 +234,7 @@ impl Hull {
             .collect();
         for link in &self.bindings {
             match *link {
+                Binding::Rail { .. } => continue,
                 Binding::Wall { index } => {
                     let mut p = self.parts[index];
                     if p.a[0] == p.b[0] {
@@ -264,6 +279,7 @@ impl Hull {
                 }
             }
         }
+        self.fit_rails(&ids)?;
         self.validate()
     }
 }

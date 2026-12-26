@@ -264,7 +264,7 @@ impl Block {
 }
 
 impl Workbench {
-    pub fn validate(&self) -> Result<()> {
+    pub(super) fn validate_members(&self) -> Result<()> {
         if self.step_cm == 0 || self.bounds.iter().any(|&v| v <= 0) {
             return Err(CoreError::Invalid("неверный габарит верфи"));
         }
@@ -328,6 +328,24 @@ impl Workbench {
         if self.blocks.iter().filter(|b| b.kind == Component::Propeller).count() > 32 {
             return Err(CoreError::Invalid("не более 32 гребных винтов на проект"));
         }
+        let mut seen = BTreeSet::new();
+        for l in &self.links {
+            if l.a == l.b
+                || !seen.insert((l.a.min(l.b), l.a.max(l.b), l.channel))
+                || ![l.a, l.b]
+                    .iter()
+                    .all(|id| ids.get(id).is_some_and(|b| b.supports(l.channel)))
+            {
+                return Err(CoreError::Invalid(
+                    "несовместимые порты или повтор соединения",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        self.validate_members()?;
         for post in self.blocks.iter().filter(|p| !upright(&p.tip)) {
             for other in &self.blocks {
                 if post.id != other.id && super::span::post_collision(post, other) {
@@ -346,19 +364,6 @@ impl Workbench {
             }
         }
         self.span_boxes()?;
-        let mut seen = BTreeSet::new();
-        for l in &self.links {
-            if l.a == l.b
-                || !seen.insert((l.a.min(l.b), l.a.max(l.b), l.channel))
-                || ![l.a, l.b]
-                    .iter()
-                    .all(|id| ids.get(id).is_some_and(|b| b.supports(l.channel)))
-            {
-                return Err(CoreError::Invalid(
-                    "несовместимые порты или повтор соединения",
-                ));
-            }
-        }
         Ok(())
     }
 

@@ -11,6 +11,18 @@ var message: Label
 var links: Array=[]
 var by_id:Dictionary={}
 var by_wall:Dictionary={}
+var rails:Array=[]
+
+## JSON.parse_string возвращает номера как float. При отправке в ядро
+## восстанавливаем типы также у ссылок на опоры внутри маршрута.
+static func typed(link:Dictionary) -> Dictionary:
+	var value:=link.duplicate(true)
+	for key in ["id","deck","index","knee_cm"]:
+		if value.get(key)!=null: value[key]=int(value[key])
+	if value.has("route"):
+		for key in ["aft","fore","deck","girder"]:
+			if value.route.has(key): value.route[key]=int(value.route[key])
+	return value
 
 func setup(y):
 	yard=y
@@ -25,12 +37,12 @@ func setup(y):
 	message=y._note("")
 	var decks:Array=h.get("decks",[])
 	for link in h.get("bindings",[]):
-		var value:Dictionary=link.duplicate()
-		for key in ["id","deck","index"]:
-			if value.get(key)!=null: value[key]=int(value[key])
+		var value:=typed(link)
+		if value.kind=="rail": rails.append(value)
 		if value.kind=="wall": by_wall[value.index]=value
 		else: by_id[value.id]=value
 	for p in y.b.data.blocks:
+		if by_id.get(int(p.id),{}).get("kind")=="rail": continue
 		var beam:bool=p.kind=="beam" and abs(p.axes[0])==2
 		var foot:bool=p.kind=="pillar" and abs(p.axes[0])==3 and p.get("tip",[0,0])==[0,0]
 		if not beam and not foot: continue
@@ -143,6 +155,7 @@ func suggest():
 	_refresh()
 
 func clear():
+	rails.clear()
 	for row in rows: row.menu.select(0)
 	_refresh()
 
@@ -158,6 +171,7 @@ func _refresh(_index:=0):
 				var path:Dictionary=yard.stage.model.beams.get(str(value.id),{})
 				row.report.text="" if path.is_empty() else "По дуге %.3f м   ·   %.1f кг"%[path.length,path.mass]
 		if not value.is_empty(): links.append(value)
+	links.append_array(rails)
 	apply.text="Применить   ·   %d"%links.size()
 	var e=yard.e
 	var draft:String=e.ship.edit_blueprint(e.canonical,JSON.stringify({"kind":"bindings","bindings":links}))
@@ -168,7 +182,7 @@ func _refresh(_index:=0):
 			row.deck_button.tooltip_text="Сначала примените привязки" if row.deck_button.disabled else "Изменить профиль настила"
 			row.report.visible=draft==e.canonical
 	message.add_theme_color_override("font_color",yard.MUTED if draft!="" else Color("ffac8b"))
-	if rows.is_empty():
+	if rows.is_empty() and rails.is_empty():
 		message.text="Добавьте поперечный бимс, вертикальный пиллерс или переборку."
 	elif draft.is_empty():
 		message.text=e.ship.last_error()

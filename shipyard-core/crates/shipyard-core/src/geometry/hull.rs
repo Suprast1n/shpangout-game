@@ -150,12 +150,13 @@ impl Hull {
 
     /// Проверка чертежа. Ошибки формулируются так, чтобы UI показал их человеку.
     pub fn validate(&self) -> Result<()> {
-        self.validate_base()?;
+        self.validate_base(false)?;
+        self.check_rails()?;
         self.deck_beams()?;
         Ok(())
     }
 
-    pub(super) fn validate_base(&self) -> Result<()> {
+    pub(super) fn validate_base(&self, refitting: bool) -> Result<()> {
         if self.outlines.iter().any(|(key, o)| {
             self.lofted_shell != Some(true)
                 || key / 11 >= self.frames.len().saturating_sub(1)
@@ -189,7 +190,8 @@ impl Hull {
             ));
         }
         if let Some(w) = &self.workbench {
-            w.validate()?;
+            // Меняем сразу обе стороны стыка. Проверяем пересечения после подгонки.
+            if refitting { w.validate_members()?; } else { w.validate()?; }
         }
         self.check_bindings()?;
         self.rib_stations()?;

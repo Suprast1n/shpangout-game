@@ -4,6 +4,8 @@
 
 mod camber;
 pub use camber::DeckBeam;
+pub mod longitudinal;
+pub use longitudinal::{LongRun, Route};
 mod beam_run;
 pub use beam_run::{BeamRun, RunReport};
 mod binding;

@@ -533,10 +533,20 @@ impl ShipSim {
         hull.with_beam_run(run).map_err(|e| e.to_string())
     }
 
+    fn plan_longitudinal(hull: &Hull, edit: &serde_json::Value)
+        -> std::result::Result<(Hull, shipyard_core::geometry::longitudinal::LongReport), String> {
+        let run = serde_json::from_value(edit.clone()).map_err(|_| "Проверьте параметры продольного набора".to_string())?;
+        hull.with_long_run(run).map_err(|e| e.to_string())
+    }
+
     #[func]
     fn preview_beam_run(&mut self, json: GString, edit_json: GString) -> GString {
         let result = Self::parse_hull(&json.to_string()).and_then(|h| {
-            let edit = serde_json::from_str(&edit_json.to_string()).map_err(|e| e.to_string())?;
+            let edit: serde_json::Value = serde_json::from_str(&edit_json.to_string()).map_err(|e| e.to_string())?;
+            if edit.get("kind").and_then(|v| v.as_str()) == Some("long_run") {
+                let (_, report) = Self::plan_longitudinal(&h, &edit)?;
+                return serde_json::to_string(&report).map_err(|e| e.to_string());
+            }
             let (_, report) = Self::plan_beams(&h, &edit)?;
             serde_json::to_string(&report).map_err(|e| e.to_string())
         });
@@ -2444,7 +2454,7 @@ impl ShipSim {
             }
         };
         let kind = edit.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-        let global = matches!(kind, "beam_run" | "bindings" | "lines" | "yard_layout" | "workbench" | "shell_seed" | "trace_shell" | "shell_plate" | "shell_stringers" | "shell_even" | "shell_paint" | "shell_refine" | "shell_fair" | "deck_set" | "deck_remove" | "deck_scuppers");
+        let global = matches!(kind, "long_run" | "beam_run" | "bindings" | "lines" | "yard_layout" | "workbench" | "shell_seed" | "trace_shell" | "shell_plate" | "shell_stringers" | "shell_even" | "shell_paint" | "shell_refine" | "shell_fair" | "deck_set" | "deck_remove" | "deck_scuppers");
         let fi = if global || matches!(kind, "place" | "erase") {
             0
         } else {
@@ -2456,6 +2466,11 @@ impl ShipSim {
         }
         let fi = fi as usize;
         match kind {
+            "long_run" => match Self::plan_longitudinal(&hull, &edit) {
+                Ok((next, report)) if !report.placed.is_empty() => hull = next,
+                Ok(_) => { self.last_error = "Нет свободных мест для продольного набора".into(); return GString::new(); }
+                Err(e) => { self.last_error = e; return GString::new(); }
+            },
             "beam_run" => {
                 match Self::plan_beams(&hull, &edit) {
                     Ok((next, report)) if !report.placed.is_empty() => hull = next,
@@ -2469,6 +2484,7 @@ impl ShipSim {
                     return GString::new();
                 };
                 hull.bindings = links;
+                hull.prune_rails();
                 if hull.bindings.iter().any(|k| matches!(k, shipyard_core::geometry::Binding::Wall { .. })) {
                     hull.fit_walls = true;
                 }
@@ -2825,7 +2841,7 @@ impl ShipSim {
             hull.prune_members();
         }
         if let Err(e) = hull.rebuild_blocks().and_then(|_| {
-            if matches!(kind, "lines" | "beam_run") || hull.bindings.is_empty() {
+            if matches!(kind, "lines" | "beam_run" | "long_run") || hull.bindings.is_empty() {
                 hull.validate_draft()
             } else {
                 hull.refit_bound()
