@@ -127,16 +127,19 @@ impl Hull {
         let Some(b) = w.blocks.iter().find(|b| b.id == id) else {
             return Err(missing);
         };
-        let Some(p) = b.profile()? else {
+        let Some(mut p) = b.profile()? else {
             return Err(missing);
         };
         if !line_load_n_m.is_finite() || line_load_n_m < 0. {
             return Err(CoreError::Invalid("неверная пробная нагрузка"));
         }
+        let beams = self.deck_beams()?;
+        let bent = beams.get(&id).filter(|path| path.horizontal);
+        if let Some(path) = bent { p.length = path.length; }
         let [axis, _, depth] = p.axes;
         let material = b.material.properties();
         let mut supports = vec![(0., 0.), (p.length, 0.)];
-        if axis != 2 {
+        if axis != 2 && bent.is_none() {
             for post in &w.blocks {
                 if post.kind != Component::Pillar
                     || !face_contact(post, b, 2)
@@ -203,7 +206,7 @@ impl Hull {
         };
         Ok(MemberCheck {
             id,
-            mass_kg: self.deck_beams()?.get(&id).map_or_else(|| b.mass(), |q| q.mass),
+            mass_kg: beams.get(&id).map_or_else(|| b.mass(), |q| q.mass),
             role: bound_role.unwrap_or(role),
             span_m: span,
             stress_mpa: stress / 1e6,
@@ -301,7 +304,20 @@ pub(super) fn reinforce(
         let lo = GRID * b.at[0] as f64;
         let hi = GRID * b.end()[0] as f64;
         let load = beams.get(&b.id).map_or_else(|| b.mass(), |q| q.mass) * crate::GRAVITY / (hi - lo);
-        let shares = distribute(lo, hi, stations);
+        let bent = beams.get(&b.id).filter(|q| q.horizontal);
+        let shares = if let Some(q) = bent {
+            let mut sum = vec![0.; n];
+            for pair in q.top.windows(2) {
+                let [[a, u], [c, v]] = [pair[0], pair[1]];
+                let factor = (hi - lo) * (c - a).hypot(v - u) / ((c - a) * q.length);
+                for (total, part) in sum.iter_mut().zip(distribute(a, c, stations)) {
+                    *total += part * factor;
+                }
+            }
+            sum
+        } else {
+            distribute(lo, hi, stations)
+        };
         let [_, width, height] = b.dimensions();
         let profile = b
             .profile()?
@@ -320,13 +336,17 @@ pub(super) fn reinforce(
                 } else {
                     (p.ih, p.iw)
                 };
-                s.structural.include(
-                    b.center(),
-                    ratio * p.area,
-                    ratio * ix,
-                    ratio * iy,
-                    height / 2.,
-                );
+                let mut center = b.center();
+                if let Some(q) = bent {
+                    let k = q
+                        .top
+                        .partition_point(|pt| pt[0] < s.x)
+                        .clamp(1, q.top.len() - 1);
+                    let [[a, u], [c, v]] = [q.top[k - 1], q.top[k]];
+                    center[1] = u + (v - u) * (s.x - a) / (c - a);
+                }
+                s.structural
+                    .include(center, ratio * p.area, ratio * ix, ratio * iy, height / 2.);
             } else if hull.block_hull && b.kind.is_solid() {
                 let a = ratio * b.mass() / material.density / (hi - lo);
                 s.structural.include(

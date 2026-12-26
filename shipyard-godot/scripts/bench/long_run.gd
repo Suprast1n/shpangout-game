@@ -2,7 +2,7 @@ extends "res://scripts/bench/beam_run.gd"
 ## Целый ряд за одну команду. Предпросмотр получает подрезанные детали из Rust.
 const Bindings=preload("res://scripts/bench/bindings.gd")
 const Grid=preload("res://scripts/bench/chunks.gd")
-const MODES=["carling","stringer","keelson"]
+const MODES=["carling","stringer","keelson","bent"]
 var mode:OptionButton
 var base_deck:OptionButton
 var sides:OptionButton
@@ -35,7 +35,7 @@ func setup(y):
 		if decks[i].edge_z[1]>decks[highest].edge_z[1]: highest=i
 		if decks[i].edge_z[1]<decks[lowest].edge_z[1]: lowest=i
 	var arches:bool=y.e.hull.get("bindings",[]).any(func(b):return b.kind=="arch")
-	mode=y._menu(["Карлингсы и пиллерсы","Бортовые стрингеры","Кильсоны"],_mode,0 if arches else 2)
+	mode=y._menu(["Карлингсы и пиллерсы","Прямые стрингеры","Кильсоны","Стрингеры по обводам"],_mode,0 if arches else 2)
 	info=y._note("",NORMAL)
 	issues=y._menu([],inspect_skip,-1)
 	issues.hide()
@@ -70,7 +70,7 @@ func setup(y):
 	preview()
 
 func _mode(i:int):
-	sides.set_item_disabled(3,i==1)
+	sides.set_item_disabled(3,i in [1,3])
 	sides.select(3 if i==2 else 0)
 	changed()
 
@@ -79,7 +79,7 @@ func preview():
 	timer.stop()
 	var y=yard
 	var carling:=mode.selected==0
-	var side:=mode.selected==1
+	var side:=mode.selected in [1,3]
 	var props:bool=carling and y._v("every")>0
 	sides.set_item_disabled(3,side)
 	deck.visible=carling
@@ -98,6 +98,8 @@ func preview():
 	if sides.selected==3: command.offset_cm=0
 	scope.text="X %.2f … %.2f м"%[stations[command.first-1],stations[command.last-1]]
 	hint.text="Пролёты между бимсами по погиби. Пиллерсы у кормового конца первого и далее через заданное число пролётов. Шаг 0 отключает стойки." if carling else "Прямой профиль между крайними рамами. На изгибах борта и у подъёма киля выбирайте короткие участки."
+	if mode.selected==3:
+		hint.text="Профиль следует за бортом на заданной высоте. У штевня закончите ряд там, где ещё помещаются полки."
 	y.e._status.text="Примерка. Бирюзовый — балка, золотой — пиллерс. Esc закрывает примерку."
 	var result:String=y.e.ship.preview_beam_run(saved,JSON.stringify(command))
 	report={} if result.is_empty() else JSON.parse_string(result)
@@ -112,6 +114,8 @@ func preview():
 		info.text=y.e.ship.last_error()
 		return
 	info.text="Балок %d   ·   пиллерсов %d\nМасса %.1f кг"%[n-report.posts,report.posts,report.mass]
+	if not report.get("paths",{}).is_empty():
+		for path in report.paths.values(): info.text+="   ·   %.2f м"%path.length
 	if not report.skipped.is_empty():
 		issues.show()
 		issues.add_theme_color_override("font_color",SKIP)
@@ -130,7 +134,13 @@ func draw_preview(_mark:=-1):
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for p in report.placed:
 		var box:AABB=yard.b.Select.bounds([p])
-		st.set_color(STRONG if p.kind=="pillar" else NORMAL)
+		st.set_color(STRONG if p.kind=="pillar" or p.get("rim",false) else NORMAL)
+		var path:Dictionary=report.get("paths",{}).get(str(int(p.id)),{})
+		if not path.is_empty():
+			var mesh:=Grid.DeckBeam.new().build(p,path,yard.stage.cut)
+			if mesh:
+				for pt in mesh.get_faces(): st.add_vertex(pt)
+			continue
 		for f in [[0,1,3,2],[4,5,7,6],[0,1,5,4],[2,3,7,6],[0,2,6,4],[1,3,7,5]]:
 			_quad(st,Grid.pos(box.get_endpoint(f[0])),Grid.pos(box.get_endpoint(f[1])),Grid.pos(box.get_endpoint(f[2])),Grid.pos(box.get_endpoint(f[3])))
 	var material:=StandardMaterial3D.new()
@@ -173,16 +183,25 @@ static func show_member(y,id:int) -> bool:
 		"prop":
 			y._note("Основание · "+y.e.hull.decks[route.deck].name)
 			y._button(y.form,"К карлингсу №%d"%route.girder,y._inspect.bind(int(route.girder)))
-		"stringer": y._note("Правый борт" if route.right else "Левый борт")
+		"stringer","bent": y._note("Правый борт" if route.right else "Левый борт")
 		"keelson": y._note("По днищу или на киле")
 	var pts:=PackedVector3Array()
-	y.stage._box(pts,y.b.Select.bounds([p]))
+	var path:Dictionary=y.stage.model.beams.get(str(id),{})
+	if path.is_empty(): y.stage._box(pts,y.b.Select.bounds([p]))
+	else:
+		pts=Grid.DeckBeam.outline(path,p.size[2]*0.01)
+		y._note("Длина %.2f м   ·   масса %.1f кг"%[path.length,path.mass])
 	y.stage._lines(y.highlight,pts,y.GOLD,true)
 	var post:bool=route.type=="prop"
 	y._note("X %.2f … %.2f м   ·   Z %.2f м"%[p.at[0]*0.01,(p.at[0]+p.size[0])*0.01,p.at[2]*0.01])
 	if route.type in ["keelson","carling"]:
 		y._field("rail_y","От оси Y",p.at[1]+p.size[1]*0.5,-100000,100000,0.5).suffix="см"
-	if route.type=="stringer":
+	if route.type in ["rim","half"]:
+		y._note("Палуба · "+y.e.hull.decks[route.deck].name)
+		if route.type=="rim": y._note("Комингс над настилом · %d см"%route.lip_cm)
+		else: y._note("Бортовая кница · %d см"%route.knee_cm)
+		return true
+	if route.type in ["stringer","bent"]:
 		y._field("rail_z","Низ от базы",p.at[2],0,100000,1).suffix="см"
 	y._field("rail_width","Ширина",p.size[1],2,150,1).suffix="см"
 	if not post: y._field("rail_height","Высота",p.size[2],3,250,1).suffix="см"

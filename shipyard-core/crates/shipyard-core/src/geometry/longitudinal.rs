@@ -1,6 +1,6 @@
 //! Связи продольного набора. Прямые прокатные профили подрезаем по месту.
 //! Сначала опоры корпуса, затем пролёты между бимсами, в конце пиллерсы.
-use super::{Binding, Block, Component, Hull, Stock, Workbench, GRID};
+use super::{Binding, Block, Component, DeckBeam, Hull, Stock, Workbench, GRID};
 use crate::{CoreError::Invalid, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,9 +8,31 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Route {
-    Carling { aft: u32, fore: u32 },
-    Prop { girder: u32, deck: usize },
-    Stringer { right: bool },
+    Carling {
+        aft: u32,
+        fore: u32,
+    },
+    Prop {
+        girder: u32,
+        deck: usize,
+    },
+    Stringer {
+        right: bool,
+    },
+    Bent {
+        right: bool,
+    },
+    Half {
+        deck: usize,
+        right: bool,
+        knee_cm: u16,
+        width_cm: u16,
+    },
+    Rim {
+        deck: usize,
+        edge: u8,
+        lip_cm: u16,
+    },
     Keelson,
 }
 
@@ -18,6 +40,8 @@ impl Route {
     pub(super) fn component(self) -> Component {
         if matches!(self, Self::Prop { .. }) {
             Component::Pillar
+        } else if matches!(self, Self::Half { .. }) {
+            Component::Beam
         } else {
             Component::Girder
         }
@@ -25,6 +49,8 @@ impl Route {
     pub(super) fn axes(self) -> [i8; 3] {
         if self.component() == Component::Pillar {
             [3, 2, -1]
+        } else if matches!(self, Self::Half { .. } | Self::Rim { edge: 2.., .. }) {
+            [2, -1, 3]
         } else {
             [1, 2, 3]
         }
@@ -34,6 +60,10 @@ impl Route {
             Self::Carling { .. } => "Карлингс",
             Self::Prop { .. } => "Пиллерс",
             Self::Stringer { .. } => "Бортовой стрингер",
+            Self::Bent { .. } => "Стрингер по обводам",
+            Self::Half { .. } => "Полубимс",
+            Self::Rim { edge: 0..=1, .. } => "Карлингс люка",
+            Self::Rim { .. } => "Концевой бимс люка",
             Self::Keelson => "Кильсон",
         }
     }
@@ -118,7 +148,7 @@ impl Hull {
         Ok(())
     }
 
-    fn samples(&self, b: &Block) -> Vec<f64> {
+    pub(super) fn samples(&self, b: &Block) -> Vec<f64> {
         let (a, z) = (f64::from(b.at[0]) * GRID, f64::from(b.end()[0]) * GRID);
         let mut xs = vec![a, (a + z) * 0.5, z];
         xs.extend(
@@ -145,6 +175,7 @@ impl Hull {
             return Err(Invalid("Задайте обводы корпуса"));
         }
         match route {
+            Route::Half { .. } | Route::Rim { .. } => return self.fit_opening(p, route),
             Route::Prop { girder, deck } => {
                 if deck >= self.decks.len()
                     || !self.bindings.iter().any(
@@ -313,7 +344,7 @@ impl Hull {
                 }
             }
         }
-        if let Route::Stringer { right: starboard } = route {
+        if let Route::Stringer { right: starboard } | Route::Bent { right: starboard } = route {
             p.at[1] = if starboard {
                 (right * 100. + 1e-8).floor() as i32 - p.size[1]
             } else {
@@ -332,6 +363,7 @@ impl Hull {
 pub enum Mode {
     Carling,
     Stringer,
+    Bent,
     Keelson,
 }
 
@@ -359,6 +391,7 @@ pub struct LongReport {
     pub skipped: Vec<(f64, String)>,
     pub mass: f64,
     pub posts: usize,
+    pub paths: BTreeMap<u32, DeckBeam>,
 }
 
 impl LongRun {
@@ -367,7 +400,8 @@ impl LongRun {
         let color = match route {
             Route::Carling { .. } => "d8964a",
             Route::Prop { .. } => "eed19c",
-            Route::Stringer { .. } => "75baa5",
+            Route::Stringer { .. } | Route::Bent { .. } => "75baa5",
+            Route::Rim { .. } | Route::Half { .. } => "d8964a",
             Route::Keelson => "c96248",
         };
         Block {
@@ -419,7 +453,10 @@ impl Hull {
         {
             return Err(Invalid("Проверьте палубы и ширину пиллерса"));
         }
-        if r.pair && r.mode != Mode::Stringer && 2 * r.offset_cm.abs() < r.width_cm {
+        if r.pair
+            && !matches!(r.mode, Mode::Stringer | Mode::Bent)
+            && 2 * r.offset_cm.abs() < r.width_cm
+        {
             return Err(Invalid("Разведите парные балки от оси"));
         }
         let (lo, hi) = (xs[r.first - 1], xs[r.last - 1]);
@@ -467,8 +504,8 @@ impl Hull {
             let mut part = r.part(route, id, start, end, y);
             part.profile()?;
             let side = match route {
-                Route::Stringer { right: true } => "ПБ",
-                Route::Stringer { right: false } => "ЛБ",
+                Route::Stringer { right: true } | Route::Bent { right: true } => "ПБ",
+                Route::Stringer { right: false } | Route::Bent { right: false } => "ЛБ",
                 _ if y == 0 => "ДП",
                 _ if y > 0 => "ПБ",
                 _ => "ЛБ",
@@ -531,6 +568,15 @@ impl Hull {
                         }
                     }
                 }
+                Mode::Bent => {
+                    add(
+                        Route::Bent {
+                            right: r.right ^ (side == 1),
+                        },
+                        y,
+                        lo,
+                    )?;
+                }
                 Mode::Stringer => {
                     add(
                         Route::Stringer {
@@ -549,6 +595,15 @@ impl Hull {
             return Ok((self.clone(), report));
         }
         next.validate()?;
+        if r.mode == Mode::Bent {
+            let mut paths = next.deck_beams()?;
+            for b in &report.placed {
+                if let Some(path) = paths.remove(&b.id) {
+                    report.mass += path.mass - b.mass();
+                    report.paths.insert(b.id, path);
+                }
+            }
+        }
         Ok((next, report))
     }
 }
@@ -721,5 +776,47 @@ mod tests {
         }
         k.refit_bound().unwrap();
         assert!(k.workbench.as_ref().unwrap().blocks[0].at[1] > y);
+    }
+
+    #[test]
+    fn curved_pair_follows_bow_and_refits() {
+        let (h, r) = sample();
+        let r = LongRun {
+            mode: Mode::Bent,
+            first: 44,
+            last: 64,
+            ..r
+        };
+        let (mut k, q) = h.with_long_run(r).unwrap();
+        assert_eq!(q.placed.len(), 2, "{:?}", q.skipped);
+        let b = &q.placed[0];
+        let path = &q.paths[&b.id];
+        assert!(path.horizontal && path.length > b.dimensions()[0] && path.mass > b.mass());
+        // Диагонали треугольников обшивки на двух бортах могут различаться.
+        let other = &q.paths[&q.placed[1].id];
+        assert!((path.mass + other.mass - q.mass).abs() < 1e-7);
+        assert!(path.center[1] > 0. && other.center[1] < 0.);
+        for (pt, port) in path.top.iter().zip(&other.top) {
+            let (l, r) = h.deck_horizontal_span(pt[0], 2.20).unwrap();
+            assert!(port[1] - 0.08 >= l - 1e-7 && pt[1] + 0.08 <= r + 1e-7);
+        }
+        assert!(path.top[0][1] > path.top.last().unwrap()[1] + 0.5);
+        assert!(path.inertia.iter().all(|i| *i > 0.));
+        let copy = Hull::from_json(&k.to_json().unwrap()).unwrap();
+        copy.validate().unwrap();
+        for f in &mut k.frames {
+            for v in &mut f.section {
+                v.x *= 1.08;
+            }
+        }
+        k.refit_bound().unwrap();
+        assert!(k.deck_beams().unwrap()[&b.id].length > path.length);
+        let mut obstruction = b.clone();
+        obstruction.id = 5000;
+        obstruction.at[1] = (path.top[0][1] * 100.) as i32;
+        obstruction.size[0] = 10;
+        k = copy;
+        k.workbench.as_mut().unwrap().blocks.push(obstruction);
+        assert!(k.deck_beams().is_err());
     }
 }

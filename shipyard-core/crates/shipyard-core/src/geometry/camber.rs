@@ -1,6 +1,6 @@
 //! Поперечный бимс под настилом и две бортовые кницы.
 //! В чертеже храним выбор опоры. Ломаная в плоскости YZ общая для массы и вида.
-use super::{Binding, Block, Hull, Stock, GRID};
+use super::{Binding, Block, Hull, Route, Stock, GRID};
 use crate::{CoreError, Result};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -9,6 +9,8 @@ type Point = [f64; 2];
 
 #[derive(Debug, Serialize)]
 pub struct DeckBeam {
+    /// Для стрингера — ось в XY, для бимса — верхняя полка в YZ.
+    pub horizontal: bool,
     pub top: Vec<Point>,
     pub knees: Vec<[Point; 3]>,
     pub thickness: f64,
@@ -20,9 +22,16 @@ pub struct DeckBeam {
 
 impl Hull {
     pub(super) fn has_arch(&self) -> bool {
-        self.bindings
-            .iter()
-            .any(|b| matches!(b, Binding::Arch { .. }))
+        self.bindings.iter().any(|b| {
+            matches!(
+                b,
+                Binding::Arch { .. }
+                    | Binding::Rail {
+                        route: Route::Half { .. },
+                        ..
+                    }
+            )
+        })
     }
 
     /// Привязка относится к конкретному настилу и полосе по X.
@@ -38,7 +47,12 @@ impl Hull {
             .map(|p| (p.id, p))
             .collect();
         for link in &self.bindings {
-            if let Binding::Arch { id, deck, .. } = link {
+            if let Binding::Arch { id, deck, .. }
+            | Binding::Rail {
+                id,
+                route: Route::Half { deck, .. },
+            } = link
+            {
                 if let Some(b) = by_id.get(id) {
                     seats
                         .entry(*deck)
@@ -105,7 +119,17 @@ impl Hull {
 
     pub fn deck_beams(&self) -> Result<BTreeMap<u32, DeckBeam>> {
         let mut beams = BTreeMap::new();
-        if !self.has_arch() {
+        if !self.has_arch()
+            && !self.bindings.iter().any(|b| {
+                matches!(
+                    b,
+                    Binding::Rail {
+                        route: Route::Bent { .. },
+                        ..
+                    }
+                )
+            })
+        {
             return Ok(beams);
         }
         let blocks: BTreeMap<_, _> = self
@@ -115,7 +139,19 @@ impl Hull {
             .map(|p| (p.id, p))
             .collect();
         for link in &self.bindings {
-            if let Binding::Arch { id, deck, knee_cm } = *link {
+            if let Binding::Rail {
+                id,
+                route: Route::Bent { right },
+            } = *link
+            {
+                let b = blocks.get(&id).ok_or(CoreError::Invalid("Нет стрингера"))?;
+                beams.insert(id, self.bent_path(b, right)?);
+            } else if let Binding::Arch { id, deck, knee_cm }
+            | Binding::Rail {
+                id,
+                route: Route::Half { deck, knee_cm, .. },
+            } = *link
+            {
                 let b = blocks.get(&id).ok_or(CoreError::Invalid("Нет бимса"))?;
                 beams.insert(id, self.deck_beam(b, deck, knee_cm)?);
             }
@@ -146,8 +182,19 @@ impl Hull {
         }) {
             return Err(CoreError::Invalid("Бимс проходит поперёк люка"));
         }
+        let half = self.bindings.iter().find_map(|link| match *link {
+            Binding::Rail {
+                id,
+                route: Route::Half { right, .. },
+            } if id == b.id => Some(right),
+            _ => None,
+        });
         let leg = f64::from(knee_cm) * GRID;
-        if leg > 0. && (leg * 2. >= hi - lo || leg < 0.05 || b.material == Stock::Wood) {
+        if leg > 0.
+            && (leg * (if half.is_some() { 1. } else { 2. }) >= hi - lo
+                || leg < 0.05
+                || b.material == Stock::Wood)
+        {
             return Err(CoreError::Invalid(
                 "Для книц нужен металлический бимс и место у обоих бортов",
             ));
@@ -169,6 +216,9 @@ impl Hull {
         let mut knees = vec![];
         if knee_cm > 0 {
             for (end, side) in [(top[0], 1.), (top[top.len() - 1], -1.)] {
+                if half == Some(side > 0.) {
+                    continue;
+                }
                 let z = end[1] - p.height - leg;
                 let (l, r) = self
                     .deck_horizontal_span(x, z)
@@ -225,6 +275,7 @@ impl Hull {
             inertia[2] += i[2] + yy;
         }
         Ok(DeckBeam {
+            horizontal: false,
             top,
             knees,
             thickness: t,

@@ -6,6 +6,8 @@ const Bindings=preload("res://scripts/bench/bindings.gd")
 const BeamInspector=preload("res://scripts/bench/beam_inspector.gd")
 const BeamRun=preload("res://scripts/bench/beam_run.gd")
 const LongRun=preload("res://scripts/bench/long_run.gd")
+const HatchFrame=preload("res://scripts/bench/hatch_frame.gd")
+var opening:=false
 var longitudinal:=false
 var series_tool: BeamRun
 var series_edit:=false
@@ -274,6 +276,10 @@ func layers():
 	if layer in [1,3]:
 		var deck_z:float=e._depth()*100
 		stage.blocks=model.blocks.filter(func(item):return item.kind in STEEL if layer==1 else item.at[2]<deck_z)
+		if layer==1 and series_tool is HatchFrame and series_tool.isolated():
+			var level:float=e.hull.decks[series_tool.deck.selected].edge_z[1]*100.
+			stage.blocks=stage.blocks.filter(func(item):return item.at[2]<level)
+			stage.frame_profiles.hide()
 		stage.model.sync(stage.blocks,stage.cut)
 	else:
 		stage.model.sync(model.blocks,stage.cut)
@@ -315,6 +321,7 @@ func _rebuild():
 		layers()
 		_help()
 	binding_tool=null
+	if series_tool is HatchFrame: series_tool.close()
 	series_tool=null
 	if form:
 		inspector.remove_child(form)
@@ -407,7 +414,7 @@ func _rebuild():
 		1:
 			if h.has("lofted_shell"):
 				if series_edit:
-					series_tool=LongRun.new() if longitudinal else BeamRun.new()
+					series_tool=HatchFrame.new() if opening else (LongRun.new() if longitudinal else BeamRun.new())
 					series_tool.setup(self)
 					return
 				if binding_edit:
@@ -418,6 +425,7 @@ func _rebuild():
 				if active_id>=0 and LongRun.show_member(self,active_id): return
 				_button(form,"Бимсы по рамам…",_show_beam_run.bind(true),true)
 				_button(form,"Продольный набор…",_show_beam_run.bind(true,true),true)
+				_button(form,"Обрамить люк…",_show_beam_run.bind(true,false,true))
 				_button(form,"Привязки к корпусу…   ·   %d"%h.get("bindings",[]).size(),_show_bindings.bind(true))
 				_runs(a,z)
 			_catalogue(STEEL,height)
@@ -462,7 +470,8 @@ func _can_curve() -> bool:
 	var h: Dictionary=e.hull
 	return h.has("lofted_shell") and h.frames.size()>=3 and h.frames[0].section.size()==(11<<int(h.get("lofted_refinements",0)))
 
-func _show_beam_run(enabled:bool,along:=false):
+func _show_beam_run(enabled:bool,along:=false,hatch:=false):
+	opening=hatch
 	longitudinal=along
 	series_edit=enabled
 	if enabled: show_layer(1)

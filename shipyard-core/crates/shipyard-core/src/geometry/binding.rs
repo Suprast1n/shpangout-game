@@ -20,7 +20,7 @@ impl Hull {
         self.bindings.retain_mut(|link| {
             let deck = match link {
                 Binding::Rail {
-                    route: Route::Prop { deck, .. },
+                    route: Route::Prop { deck, .. } | Route::Rim { deck, .. } | Route::Half { deck, .. },
                     ..
                 }
                 | Binding::Foot { deck, .. }

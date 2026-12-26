@@ -91,7 +91,7 @@ func sync(blocks: Array, cut: Vector3i, shell_ids := {}) -> void:
 	var machinery := {}
 	var styled: Array = []
 	for b in blocks:
-		if b.kind=="beam" and beams.has(str(int(b.id))):
+		if beams.has(str(int(b.id))):
 			buckets["arch%d"%b.id]=[b,beams[str(int(b.id))],cut]
 			continue
 		var low := xyz(b.at)

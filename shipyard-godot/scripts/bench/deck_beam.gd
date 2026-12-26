@@ -42,6 +42,21 @@ func _prism(x:float,width:float,outline:Array,first:bool,last:bool,knee:=false):
 		var j: int=(i+1)%outline.size()
 		_face([left[j],left[i],right[i],right[j]],[5,3,4,2][i],knee)
 
+# Полки и стенка стрингера стыкуются в одних поперечных сечениях.
+func _sweep(a:Array,b:Array,z:float,strip:Array,first:bool,last:bool):
+	var r:float=strip[0]*0.5
+	var ends:=[]
+	for pt in [a,b]:
+		ends.append([Vector3(pt[0],pt[1]-r,z-strip[1]),Vector3(pt[0],pt[1]+r,z-strip[1]),
+			Vector3(pt[0],pt[1]+r,z-strip[2]),Vector3(pt[0],pt[1]-r,z-strip[2])])
+	for i in 4:
+		var j:=(i+1)%4
+		_face([ends[0][j],ends[0][i],ends[1][i],ends[1][j]],[5,3,4,2][i])
+	if first: _face(ends[0],0)
+	if last:
+		ends[1].reverse()
+		_face(ends[1],1)
+
 func build(b:Dictionary,path:Dictionary,cut:Vector3i) -> ArrayMesh:
 	limit=Vector3(cut)*0.01
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -51,7 +66,8 @@ func build(b:Dictionary,path:Dictionary,cut:Vector3i) -> ArrayMesh:
 		color.a=1. if b.glow[i] else 0.
 		paint.append(color)
 	var x:float=path.center[0]
-	var width:float=b.size[0]*0.01
+	var along:bool=path.get("horizontal",false)
+	var width:float=b.size[1 if along else 0]*0.01
 	var h:float=b.size[2]*0.01
 	var t:float=path.thickness
 	var strips:=[[width,0.,t],[t,t,h-t],[width,h-t,h]]
@@ -60,6 +76,9 @@ func build(b:Dictionary,path:Dictionary,cut:Vector3i) -> ArrayMesh:
 		var a:Array=path.top[i-1]
 		var z:Array=path.top[i]
 		for strip in strips:
+			if along:
+				_sweep(a,z,path.center[2]+h*0.5,strip,i==1,i==path.top.size()-1)
+				continue
 			_prism(x,strip[0],[[a[0],a[1]-strip[1]],[z[0],z[1]-strip[1]],
 				[z[0],z[1]-strip[2]],[a[0],a[1]-strip[2]]],i==1,i==path.top.size()-1)
 	for tri in path.knees:
@@ -87,6 +106,15 @@ static func pick(mesh:Mesh,origin:Vector3,dir:Vector3) -> Dictionary:
 ## Подсветка следует за обеими полками и внешним контуром кницы.
 static func outline(path:Dictionary,height:float) -> PackedVector3Array:
 	var pts:=PackedVector3Array()
+	if path.get("horizontal",false):
+		for dz in [-height*0.5,height*0.5]:
+			for i in range(1,path.top.size()):
+				for pt in [path.top[i-1],path.top[i]]:
+					pts.append(Vector3(pt[0],path.center[2]+dz,-pt[1]))
+		for pt in [path.top[0],path.top.back()]:
+			for dz in [-height*0.5,height*0.5]:
+				pts.append(Vector3(pt[0],path.center[2]+dz,-pt[1]))
+		return pts
 	var x:float=path.center[0]
 	for i in range(1,path.top.size()):
 		for dz in [0.,-height]:

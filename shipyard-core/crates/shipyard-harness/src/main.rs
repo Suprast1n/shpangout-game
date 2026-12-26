@@ -73,6 +73,43 @@ fn main() {
     };
 
     {
+        use shipyard_core::geometry::{longitudinal::Mode, LongRun, Stock};
+        let mut h = Hull::from_json(include_str!(
+            "../../../../shipyard-godot/blueprints/ladoga.json"
+        )).unwrap();
+        h.workbench = None;
+        h.bindings.clear();
+        let mid = h.frames[8].section.clone();
+        for f in &mut h.frames[5..12] {
+            f.section.clone_from(&mid);
+        }
+        let run = LongRun {
+            mode: Mode::Bent, first: 32, last: 40, deck: 0, offset_cm: 0, level_cm: 220,
+            pair: true, right: true, width_cm: 16, height_cm: 24, gauge_mm: 6,
+            material: Stock::Steel, every: 0, floor: 0, post_cm: 12,
+        };
+        let (_, q) = h.with_long_run(run).unwrap();
+        let kg_m = (2.*0.160*0.006 + 0.228*0.006)*7850.;
+        add("Верфь", "Два стрингера на цилиндрической вставке", "кг", q.mass, 12.*kg_m, 1e-8);
+        let side = |i: usize| q.paths[&q.placed[i].id].mass;
+        add("Верфь", "Разница масс на параллельных бортах", "кг", side(0)-side(1), 0., 1e-8);
+
+        // Два одинаковых плеча от миделя до X = ±3 м. На каждом борт
+        // смещается на 60 см. Высоты обоих концов профиля постоянны.
+        for f in &mut h.frames[5..12] {
+            for p in &mut f.section {
+                if p.x != 0. { p.x -= p.x.signum()*0.2*f.station.abs(); }
+            }
+        }
+        let (_, bent) = h.with_long_run(run).unwrap();
+        let beam = &bent.paths[&bent.placed[0].id];
+        let length = 2.*(9.0_f64+0.36).sqrt();
+        add("Верфь", "Стрингер с переломом у миделя", "кг", beam.mass, length*kg_m, 1e-8);
+        add("Верфь", "Смещение центра стрингера к оси", "м",
+            q.paths[&q.placed[0].id].center[1]-beam.center[1], 0.30, 1e-9);
+    }
+
+    {
         use shipyard_core::geometry::{Binding, Line, LinesEdit};
         let mut h = Hull::from_json(include_str!("../../../../shipyard-godot/blueprints/ladoga.json")).unwrap();
         h.bindings.push(Binding::Arch { id: 17, deck: 1, knee_cm: 50 });

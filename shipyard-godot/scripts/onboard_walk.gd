@@ -190,7 +190,7 @@ func _build() -> void:
 		var high := low + size
 		var lo: Vector3 = Grid.pos(Vector3(low))
 		var hi: Vector3 = Grid.pos(Vector3(high))
-		if p.kind=="beam" and drawing.meshes.has("arch%d"%p.id):
+		if drawing.meshes.has("arch%d"%p.id):
 			# В проходе под погибью и возле книц используется тот же профиль, что на верфи.
 			var beam:Mesh=drawing.meshes["arch%d"%p.id].mesh
 			if beam:
