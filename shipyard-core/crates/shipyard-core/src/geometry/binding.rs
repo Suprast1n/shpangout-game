@@ -120,7 +120,7 @@ impl Hull {
         Ok(())
     }
 
-    fn fit_beam(&self, p: &mut Block, deck: Option<usize>) -> Result<()> {
+    pub(super) fn fit_beam(&self, p: &mut Block, deck: Option<usize>) -> Result<()> {
         let x0 = f64::from(p.at[0]) * 0.01;
         let x1 = f64::from(p.end()[0]) * 0.01;
         if x0 < self.frames[0].station || x1 > self.frames[self.frames.len() - 1].station {

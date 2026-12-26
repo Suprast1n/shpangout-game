@@ -3,6 +3,10 @@ extends Node
 ## что и правки на чертеже. Смена слоя не меняет проект.
 const Parts=preload("res://scripts/bench/yard_parts.gd")
 const Bindings=preload("res://scripts/bench/bindings.gd")
+const BeamInspector=preload("res://scripts/bench/beam_inspector.gd")
+const BeamRun=preload("res://scripts/bench/beam_run.gd")
+var series_tool: BeamRun
+var series_edit:=false
 var binding_tool: Bindings
 var binding_edit:=false
 const Lines=preload("res://scripts/bench/lines.gd")
@@ -214,6 +218,7 @@ func _v(key: String) -> float:
 
 func sync():
 	if not stage: return
+	if series_tool and series_tool.saved!=e.canonical: series_edit=false
 	if curve_tool and curve_tool.saved!=e.canonical: curve_edit=false
 	if current_project!=e.hull.name:
 		current_project=e.hull.name
@@ -281,6 +286,7 @@ func show_layer(i: int):
 func open_page(i: int):
 	if tabs[i].disabled: return
 	page=i
+	series_edit=false
 	binding_edit=false
 	curve_edit=false
 	stern_edit=false
@@ -307,6 +313,7 @@ func _rebuild():
 		layers()
 		_help()
 	binding_tool=null
+	series_tool=null
 	if form:
 		inspector.remove_child(form)
 		form.queue_free()
@@ -397,10 +404,16 @@ func _rebuild():
 				_note("Для правки отдельных листов включите «Листы» в окне модели.")
 		1:
 			if h.has("lofted_shell"):
+				if series_edit:
+					series_tool=BeamRun.new()
+					series_tool.setup(self)
+					return
 				if binding_edit:
 					binding_tool=Bindings.new()
 					binding_tool.setup(self)
 					return
+				if active_id>=0 and BeamInspector.show_beam(self,active_id): return
+				_button(form,"Бимсы по рамам…",_show_beam_run.bind(true),true)
 				_button(form,"Привязки к корпусу…   ·   %d"%h.get("bindings",[]).size(),_show_bindings.bind(true))
 				_runs(a,z)
 			_catalogue(STEEL,height)
@@ -444,6 +457,13 @@ func _inner_height() -> float:
 func _can_curve() -> bool:
 	var h: Dictionary=e.hull
 	return h.has("lofted_shell") and h.frames.size()>=3 and h.frames[0].section.size()==(11<<int(h.get("lofted_refinements",0)))
+
+func _show_beam_run(enabled:bool):
+	series_edit=enabled
+	if enabled: show_layer(1)
+	else: e._status.text="Примерка закрыта. Набор не изменён."
+	_rebuild()
+	scroller.scroll_vertical=0
 
 func _show_bindings(enabled:bool):
 	binding_edit=enabled
@@ -717,6 +737,10 @@ func _aim():
 		e._status.text="Координаты перенесены. Нажмите «Установить» или «Применить»."
 
 func _input(event):
+	if series_edit and b.is_visible_in_tree() and event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
+		get_viewport().set_input_as_handled()
+		_show_beam_run(false)
+		return
 	if binding_edit and b.is_visible_in_tree() and event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
 		get_viewport().set_input_as_handled()
 		_show_bindings(false)
@@ -750,7 +774,7 @@ func _put(mat: OptionButton):
 	if not b._find(id).is_empty(): _inspect(id)
 
 func _pick(_mouse,hit,_shift):
-	if curve_edit or b.mode!=6 or hit.id<0: return
+	if series_edit or curve_edit or b.mode!=6 or hit.id<0: return
 	if binding_edit and binding_tool:
 		binding_tool.focus_member(int(hit.id))
 		return
@@ -770,6 +794,7 @@ func _inspect(id: int):
 	b.ids=[] if id<0 else [id]
 	b._update()
 	_rebuild()
+	if stage.model.beams.has(str(id)): scroller.scroll_vertical=0
 
 func _pipes():
 	var items:=[]

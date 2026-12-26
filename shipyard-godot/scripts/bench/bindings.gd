@@ -9,6 +9,8 @@ var knees:Dictionary={}
 var apply: Button
 var message: Label
 var links: Array=[]
+var by_id:Dictionary={}
+var by_wall:Dictionary={}
 
 func setup(y):
 	yard=y
@@ -22,6 +24,12 @@ func setup(y):
 	apply=y._button(y.form,"Применить",commit,true)
 	message=y._note("")
 	var decks:Array=h.get("decks",[])
+	for link in h.get("bindings",[]):
+		var value:Dictionary=link.duplicate()
+		for key in ["id","deck","index"]:
+			if value.get(key)!=null: value[key]=int(value[key])
+		if value.kind=="wall": by_wall[value.index]=value
+		else: by_id[value.id]=value
 	for p in y.b.data.blocks:
 		var beam:bool=p.kind=="beam" and abs(p.axes[0])==2
 		var foot:bool=p.kind=="pillar" and abs(p.axes[0])==3 and p.get("tip",[0,0])==[0,0]
@@ -55,9 +63,7 @@ func setup(y):
 		var menu:OptionButton=rows.back().menu
 		controls[p.id]=menu
 		if beam and values.any(func(v):return v.get("kind")=="arch"):
-			var leg:=0
-			for link in h.get("bindings",[]):
-				if link.kind=="arch" and link.id==p.id: leg=int(link.knee_cm)
+			var leg:=int(by_id.get(int(p.id),{}).get("knee_cm",0))
 			var box:=VBoxContainer.new()
 			y.form.add_child(box)
 			rows.back().box=box
@@ -92,14 +98,11 @@ func setup(y):
 
 func _row(title:String,options:Array,values:Array,best:int):
 	yard._note(title,yard.GOLD)
-	var pick:=0
-	for link in yard.e.hull.get("bindings",[]):
-		var value:Dictionary=link.duplicate()
-		for key in ["id","deck","index"]:
-			if value.get(key)!=null: value[key]=int(value[key])
-		value.erase("knee_cm")
-		var i:=values.find(value)
-		if i>0: pick=i
+	var key:Dictionary=values[1]
+	var value:Dictionary=by_wall.get(key.index,{}) if key.kind=="wall" else by_id.get(int(key.id),{})
+	value=value.duplicate()
+	value.erase("knee_cm")
+	var pick:=maxi(0,values.find(value))
 	var menu=yard._menu(options,_refresh,pick)
 	rows.append({"menu":menu,"values":values,"best":best})
 

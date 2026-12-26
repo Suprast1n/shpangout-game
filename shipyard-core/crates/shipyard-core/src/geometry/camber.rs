@@ -77,12 +77,26 @@ impl Hull {
                     continue;
                 };
                 let n = if d.camber > 0. { 16 } else { 1 };
-                let mut last = [x, a[1], d.height_with_span(x, a[1], span)];
-                for j in 1..=n {
-                    let y = a[1] + (b[1] - a[1]) * f64::from(j) / f64::from(n);
-                    let end = [x, y, d.height_with_span(x, y, span)];
-                    out.push([last, end]);
-                    last = end;
+                // У люка оба остатка перемычки заканчиваются на кромках выреза.
+                let mut segment = |lo: f64, hi: f64| {
+                    let mut last = [x, lo, d.height_with_span(x, lo, span)];
+                    for j in 1..=n {
+                        let y = lo + (hi - lo) * f64::from(j) / f64::from(n);
+                        let end = [x, y, d.height_with_span(x, y, span)];
+                        out.push([last, end]);
+                        last = end;
+                    }
+                };
+                if let Some(h) = d.hatch.as_ref().filter(|h| x >= h.x[0] && x <= h.x[1]) {
+                    let (lo, hi) = (a[1].min(b[1]), a[1].max(b[1]));
+                    if lo < h.y[0] {
+                        segment(lo, hi.min(h.y[0]));
+                    }
+                    if hi > h.y[1] {
+                        segment(lo.max(h.y[1]), hi);
+                    }
+                } else {
+                    segment(a[1], b[1]);
                 }
             }
             *lines = out;
@@ -109,7 +123,7 @@ impl Hull {
         Ok(beams)
     }
 
-    fn deck_beam(&self, b: &Block, deck: usize, knee_cm: u16) -> Result<DeckBeam> {
+    pub(super) fn deck_beam(&self, b: &Block, deck: usize, knee_cm: u16) -> Result<DeckBeam> {
         let d = self
             .decks
             .get(deck)

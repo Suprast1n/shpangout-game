@@ -4,6 +4,8 @@
 
 mod camber;
 pub use camber::DeckBeam;
+mod beam_run;
+pub use beam_run::{BeamRun, RunReport};
 mod binding;
 pub use binding::Binding;
 mod block_hull;
