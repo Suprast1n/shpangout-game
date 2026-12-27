@@ -1500,7 +1500,8 @@ func _update_hud() -> void:
 	var resistance: PackedFloat64Array=ship.resistance_report()
 	if resistance.size()==3:
 		txt += "Ход: %.2f уз  ·  Сопротивление: %.2f кН\n" % [resistance[0]*1.943844, resistance[1]*0.001]
-		txt += "Смоченная обшивка (при спуске): %.1f м²\n" % resistance[2]
+		var area_label := "Смоченная обшивка" if ship.dynamic_resistance() else "Смоченная обшивка при спуске"
+		txt += "%s: %.2f м²\n" % [area_label, resistance[2]]
 		var extra: float=ship.wave_drag_n()
 		if extra>0.5:
 			txt += "Встречная волна: +%.2f кН\n" % (extra*0.001)

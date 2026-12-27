@@ -291,6 +291,7 @@ impl ShipSim {
             cargo_json: None,
             breakup: false,
             hull_resistance,
+            dynamic_resistance: hull_resistance,
             wave_drag: hull_resistance,
             wave_side: hull_resistance,
             maneuvering: hull_resistance,
@@ -684,6 +685,11 @@ impl ShipSim {
         })
     }
 
+    #[func]
+    fn dynamic_resistance(&self) -> bool {
+        self.recipe.as_ref().is_some_and(|r| r.dynamic_resistance && r.hull_resistance)
+    }
+
     /// Скорость (м/с), сопротивление горизонтальному движению (Н), смоченная
     /// поверхность (м²). Старые испытания используют прежнее демпфирование.
     #[func]
@@ -691,14 +697,14 @@ impl ShipSim {
         let Some(w) = self.world.as_ref() else {
             return PackedFloat64Array::new();
         };
-        let Some(model) = w.hull_resistance.filter(|_| w.debris.is_none()) else {
+        let Some((drag, area)) = w.resistance_reading() else {
             return PackedFloat64Array::new();
         };
         let v = w.body.velocity;
         PackedFloat64Array::from(&[
             v.x.hypot(v.y),
-            w.hull_resistance_force(w.last_hydro.volume).norm(),
-            model.wetted_area,
+            drag,
+            area,
         ][..])
     }
 
@@ -3088,7 +3094,11 @@ impl ShipSim {
         world.damping.angular =
             shipyard_core::hydrostatics::Vec3::new(mass * 25.0, mass * 25.0, mass * 10.0);
         if r.hull_resistance {
-            world.enable_hull_resistance().map_err(|e| format!("Сопротивление корпуса: {e}"))?;
+            if r.dynamic_resistance {
+                world.enable_dynamic_resistance()
+            } else {
+                world.enable_hull_resistance()
+            }.map_err(|e| format!("Сопротивление корпуса: {e}"))?;
             if r.wave_drag {
                 world.enable_wave_drag().map_err(|e| format!("Сопротивление волн: {e}"))?;
             }

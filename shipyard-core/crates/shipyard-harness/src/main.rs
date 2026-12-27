@@ -613,6 +613,35 @@ fn main() {
     }
 
     {
+        use shipyard_core::hydrostatics::Vec3;
+        let mut w = ShipWorld::at_equilibrium(
+            barge(), MassProperties::new(mass(), KG), RHO_SEAWATER, 1. / 120., RULE,
+        ).expect("равновесие баржи");
+        w.enable_dynamic_resistance().expect("изменяемая смоченная поверхность");
+        // Верх воды на 0,5 м выше при том же корпусе. S = 120 + 52 × 1,5.
+        w.body.position.z -= 0.5;
+        w.body.velocity = Vec3::new(5.95, -2., 0.);
+        let r = w.resistance_now().expect("сопротивление при посадке");
+        let f = w.hull_resistance_force(w.hydrostatics_now().volume);
+        add("Ход", "Погружение до 1,5 м", "м²", r.wetted_area, 198., 1e-6);
+        add("Ход", "Напор заглублённого носа", "Н", f.x,
+            -512.5 * (198. / 480. + 0.24 * 9.) * 5.95 * 5.95, 1e-4);
+        add("Ход", "Снос при осадке 1,5 м", "Н", f.y, 61500., 1e-4);
+        // z = 1 + x/20, нос на 1,5 м, корма на 0,5 м. Нормаль днища
+        // проецируется в сторону кормы. Площадь каждого торца B × T.
+        let angle = 0.05_f64.atan();
+        let mut st = solve_float(&w.hull, &w.mass, w.rho, RULE).expect("посадка баржи");
+        st.trim = angle;
+        st.sinkage = angle.cos();
+        let mut w = ShipWorld::from_float_state(barge(), w.mass, w.rho, 1. / 120., RULE, st);
+        w.enable_dynamic_resistance().expect("изменяемая смоченная поверхность");
+        let r = w.resistance_now().expect("дифферент");
+        add("Ход", "Нос при дифференте", "м²", r.ahead_area, 9. * angle.cos().powi(3), 1e-8);
+        add("Ход", "Корма при дифференте", "м²", r.astern_area,
+            3. * angle.cos().powi(3) + 120. * angle.sin().powi(3), 1e-8);
+    }
+
+    {
         // Прорыв плотины на сухой горизонтальный настил. В сечении затвора
         // h*=4h/9, u*=2sqrt(gh)/3 по Риттеру. На первом шаге фронт ещё
         // не влияет на соседние границы. Измеряем по фактической прибавке.

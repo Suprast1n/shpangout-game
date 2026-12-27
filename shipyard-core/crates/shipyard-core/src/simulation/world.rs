@@ -5,6 +5,7 @@
 //! Фруд–Крылов — уровень 2, панельные методы — уровень 3 (не в MVP).
 
 use super::debris::DebrisField;
+use super::resistance::{DragSkin, Resistance};
 use super::orders::{Order, OrderRecord, ScheduledOrder};
 use super::{
     box_inertia, AddedInertia, FixedClock, HullResistance, InstalledDrive, PassingLoad, PassingMode, PassingTarget, PassingVessel,
@@ -17,7 +18,7 @@ use crate::flooding::{
 };
 use crate::geometry::Hull;
 use crate::hydrostatics::{
-    compute_with_profile, compute_with_sea, solve_float, FloatState, Hydrostatics, IntegrationRule,
+    solve_float, FloatState, Hydrostatics, IntegrationRule,
     MassProperties, SeaSurface, Vec3, WaterPlane,
 };
 use crate::structure::{AnalysisReport, BeamModel, DamageKind, PointLoad};
@@ -137,7 +138,7 @@ pub struct ShipWorld {
     pub wake_run: Option<Box<super::WakeRun>>,
     pub water_traffic: Option<Box<ShipWorld>>,
     pub damping: Damping,
-    pub hull_resistance: Option<HullResistance>,
+    hull_resistance: Option<Resistance>,
     pub wave_drag: Option<WaveDrag>,
     pub wave_side: Option<super::WaveSideLoad>,
     pub rudder: Option<Rudder>,
@@ -995,7 +996,13 @@ impl ShipWorld {
     }
 
     pub(super) fn current_sections(&self) -> Result<Vec<crate::hydrostatics::SubmergedSection>> {
-        let plane = self.plane_now();
+        let (offsets, slopes) = self.station_surface();
+        crate::hydrostatics::sections_with_slopes(
+            &self.hull, &self.plane_now(), &offsets, slopes.as_deref(),
+        )
+    }
+
+    fn station_surface(&self) -> (Vec<f64>, Option<Vec<f64>>) {
         let wake = self.near_traffic_wake();
         let field = self.wave_field.as_ref().filter(|_| {
             self.local_water.is_some() || wake.is_some() || self.flooding.as_ref().is_some_and(|n| n.spatial)
@@ -1026,12 +1033,7 @@ impl ShipWorld {
                 offsets.push(left - slope * b.min.x);
                 slopes.push(slope);
             }
-            return crate::hydrostatics::sections_with_slopes(
-                &self.hull,
-                &plane,
-                &offsets,
-                Some(&slopes),
-            );
+            return (offsets, Some(slopes));
         }
         let heights = self.sea_profile_now().unwrap_or_else(|| {
             self.hull
@@ -1040,33 +1042,21 @@ impl ShipWorld {
                 .map(|f| self.sea.elevation(f.station))
                 .collect()
         });
-        crate::hydrostatics::submerged_sections_with_profile(&self.hull, &plane, &heights)
+        (heights, None)
     }
 
     pub fn hydrostatics_now(&self) -> Hydrostatics {
-        if (self.wave_field.is_some() && self.flooding.as_ref().is_some_and(|n| n.spatial))
-            || self.near_traffic_wake().is_some() || self.local_water.is_some()
-        {
-            return self
-                .current_sections()
-                .and_then(|sections| {
-                    crate::hydrostatics::compute_from_sections(
-                        &self.hull,
-                        &self.plane_now(),
-                        sections,
-                        self.rule,
-                    )
-                })
-                .unwrap_or_default();
-        }
-        match self.sea_profile_now() {
-            Some(profile) => {
-                compute_with_profile(&self.hull, &self.plane_now(), &profile, self.rule)
-                    .unwrap_or_default()
-            }
-            None => compute_with_sea(&self.hull, &self.plane_now(), &self.sea, self.rule)
-                .unwrap_or_default(),
-        }
+        let (levels, slopes) = self.station_surface();
+        self.hydrostatics_on(&levels, slopes.as_deref())
+    }
+
+    fn hydrostatics_on(&self, levels: &[f64], slopes: Option<&[f64]>) -> Hydrostatics {
+        let plane = self.plane_now();
+        crate::hydrostatics::sections_with_slopes(&self.hull, &plane, levels, slopes)
+            .and_then(|sections| crate::hydrostatics::compute_from_sections(
+                &self.hull, &plane, sections, self.rule,
+            ))
+            .unwrap_or_default()
     }
 
     /// Курс (yaw вокруг мировой Z), рад: направление корабельной оси +X в горизонтальной
@@ -1160,7 +1150,12 @@ impl ShipWorld {
     }
 
     pub fn enable_hull_resistance(&mut self) -> Result<()> {
-        self.hull_resistance = Some(HullResistance::from_hull(&self.hull, self.plane_now())?);
+        self.hull_resistance = Some(Resistance::Fixed(HullResistance::from_hull(&self.hull, self.plane_now())?));
+        Ok(())
+    }
+
+    pub fn enable_dynamic_resistance(&mut self) -> Result<()> {
+        self.hull_resistance = Some(Resistance::Live(DragSkin::new(&self.hull)?.into()));
         Ok(())
     }
 
@@ -1507,9 +1502,38 @@ impl ShipWorld {
     /// Сопротивление в мировых осях. Действует против вектора
     /// скорости по курсу и поперёк курса, независимо от ориентации карты.
     pub fn hull_resistance_force(&self, displaced_volume: f64) -> Vec3 {
-        let Some(model) = self.hull_resistance else {
-            return Vec3::zeros();
-        };
+        self.resistance_now().map_or_else(Vec3::zeros, |r| self.drag_force(r, displaced_volume))
+    }
+
+    /// Для приборов и буксировочных проб, в положении на момент запроса.
+    pub fn resistance_now(&self) -> Option<HullResistance> {
+        match self.hull_resistance.as_ref()? {
+            Resistance::Fixed(r) => self.debris.is_none().then_some(*r),
+            Resistance::Live(_) => {
+                let (levels, slopes) = self.station_surface();
+                self.resistance_on(&levels, slopes.as_deref())
+            }
+        }
+    }
+
+    fn resistance_on(&self, levels: &[f64], slopes: Option<&[f64]>) -> Option<HullResistance> {
+        if self.debris.is_some() {
+            return None;
+        }
+        match self.hull_resistance.as_ref()? {
+            Resistance::Fixed(r) => Some(*r),
+            Resistance::Live(skin) => Some(skin.sample(self.plane_now(), levels, slopes)),
+        }
+    }
+
+    /// Сила в Н и смоченная площадь в м² для приборов.
+    pub fn resistance_reading(&self) -> Option<(f64, f64)> {
+        let model = self.resistance_now()?;
+        let force = self.drag_force(model, self.last_hydro.volume);
+        Some((force.norm(), model.wetted_area))
+    }
+
+    fn drag_force(&self, model: HullResistance, displaced_volume: f64) -> Vec3 {
         if displaced_volume <= 1e-8 || self.debris.is_some() {
             return Vec3::zeros();
         }
@@ -1532,7 +1556,10 @@ impl ShipWorld {
 
     /// Силы и моменты от воды (для отладочных графиков и «чёрного ящика»).
     pub fn buoyancy_force_torque(&self) -> (Vec3, Vec3, Hydrostatics) {
-        let h = self.hydrostatics_now();
+        self.buoyancy_from(self.hydrostatics_now())
+    }
+
+    fn buoyancy_from(&self, h: Hydrostatics) -> (Vec3, Vec3, Hydrostatics) {
         let f = Vec3::new(0.0, 0.0, self.rho * GRAVITY * h.volume);
         let cb_world = self.origin_world() + self.body.orientation.transform_vector(&h.cb);
         let torque = (cb_world - self.body.position).cross(&f);
@@ -1562,7 +1589,11 @@ impl ShipWorld {
         if self.debris.is_some() {
             return self.step_debris();
         }
-        let (mut force, mut torque, h) = self.buoyancy_force_torque();
+        // Один и тот же срез волн для плавучести и сопротивления на этом тике.
+        let (levels, slopes) = self.station_surface();
+        let h = self.hydrostatics_on(&levels, slopes.as_deref());
+        let resistance = self.resistance_on(&levels, slopes.as_deref());
+        let (mut force, mut torque, h) = self.buoyancy_from(h);
 
         // Вес.
         force += Vec3::new(0.0, 0.0, -self.mass.mass * GRAVITY);
@@ -1580,8 +1611,8 @@ impl ShipWorld {
         }
 
         let v = self.body.velocity;
-        if self.hull_resistance.is_some() {
-            force += self.hull_resistance_force(h.volume);
+        if let Some(model) = resistance {
+            force += self.drag_force(model, h.volume);
             if self.wave_drag.is_some() {
                 force += self.wave_drag_force(h.volume);
             }

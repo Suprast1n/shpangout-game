@@ -312,6 +312,36 @@ mod tests {
     }
 
     #[test]
+    fn tow_freighter_with_same_steel_in_different_holds() {
+        let mut cargo = freighter();
+        let mut results = Vec::new();
+        for layout in [None, Some(HoldLayout::Balanced), Some(HoldLayout::Fore), Some(HoldLayout::Aft)] {
+            if let Some(place) = layout {
+                let order = if cargo.working_hold.manifest.is_none() {
+                    HoldOrder::Load { kind: HoldKind::Steel, layout: place }
+                } else {
+                    HoldOrder::Stow(place)
+                };
+                assert!(cargo.order_working_hold(order));
+            }
+            // Одна скорость буксировки после установления статической посадки.
+            let mut w = ShipWorld::at_equilibrium(
+                cargo.hull.clone(), cargo.mass, RHO_SEAWATER, 1./120., cargo.rule,
+            ).unwrap();
+            w.enable_dynamic_resistance().unwrap();
+            w.body.velocity = Vec3::x() * 5.;
+            let (force, area) = w.resistance_reading().unwrap();
+            println!("{layout:?}: T={:.4} м, дифферент={:.4}°, S={area:.3} м², R={force:.2} Н",
+                w.draft(), w.attitude().1.to_degrees());
+            results.push((w.mass.mass, force, area));
+        }
+        assert_eq!(results[1].0, results[2].0);
+        assert_eq!(results[2].0, results[3].0);
+        assert!(results[1].2 > results[0].2 && results[1].1 > results[0].1);
+        assert!((results[2].1 - results[3].1).abs() > 1.);
+    }
+
+    #[test]
     fn cargo_mass_trim_and_inertia_follow_position_without_teleport() {
         let mut w = freighter();
         let empty = w.clone();
