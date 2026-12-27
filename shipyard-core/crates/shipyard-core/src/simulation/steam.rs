@@ -3,6 +3,7 @@
 use super::{box_inertia, ShipWorld};
 use crate::{flooding::FloodingNetwork, geometry::Component, hydrostatics::Vec3};
 
+mod bilge;
 mod exhaust;
 mod header;
 use header::Header;
@@ -46,6 +47,7 @@ struct Boiler {
     water: f64,
     well: f64,
     vented: f64,
+    aux_rate: f64,
     leak_rate: f64,
     leak_scale: f64,
     escaped: f64,
@@ -131,7 +133,7 @@ impl Boiler {
         self.temp = AMBIENT + heat / thermal;
         let gauge = pressure(self.temp);
         let work = work_kj(self.temp);
-        let rate = self.volume * 0.014 * (gauge / 9.).clamp(0., 1.);
+        let rate = (self.volume * 0.014 * (gauge / 9.).clamp(0., 1.) - self.aux_rate).max(0.);
         let available = (self.water - capacity * 0.20).max(0.);
         let flash = (thermal * (self.temp - 100.) / LATENT).max(0.);
         let draw = (self.demand / work).min(rate) * dt;
@@ -215,6 +217,7 @@ impl ShipWorld {
                 water: volume * 70.,
                 well: 0.,
                 vented: 0.,
+                aux_rate: 0.,
                 leak_rate: 0.,
                 leak_scale: 0.,
                 escaped: 0.,
@@ -365,7 +368,8 @@ impl ShipWorld {
         }
         for b in &mut plant.boilers {
             let vent = b.step(dt, b.fuel_rate(plant.mode) * dt * fraction);
-            self.consume(vent, b.center, Vec3::zeros());
+            self.consume(vent + b.aux_rate * dt, b.center, Vec3::zeros());
+            b.aux_rate = 0.;
             if coal <= need {
                 b.lit = false;
             }

@@ -25,7 +25,7 @@ pub use member::Profile;
 mod span;
 pub use span::{Finish, Span, SpanBox};
 mod workbench;
-pub use workbench::{Block, Channel, Component, DriveChannel, DriveSettings, Link, SteamPipe, Workbench, GRID};
+pub use workbench::{BilgePipe, Block, Channel, Component, DriveChannel, DriveSettings, Link, SteamPipe, Workbench, GRID};
 mod loft;
 mod lines;
 pub use lines::{Line, LinesEdit};

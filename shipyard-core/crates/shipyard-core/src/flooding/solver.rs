@@ -368,6 +368,7 @@ impl FloodingNetwork {
             self.update_door_strain();
         }
         self.cache_vents();
+        self.size_bilges();
         let mut grid = super::shallow::Grid::new(self, dt);
         let mut overflow_paths = None;
         let mut max_q: f64 = 0.0;
@@ -481,6 +482,24 @@ impl FloodingNetwork {
             for k in 0..self.pumps.len() {
                 let p = self.pumps[k].clone();
                 if !p.on {
+                    continue;
+                }
+                if let Some(b) = p.bilge {
+                    if b.rate > 0. {
+                        let at = Vec3::from(b.intake);
+                        let moved = self.transfer(
+                            Port::Compartment(p.from),
+                            Port::Sea,
+                            b.rate * h,
+                            self.up.dot(&at),
+                            at,
+                        );
+                        if let Some(drive) = &mut self.pumps[k].bilge {
+                            drive.moved += moved;
+                            drive.total += moved;
+                        }
+                        self.balance.pumped += moved;
+                    }
                     continue;
                 }
                 let cap = p.capacity_m3s * power_factor;

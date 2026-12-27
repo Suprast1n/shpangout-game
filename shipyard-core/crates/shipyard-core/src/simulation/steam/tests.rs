@@ -472,3 +472,160 @@ fn header_between_two_shafts_does_not_duplicate_capacity() {
     assert!(plant(&one).lever(0) > 0.);
     assert!((plant(&one).lever(0).powf(1.5) - 2. * plant(&two).lever(0).powf(1.5)).abs() < 1e-9);
 }
+
+fn bilge_trial(z: i32) -> ShipWorld {
+    use crate::geometry::{BilgePipe, Channel, Link};
+    let mut w = trial();
+    let yard = w.hull.workbench.as_mut().unwrap();
+    let mut spare = yard.blocks.iter().find(|b| b.id == 5).unwrap().clone();
+    spare.id = 40;
+    spare.at = [-280, -195, 75];
+    yard.blocks.push(spare);
+    yard.links.push(Link {
+        a: 40,
+        b: 3,
+        channel: Channel::Steam,
+        pipe: None,
+        bilge: Some(BilgePipe {
+            via_cm: vec![[-250, -250, 110], [-250, -250, z]],
+            diameter_mm: 120,
+            open: true,
+        }),
+    });
+    let net = FloodingNetwork::from_design(&w.hull, w.draft()).unwrap();
+    assert_eq!(net.pumps.len(), 1);
+    w.flooding = Some(net);
+    w
+}
+
+#[test]
+fn separate_bilge_uses_only_spent_steam_and_retains_water_below_intake() {
+    use crate::flooding::steam_per_m3;
+    let mut w = bilge_trial(80);
+    // Эталон A·h относится к горизонтальному настилу и изолированному объёму.
+    w.body.orientation = nalgebra::UnitQuaternion::identity();
+    let net = w.flooding.as_mut().unwrap();
+    net.openings.clear();
+    net.inertial = false;
+    let id = net.pumps[0].from;
+    let c = &mut net.compartments[id];
+    let expected = (0.80 - c.base_z) * c.plan_area();
+    assert!(expected > 0.);
+    c.water = expected + 0.01;
+    net.power_budget_w = 0.;
+    let start = net.total_water();
+    w.tick_damage(DT);
+    assert_eq!(w.flooding.as_ref().unwrap().balance.pumped, 0.);
+    assert!(w.stoke(2));
+    let mass = w.mass.mass;
+    let coal = plant(&w).coal();
+    for _ in 0..120 {
+        w.tick_damage(DT);
+        w.tick_steam(DT);
+        let n = w.flooding.as_ref().unwrap();
+        assert!(n.balance.residual().abs() < 1e-10);
+    }
+    let net = w.flooding.as_ref().unwrap();
+    let d = net.pumps[0].bilge.unwrap();
+    println!(
+        "Осушение {start:.6} → {:.6}, остаток {expected:.6}, пар {:.7}",
+        net.total_water(),
+        d.consumed
+    );
+    assert!((d.total - 0.01).abs() < 1e-7);
+    assert!((net.total_water() - expected).abs() < 1e-7);
+    assert!((d.consumed - d.total * steam_per_m3(net.rho)).abs() < 1e-10);
+    assert!((mass - w.mass.mass - (coal - plant(&w).coal()) - d.consumed).abs() < 1e-6);
+    let b = &plant(&w).boilers[0];
+    assert!((b.water + b.well + b.vented + d.consumed - b.volume * 70.).abs() < 1e-6);
+    assert_eq!(net.energy_j, 0.);
+}
+
+#[test]
+fn bilge_pressure_limit_is_shared_and_does_not_duplicate_propulsion() {
+    let mut w = bilge_trial(76);
+    assert!(w.stoke(2));
+    let mut net = w.flooding.take().unwrap();
+    let id = net.pumps[0].from;
+    let a = net.compartments[id].plan_area();
+    net.compartments[id].water = 0.15 * a;
+    for _ in 0..5 {
+        net.pumps.push(net.pumps[0].clone());
+    }
+    w.flooding = Some(net);
+    w.tick_damage(DT);
+    let n = w.flooding.as_ref().unwrap();
+    let b = &plant(&w).boilers[0];
+    let max = b.volume * 0.014;
+    let spent = n
+        .pumps
+        .iter()
+        .map(|p| p.bilge.unwrap().consumed)
+        .sum::<f64>();
+    assert!(spent > 0. && (spent / DT - max).abs() < 1e-9);
+    w.tick_steam(DT);
+    assert!(plant(&w).boilers[0].steam < 1e-10 && plant(&w).boilers[1].steam > 0.);
+}
+
+#[test]
+fn bilge_follows_local_low_side_and_rejects_pickup_outside_hull() {
+    let mut w = bilge_trial(80);
+    assert!(w.stoke(2));
+    for sign in [-1., 1.] {
+        let mut net = w.flooding.clone().unwrap();
+        let id = net.pumps[0].from;
+        net.compartments[id].water = net.compartments[id].plan_area() * 0.06;
+        net.up = Vec3::new(0., sign * 0.08, 1.).normalize();
+        net.inertial = false;
+        plant(&w).supply_bilges(&mut net, DT);
+        net.step(DT);
+        assert_eq!(net.balance.pumped > 0., sign > 0.);
+    }
+    let pump = |w: &mut ShipWorld, active| {
+        let yard = w.hull.workbench.as_mut().unwrap();
+        yard.blocks.iter_mut().find(|p| p.id == 40).unwrap().active = active;
+    };
+    pump(&mut w, false);
+    let net = FloodingNetwork::from_design(&w.hull, w.draft()).unwrap();
+    assert!(net.pumps.is_empty());
+    pump(&mut w, true);
+    let link = w.hull.workbench.as_mut().unwrap().links.last_mut().unwrap();
+    link.bilge.as_mut().unwrap().via_cm[1][1] = 520;
+    assert!(FloodingNetwork::from_design(&w.hull, w.draft()).is_err());
+}
+
+#[test]
+fn flooded_boiler_runs_bilge_on_residual_pressure_then_stops() {
+    let mut w = bilge_trial(76);
+    assert!(w.stoke(2));
+    w.body.orientation = nalgebra::UnitQuaternion::identity();
+    let grate = plant(&w).boilers[0].grates[0];
+    let net = w.flooding.as_mut().unwrap();
+    net.openings.clear();
+    net.inertial = false;
+    for c in &mut net.compartments {
+        if c.base_z <= grate.z && grate.z < c.base_z + c.height {
+            c.water = c.plan_area() * (grate.z + 0.30 - c.base_z).min(c.height);
+        }
+    }
+    let report = |w: &ShipWorld| w.flooding.as_ref().unwrap().pumps[0].bilge.unwrap();
+    for second in 1..=35 {
+        for _ in 0..120 {
+            w.tick_damage(DT);
+            w.tick_steam(DT);
+        }
+        let b = &plant(&w).boilers[0];
+        let d = report(&w);
+        assert!(b.wet && !b.lit && d.wet);
+        if second == 1 {
+            assert!(d.rate > 0. && d.consumed > 0.);
+        }
+    }
+    let end = report(&w);
+    assert_eq!(end.bar, 0.);
+    assert_eq!(end.rate, 0.);
+    w.tick_damage(DT);
+    w.tick_steam(DT);
+    assert_eq!(report(&w).consumed, end.consumed);
+    assert_eq!(report(&w).total, end.total);
+}

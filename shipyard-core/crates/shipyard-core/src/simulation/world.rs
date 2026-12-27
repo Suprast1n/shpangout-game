@@ -890,8 +890,14 @@ impl ShipWorld {
                     }
                 });
             }
-            // 3. Шаг затопления.
+            // 3. Резерв пара по текущему давлению. Списываем только фактическую откачку.
+            if let Some(plant) = &mut self.steam {
+                plant.supply_bilges(net, dt);
+            }
             net.step(dt);
+            if let Some(plant) = &mut self.steam {
+                plant.charge_bilges(net, dt);
+            }
         }
         // 4. Состояние корпуса: число пробитых отсеков + запас плавучести.
         self.update_hull_status();
@@ -1996,6 +2002,13 @@ impl ShipWorld {
                 h ^= v;
                 h = h.wrapping_mul(0x100000001b3);
             };
+            for p in &net.pumps {
+                if let Some(b) = &p.bilge {
+                    mix(p.on as u64);
+                    mix(b.total.to_bits());
+                    mix(b.consumed.to_bits());
+                }
+            }
             for c in &net.compartments {
                 mix(c.water.to_bits());
                 if c.smoke_kg > 0. {

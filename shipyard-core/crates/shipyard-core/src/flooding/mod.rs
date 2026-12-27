@@ -12,6 +12,8 @@
 //! * уровень моря один на судно (волновой профиль по длине — Фаза 4).
 
 mod air;
+mod bilge;
+pub use bilge::{bilge_flow, steam_per_m3, Bilge};
 mod build;
 mod doors;
 mod deck_flow;
@@ -468,6 +470,8 @@ pub struct Pump {
     /// Потребляемая мощность, Вт.
     pub power_w: f64,
     pub on: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bilge: Option<Bilge>,
 }
 
 impl Pump {
@@ -485,6 +489,7 @@ impl Pump {
             capacity_m3s,
             power_w,
             on: false,
+            bilge: None,
         }
     }
 }
@@ -973,6 +978,11 @@ impl FloodingNetwork {
                 return Err(CoreError::Invalid(
                     "насос ссылается на несуществующий отсек",
                 ));
+            }
+            if let Some(b) = &p.bilge {
+                if !self.spatial || p.to != Port::Sea || p.power_w != 0. || !b.valid() {
+                    return Err(CoreError::Invalid("неверная линия осушения"));
+                }
             }
             if !(p.capacity_m3s > 0.0 && p.capacity_m3s.is_finite() && p.power_w >= 0.0) {
                 return Err(CoreError::Invalid(

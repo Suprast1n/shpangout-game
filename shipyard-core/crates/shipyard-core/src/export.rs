@@ -203,6 +203,8 @@ pub struct OpeningDto {
 /// Насос графа затопления для консоли (ПАКЕТ 009).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PumpDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bilge: Option<crate::flooding::Bilge>,
     pub index: usize,
     pub name: String,
     /// Отсек, из которого качаем.
@@ -671,6 +673,7 @@ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> Floodi
             .iter()
             .enumerate()
             .map(|(i, p)| PumpDto {
+                bilge: p.bilge,
                 index: i,
                 name: p.name.clone(),
                 from: p.from,

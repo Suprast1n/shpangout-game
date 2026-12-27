@@ -604,10 +604,11 @@ func _ints(raw: Dictionary) -> Dictionary:
 	for l in d.links:
 		l.a = int(l.a)
 		l.b = int(l.b)
-		if l.has("pipe"):
-			l.pipe.diameter_mm=int(l.pipe.diameter_mm)
-			for i in l.pipe.via_cm.size():
-				l.pipe.via_cm[i]=Grid.array(Grid.xyz(l.pipe.via_cm[i]))
+		var line:Dictionary=l.get("pipe",l.get("bilge",{}))
+		if not line.is_empty():
+			line.diameter_mm=int(line.diameter_mm)
+			for i in line.via_cm.size():
+				line.via_cm[i]=Grid.array(Grid.xyz(line.via_cm[i]))
 	return d
 
 func load_data(hull: Dictionary, canonical: String, bridge) -> void:

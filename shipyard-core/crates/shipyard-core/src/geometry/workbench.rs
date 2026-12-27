@@ -167,6 +167,16 @@ pub struct Link {
     pub channel: Channel,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipe: Option<SteamPipe>,
+    /// Всасывающая линия парового насоса. Последняя точка — приёмник.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bilge: Option<BilgePipe>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BilgePipe {
+    pub via_cm: Vec<[i32; 3]>,
+    pub diameter_mm: u16,
+    pub open: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -347,6 +357,7 @@ impl Workbench {
         if self.blocks.iter().filter(|b| b.kind == Component::Propeller).count() > 32 {
             return Err(CoreError::Invalid("не более 32 гребных винтов на проект"));
         }
+        let mut suction = BTreeSet::new();
         let mut seen = BTreeSet::new();
         for l in &self.links {
             if l.a == l.b
@@ -358,6 +369,45 @@ impl Workbench {
                 return Err(CoreError::Invalid(
                     "несовместимые порты или повтор соединения",
                 ));
+            }
+            if let Some(pipe) = &l.bilge {
+                let (a, b) = (ids[&l.a], ids[&l.b]);
+                let (pump, boiler) = if a.kind == Component::Pump {
+                    (a, b)
+                } else {
+                    (b, a)
+                };
+                if l.channel != Channel::Steam
+                    || pump.kind != Component::Pump
+                    || boiler.kind != Component::Boiler
+                    || !suction.insert(pump.id)
+                    || self.links.iter().any(|other| {
+                        matches!(other.channel, Channel::Power | Channel::Fluid)
+                            && (other.a == pump.id || other.b == pump.id)
+                    })
+                {
+                    return Err(CoreError::Invalid(
+                        "для осушения нужен отдельный насос с подачей от одного котла",
+                    ));
+                }
+                if !(30..=250).contains(&pipe.diameter_mm) || !(1..=64).contains(&pipe.via_cm.len())
+                {
+                    return Err(CoreError::Invalid(
+                        "диаметр 30–250 мм, от 1 до 64 точек всасывающей трубы",
+                    ));
+                }
+                let mut last = pump.center();
+                for xyz in &pipe.via_cm {
+                    let pos = xyz.map(|v| f64::from(v) * GRID);
+                    if (0..3).any(|axis| {
+                        let lo = if axis == 2 { 0 } else { -self.bounds[axis] / 2 };
+                        xyz[axis] < lo || xyz[axis] > lo + self.bounds[axis]
+                    }) || (0..3).map(|k| (pos[k] - last[k]).powi(2)).sum::<f64>() < 0.00249999
+                    {
+                        return Err(CoreError::Invalid("проверьте границы верфи и шаг между точками всасывающей трубы (от 5 см)"));
+                    }
+                    last = pos;
+                }
             }
             if let Some(pipe) = &l.pipe {
                 let (a,b) = (ids[&l.a], ids[&l.b]);
@@ -665,6 +715,7 @@ mod tests {
         w.blocks[0].kind = Component::Pump;
         w.links.push(Link {
             pipe: None,
+            bilge: None,
             a: 1,
             b: 2,
             channel: Channel::Power,

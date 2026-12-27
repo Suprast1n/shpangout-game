@@ -13,6 +13,7 @@ var material := ShaderMaterial.new()
 var rebuilt := 0
 var glass := ShaderMaterial.new()
 var translucent := ShaderMaterial.new()
+var bilges:=preload("res://scripts/bench/bilge_mesh.gd").new()
 var pipes:=preload("res://scripts/bench/steam_pipes.gd").new()
 var rounded := preload("res://scripts/bench/steamer_fittings.gd").new()
 
@@ -74,6 +75,7 @@ void fragment() {
 	rounded.name="RoundedDeckFittings"
 	add_child(rounded)
 	add_child(pipes)
+	add_child(bilges)
 
 func xray(on: bool) -> void:
 	for key in meshes:
@@ -88,6 +90,7 @@ func inspect_shell(layer: Material) -> void:
 
 func sync(blocks: Array, cut: Vector3i, shell_ids := {}, connections:Array=[]) -> void:
 	pipes.rebuild(blocks,connections,cut)
+	bilges.rebuild(blocks,connections,cut)
 	var buckets := {}
 	var shear := {}
 	var moving := {}

@@ -108,7 +108,9 @@ impl SteamPlant {
                 let thermal = CP * b.water + 0.46 * b.volume * 35.;
                 let flash = thermal * (b.temp - 100.).max(0.) / LATENT;
                 let usable = (b.water - 0.20 * b.volume * 70.).max(0.);
-                let rate = (b.volume * 0.014 * (l.upstream / 9.).clamp(0., 1.))
+                // Вода и тепло на осушение уже списаны. Уменьшаем только лимит подачи.
+                let rate = (b.volume * 0.014 * (l.upstream / 9.).clamp(0., 1.) - b.aux_rate)
+                    .max(0.)
                     .min(usable.min(flash) / dt);
                 let work = work_kj(b.temp);
                 port.bar = l.upstream;

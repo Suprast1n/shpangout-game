@@ -47,9 +47,9 @@ static func paste(data: Dictionary, fragment: Dictionary, at: Vector3i) -> Array
 		var link:Dictionary=l.duplicate(true)
 		link.a=ids[int(l.a)]
 		link.b=ids[int(l.b)]
-		if link.has("pipe"):
-			for i in link.pipe.via_cm.size():
-				link.pipe.via_cm[i]=Grid.array(Grid.xyz(link.pipe.via_cm[i])+shift)
+		var line:Dictionary=link.get("pipe",link.get("bilge",{}))
+		for i in line.get("via_cm",[]).size():
+			line.via_cm[i]=Grid.array(Grid.xyz(line.via_cm[i])+shift)
 		data.links.append(link)
 	return ids.values()
 
@@ -62,8 +62,9 @@ static func transform(blocks: Array, axis: int, flip: bool, links:Array=[]) -> v
 	if not links.is_empty():
 		var ids:=blocks.map(func(b):return int(b.id))
 		for link in links:
-			if not link.has("pipe") or link.a not in ids or link.b not in ids: continue
-			for point in link.pipe.via_cm:
+			if link.a not in ids or link.b not in ids: continue
+			var line:Dictionary=link.get("pipe",link.get("bilge",{}))
+			for point in line.get("via_cm",[]):
 				var previous:int=point[axis_a]
 				point[axis_a]=int(box.position[axis_a]+box.end[axis_b])-point[axis_b]
 				if not flip: point[axis_b]=int(box.position[axis_b]-box.position[axis_a])+previous

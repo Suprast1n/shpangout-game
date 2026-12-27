@@ -49,10 +49,11 @@ const LINER_LESSON := "Учебный лайнер с чертежом"
 const LEGACY_LINER_LESSON := "Лайнер · по чертежу"
 const LINER_SECTION := 48
 var liner_guide := preload("res://scripts/liner_lesson.gd").new()
+const BILGE_SAMPLE := "Ладога · осушение"
 const STEAM_SAMPLE := "Ладога · паровая проба"
 const SAMPLE := "Ладога · 48 м"
 var yard := preload("res://scripts/bench/yard.gd").new()
-const BUILDS := {STEAM_SAMPLE:"steam_trial",SAMPLE:"ladoga","Грузовой пароход · 136 м":"cargo_steamer","Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Палубы · проба":"deck_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors", LINER_LESSON:"liner_lesson"}
+const BUILDS := {STEAM_SAMPLE:"steam_trial",BILGE_SAMPLE:"bilge_trial",SAMPLE:"ladoga","Грузовой пароход · 136 м":"cargo_steamer","Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Палубы · проба":"deck_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors", LINER_LESSON:"liner_lesson"}
 var plan := preload("res://scripts/interior_plan.gd").new()
 var hull_controls: Array[Control] = []
 const UNDO_CAP := 100
@@ -173,10 +174,10 @@ func _build_ui() -> void:
 	_preset_menu.hide()
 	var fresh:=MenuButton.new()
 	fresh.text="Создать  ▾"
-	fresh.get_popup().add_item("Пустой стапель")
-	fresh.get_popup().add_item(SAMPLE)
-	fresh.get_popup().add_item(STEAM_SAMPLE)
-	fresh.get_popup().id_pressed.connect(func(i): _replace_project(["Пустой стапель",SAMPLE,STEAM_SAMPLE][i]))
+	var samples := ["Пустой стапель", SAMPLE, STEAM_SAMPLE, BILGE_SAMPLE]
+	for title in samples:
+		fresh.get_popup().add_item(title)
+	fresh.get_popup().id_pressed.connect(func(i): _replace_project(samples[i]))
 	bar.add_child(fresh)
 	bar.add_child(VSeparator.new())
 	for m in ["Сечение", "Бок", "Полуширота", "Интерьер", "3D"]:
@@ -484,7 +485,7 @@ func _replace_project(title: String) -> void:
 	confirm.confirmed.connect(func():
 		if load_preset(title):
 			_set_mode(4)
-			yard.open_page(0))
+			yard.open_page(5 if title == BILGE_SAMPLE else 0))
 	confirm.visibility_changed.connect(func():
 		if not confirm.visible:
 			confirm.queue_free())

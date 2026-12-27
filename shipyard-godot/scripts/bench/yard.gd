@@ -35,6 +35,7 @@ const STEEL=["pillar","beam","girder","keel","webframe"]
 const Plant=preload("res://scripts/bench/plant.gd")
 var plant_tool:Plant
 var pipe_edit:=false
+var bilge_mode:=false
 var pipe_tool
 var plant_edit:=false
 const PIPE_PARTS=["boiler","steamengine","condenser","pump","shaft","propeller"]
@@ -495,7 +496,8 @@ func _rebuild():
 			_note("Стойки можно поставить и в разделе «Набор» по номеру рамы.")
 		5:
 			if pipe_edit:
-				pipe_tool=preload("res://scripts/bench/pipe_tool.gd").new()
+				if bilge_mode: pipe_tool=preload("res://scripts/bench/bilge_tool.gd").new()
+				else: pipe_tool=preload("res://scripts/bench/pipe_tool.gd").new()
 				pipe_tool.setup(self)
 				return
 			if plant_edit:
@@ -504,6 +506,7 @@ func _rebuild():
 				return
 			_button(form,"Котельная и фундаменты…",_show_plant.bind(true),true)
 			_button(form,"Паропроводы…",_show_pipes.bind(true))
+			_button(form,"Осушение трюма…",_show_pipes.bind(true,true))
 			_catalogue(ENGINE,_inner_height())
 			_pipes()
 		6:
@@ -524,7 +527,8 @@ func _can_curve() -> bool:
 	var h: Dictionary=e.hull
 	return h.has("lofted_shell") and h.frames.size()>=3 and h.frames[0].section.size()==(11<<int(h.get("lofted_refinements",0)))
 
-func _show_pipes(on:bool):
+func _show_pipes(on:bool,bilge:=false):
+	bilge_mode=bilge
 	pipe_edit=on
 	active_id=-1
 	b.ids.clear()

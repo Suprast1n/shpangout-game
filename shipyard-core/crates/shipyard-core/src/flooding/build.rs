@@ -7,10 +7,10 @@ use crate::{
 };
 
 #[derive(Clone, Copy)]
-struct Layer {
-    bottom: f64,
-    top: f64,
-    port: Port,
+pub(super) struct Layer {
+    pub(super) bottom: f64,
+    pub(super) top: f64,
+    pub(super) port: Port,
     decks_here: u16,
     above_deck: u16,
 }
@@ -521,6 +521,7 @@ impl FloodingNetwork {
                 net.openings[k].xy = Some([x, y]);
             }
         }
+        net.install_bilges(hull, &xs, &ys, &columns)?;
         net.weather_decks(hull)?;
         // Сплошной плот без внутренних пустот не требует гидравлической сети.
         if !(hull.block_hull && net.compartments.is_empty()) {
