@@ -150,9 +150,20 @@ pub struct InstalledDrive {
     pub pitch_ratio: f64,
     pub blades: u8,
     pub left_hand: bool,
+    /// Визуальная фаза, рад. Восстанавливается повтором, на силы не влияет.
+    pub angle: f64,
 }
 
 impl InstalledDrive {
+    /// Интегрируем обороты между соседними тиками, включая торможение и реверс.
+    pub fn advance(&mut self, setting: f64, dt: f64) {
+        let before = self.propeller.rps;
+        self.propeller.advance(setting * self.propeller.max_thrust, dt);
+        let turn = PI * (before + self.propeller.rps) * dt;
+        self.angle = (self.angle + if self.left_hand { -turn } else { turn })
+            .rem_euclid(2. * PI);
+    }
+
     pub fn from_hull(hull: &Hull, rho: f64, nominal_n: f64) -> Option<Vec<Self>> {
         use crate::geometry::{Component, GRID};
         let bench = hull.workbench.as_ref()?;
@@ -177,6 +188,7 @@ impl InstalledDrive {
                 pitch_ratio: (f64::from(settings.pitch_cm) / f64::from(settings.diameter_cm) / 0.85).clamp(0.35, 2.4),
                 blades: settings.blades,
                 left_hand: settings.left_hand,
+                angle: 0.,
             }
         }).collect();
         drives.sort_by_key(|d| d.id);

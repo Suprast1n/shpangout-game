@@ -810,6 +810,23 @@ impl ShipSim {
         result
     }
 
+    /// Лёгкий снимок для анимации, без повторного расчёта упора.
+    #[func]
+    fn drive_motion(&self) -> PackedFloat64Array {
+        let mut result = PackedFloat64Array::new();
+        if let Some(drives) = self.world.as_ref().filter(|w| w.debris.is_none())
+            .and_then(|w| w.installed_drives.as_ref())
+        {
+            for d in drives {
+                for v in [f64::from(d.id), d.shaft_id.map_or(-1., f64::from), d.angle,
+                    d.propeller.rps * 60. * if d.left_hand { -1. } else { 1. }] {
+                    result.push(v);
+                }
+            }
+        }
+        result
+    }
+
     #[func]
     fn steam_report(&self) -> GString {
         let Some(p) = self.world.as_ref().filter(|w| w.debris.is_none()).and_then(|w|w.steam.as_ref()) else {

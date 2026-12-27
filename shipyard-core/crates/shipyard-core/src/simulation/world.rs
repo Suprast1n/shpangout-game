@@ -1591,7 +1591,7 @@ impl ShipWorld {
                     order
                 };
                 let setting = self.steam.as_ref().map_or(setting, |p| p.lever(i));
-                drive.propeller.advance(setting * drive.propeller.max_thrust, dt);
+                drive.advance(setting, dt);
             }
             if let Some(drives) = &self.installed_drives {
                 for drive in drives.iter().filter(|d| d.shaft_id.is_some()) {

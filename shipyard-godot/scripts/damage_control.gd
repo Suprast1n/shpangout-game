@@ -169,6 +169,8 @@ func _ready() -> void:
 		onboard.span_layout=spans.layout
 		onboard.span_model=spans
 		blocks.sync(design.workbench.blocks,Vector3i(2147483647,2147483647,2147483647),inside.shell_ids)
+		blocks.rounded.connect_shafts(design.workbench.get("links",[]))
+		blocks.sync_drives(ship.drive_motion())
 	var decks := preload("res://scripts/deck_surface.gd").new()
 	decks.name="ProfiledDecks"
 	hull.add_child(decks)
@@ -713,8 +715,6 @@ func _process(delta: float) -> void:
 	if passing.menu.visible:
 		passing.update()
 	_sync_prop_foam()
-	if ship.can_process() and not blocks.drives.is_empty():
-		blocks.spin_drives(ship.installed_drive_report(),delta)
 	if river_camera and river_camera.current:
 		_aim_river_camera()
 	if vessel_lights:
@@ -738,6 +738,8 @@ func _process(delta: float) -> void:
 		skip_ticks-=ship.advance_ticks_budgeted(mini(skip_ticks,240),5000)
 		if skip_ticks==0:
 			_update_hud()
+	if not blocks.drives.is_empty():
+		blocks.sync_drives(ship.drive_motion())
 	if not ship.coupled_water():
 		_sync_bow_wave()
 	# Fast-forward advances the visible hull inside this callback. Bind the

@@ -485,7 +485,18 @@ fn main() {
             max_rps: 2., rps: 2.,
         };
         let drive = InstalledDrive { id: 2, shaft_id:Some(1), channel:1, axis:Vec3::x(),
-            propeller, pitch_ratio:1.0,blades:4,left_hand:false };
+            propeller, pitch_ratio:1.0,blades:4,left_hand:false,angle:0. };
+        // Равномерный разгон с 0 до 1 об/с за секунду, затем выбег до 0 за 0,625 с.
+        let mut rotor = drive;
+        rotor.propeller.rps = 0.;
+        rotor.propeller.max_rps = 4.;
+        for _ in 0..120 { rotor.advance(1., 1./120.); }
+        add("Движители", "Фаза при разгоне", "рад", rotor.angle, std::f64::consts::PI, 1e-10);
+        for _ in 0..75 { rotor.advance(0., 1./120.); }
+        add("Движители", "Фаза после торможения", "рад", rotor.angle, 1.625*std::f64::consts::PI, 1e-10);
+        rotor.left_hand = true;
+        for _ in 0..60 { rotor.advance(1., 1./120.); }
+        add("Движители", "Винт левого вращения", "рад", rotor.angle, 1.375*std::f64::consts::PI, 1e-10);
         let plane=WaterPlane::upright(3.);
         let load = drive.sample(0.,1025.,&plane);
         // Симметричное перо D=2, n=2; плечо до ДП ровно 2 м.

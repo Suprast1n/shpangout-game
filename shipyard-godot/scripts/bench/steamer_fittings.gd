@@ -4,6 +4,22 @@ var current: Array = []
 var mats: Dictionary = {}
 var counts: Dictionary = {}
 var grates:Dictionary={}
+var engines:Dictionary={}
+var couplings:Dictionary={}
+
+func connect_shafts(links:Array):
+	couplings.clear()
+	for link in links:
+		if link.channel!="torque": continue
+		var engine:=int(link.a)
+		var axle:=int(link.b)
+		if engines.has(axle):
+			engine=int(link.b)
+			axle=int(link.a)
+		if not engines.has(engine): continue
+		if not couplings.has(axle): couplings[axle]=[]
+		couplings[axle].append(engine)
+
 
 func set_fire(id:int,lit:bool):
 	for door in grates.get(id,[]):
@@ -70,6 +86,8 @@ func rebuild(blocks: Array) -> void:
 		child.queue_free()
 	counts.clear()
 	grates.clear()
+	engines.clear()
+	couplings.clear()
 	var mast_tops: Array[Vector3] = []
 	for b in blocks:
 		var appearance: String=b.get("decor_profile",b.kind)
@@ -86,7 +104,14 @@ func rebuild(blocks: Array) -> void:
 				_bunker(base,size,color,b.get("coal_pct",0)*0.01,b.get("gauge_mm",6)*0.001)
 			"stack","uptake":
 				_flue(base,size,color,appearance=="stack")
-			"boiler","condenser","steamengine":
+			"steamengine":
+				var machine:=preload("res://scripts/bench/steam_engine.gd").new()
+				add_child(machine)
+				machine.position=base
+				machine.build(size)
+				engines[int(b.id)]=machine
+				machine.enabled=b.get("active",true)
+			"boiler","condenser":
 				_plant(appearance,base,size,int(b.id))
 			"roof":
 				_box(base+Vector3.UP*size.y*0.5,size,color)
@@ -154,22 +179,6 @@ func _plant(kind: String, p: Vector3, s: Vector3, id:int) -> void:
 	var length := s.x
 	var w := s.z
 	_box(p+Vector3.UP*h*0.045,Vector3(length,h*0.09,w),dark)
-	if kind=="steamengine":
-		# Три цилиндра с растущим диаметром, направляющие и общий вал.
-		var shaft:=p+Vector3.UP*h*0.21
-		_tube(shaft-Vector3.RIGHT*length*0.5,shaft+Vector3.RIGHT*length*0.5,w*0.057,w*0.057,steel,true)
-		for i in 3:
-			var v:=p+Vector3.RIGHT*(i-1)*length*0.32
-			var r:=minf(length*0.146,w*0.405)*(0.62+0.19*i)
-			for side in [-1,1]:
-				_tube(v+Vector3(0,h*0.1,side*w*0.42),v+Vector3(0,h*0.72,side*r*0.71),w*0.062,w*0.04,cast,true)
-			_tube(v+Vector3.UP*h*0.2,v+Vector3.UP*h*0.7,w*0.034,w*0.034,steel,true)
-			_tube(v+Vector3.UP*h*0.65,v+Vector3.UP*h*0.96,r,r,cast,true,24)
-			for z in [0.64,0.94]:
-				_tube(v+Vector3.UP*h*z,v+Vector3.UP*h*(z+0.04),r*1.06,r*1.06,brass,true,24)
-			var crank:=v+Vector3.UP*h*0.21
-			_tube(crank-Vector3.RIGHT*0.05*length,crank+Vector3.RIGHT*0.05*length,r*0.55,r*0.55,brass,true)
-		return
 	var radius:=minf(h*0.405,w*0.47)
 	var axis:=p+Vector3.UP*(radius+h*0.10)
 	var end:=Vector3.RIGHT*length*0.46

@@ -10,6 +10,8 @@ var hard:=Button.new()
 var stop:=Button.new()
 var summary:=Label.new()
 var gauges:=Label.new()
+var inspect:=Button.new()
+var viewer
 
 func setup(source:Node,blocks:Node):
 	ship=source
@@ -32,7 +34,20 @@ func setup(source:Node,blocks:Node):
 	_action(row,hard,"Форсаж",3,"Полная подача угля. Избыток пара уйдёт через клапан вместе с запасом воды.")
 	_action(row,stop,"Погасить",0,"Закрыть подачу угля. Запас пара продолжит питать машину.")
 	_action(details,quick,"Начать под парами · 180 °C",2,"Однократный выбор прогретой установки до первого розжига.")
+	if not model.rounded.engines.is_empty():
+		inspect.text="Осмотреть машину"
+		inspect.focus_mode=Control.FOCUS_NONE
+		inspect.pressed.connect(_inspect)
+		details.add_child(inspect)
+	else:
+		inspect.free()
 	refresh()
+
+func _inspect():
+	if is_instance_valid(viewer): return
+	viewer=preload("res://scripts/engine_view.gd").new()
+	add_child(viewer)
+	viewer.setup(model.rounded.engines)
 
 func _action(row:Container,button:Button,title:String,mode:int,hint:String):
 	button.text=title
@@ -48,7 +63,9 @@ func _action(row:Container,button:Button,title:String,mode:int,hint:String):
 func refresh():
 	var state:Dictionary=JSON.parse_string(ship.steam_report())
 	visible=not state.is_empty()
-	if not visible:return
+	if not visible:
+		if is_instance_valid(viewer): viewer.queue_free()
+		return
 	var lines:=PackedStringArray()
 	var flow:=0.
 	var feed:=0.

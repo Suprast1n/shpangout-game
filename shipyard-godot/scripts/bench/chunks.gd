@@ -223,17 +223,23 @@ func _add_drive(id: int, b: Dictionary) -> void:
 	root.add_child(part)
 	drives[id]={"root":root,"part":part,"data":b.duplicate(true)}
 
-func spin_drives(report: PackedFloat64Array, elapsed: float) -> void:
+func sync_drives(motion: PackedFloat64Array) -> void:
 	var spun := {}
-	for offset in range(0,report.size(),5):
-		var id:=int(report[offset])
-		var shaft:=int(report[offset+1])
-		var angle:=report[offset+2]*TAU/60.0*elapsed
+	for offset in range(0,motion.size(),4):
+		var id:=int(motion[offset])
+		var shaft:=int(motion[offset+1])
+		var angle:=motion[offset+2]
 		if drives.has(id):
-			drives[id].part.rotate_x(angle)
-		if drives.has(shaft) and not spun.has(shaft):
-			drives[shaft].part.rotate_x(angle)
-			spun[shaft]=true
+			drives[id].part.rotation.x=angle
+		if shaft<0 or spun.has(shaft): continue
+		if drives.has(shaft):
+			drives[shaft].part.rotation.x=angle
+		spun[shaft]=true
+		for engine in rounded.couplings.get(shaft,[]):
+			var machine=rounded.engines[engine]
+			if machine.enabled and not spun.has(engine):
+				machine.pose(angle,motion[offset+3])
+				spun[engine]=true
 
 # Единица 0,5 мм позволяет центрировать и нечётную толщину стенки.
 # Сначала строим профиль целиком, затем отсекаем его видимые части.
