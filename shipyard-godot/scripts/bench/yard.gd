@@ -161,6 +161,7 @@ func setup(editor) -> void:
 	caption.add_theme_color_override("font_color",GOLD)
 	caption.add_theme_font_size_override("font_size",19)
 	caption.clip_text=true
+	caption.text_overrun_behavior=TextServer.OVERRUN_TRIM_ELLIPSIS
 	manual_panel=b.groups["Свободный каркас"]
 	manual_panel.reparent(inspector)
 	manual_panel.hide()
@@ -247,6 +248,7 @@ func sync():
 		selected_run=-1
 		active_id=-1
 	caption.text=e.hull.name
+	caption.tooltip_text=e.hull.name
 	if e.hull.frames.is_empty(): page=0
 	for i in tabs.size():
 		tabs[i].disabled=i>0 and e.hull.frames.is_empty()

@@ -13,7 +13,9 @@
 
 mod air;
 mod bilge;
+mod manifold;
 pub use bilge::{bilge_flow, steam_per_m3, Bilge};
+pub use manifold::{suction_head, Intake};
 mod build;
 mod doors;
 mod deck_flow;
@@ -472,6 +474,8 @@ pub struct Pump {
     pub on: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bilge: Option<Bilge>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub intakes: Vec<Intake>,
 }
 
 impl Pump {
@@ -490,6 +494,7 @@ impl Pump {
             power_w,
             on: false,
             bilge: None,
+            intakes: Vec::new(),
         }
     }
 }
@@ -978,6 +983,12 @@ impl FloodingNetwork {
                 return Err(CoreError::Invalid(
                     "насос ссылается на несуществующий отсек",
                 ));
+            }
+            if p.bilge.and_then(|b| b.junction_cm).is_some() != !p.intakes.is_empty()
+                || p.intakes.len() > 16
+                || p.intakes.iter().any(|t| !t.valid(n))
+            {
+                return Err(CoreError::Invalid("неверная ветвь осушения"));
             }
             if let Some(b) = &p.bilge {
                 if !self.spatial || p.to != Port::Sea || p.power_w != 0. || !b.valid() {

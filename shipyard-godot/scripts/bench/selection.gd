@@ -23,6 +23,13 @@ static func remove(data: Dictionary, ids: Array) -> void:
 		data.spans=data.spans.filter(func(s):return int(s.a) not in ids and int(s.b) not in ids)
 	data.links = data.links.filter(func(l):return int(l.a) not in ids and int(l.b) not in ids)
 
+static func _points(line:Dictionary)->Array:
+	var pts:Array=line.get("via_cm",[]).duplicate()
+	if line.has("manifold"):
+		pts.append(line.manifold.junction_cm)
+		for branch in line.manifold.get("branches",[]): pts.append_array(branch.via_cm)
+	return pts
+
 static func paste(data: Dictionary, fragment: Dictionary, at: Vector3i) -> Array:
 	var shift := at - Vector3i(bounds(fragment.blocks).position)
 	var ids := {}
@@ -48,8 +55,8 @@ static func paste(data: Dictionary, fragment: Dictionary, at: Vector3i) -> Array
 		link.a=ids[int(l.a)]
 		link.b=ids[int(l.b)]
 		var line:Dictionary=link.get("pipe",link.get("bilge",{}))
-		for i in line.get("via_cm",[]).size():
-			line.via_cm[i]=Grid.array(Grid.xyz(line.via_cm[i])+shift)
+		for point in _points(line):
+			for i in 3: point[i]+=shift[i]
 		data.links.append(link)
 	return ids.values()
 
@@ -64,7 +71,7 @@ static func transform(blocks: Array, axis: int, flip: bool, links:Array=[]) -> v
 		for link in links:
 			if link.a not in ids or link.b not in ids: continue
 			var line:Dictionary=link.get("pipe",link.get("bilge",{}))
-			for point in line.get("via_cm",[]):
+			for point in _points(line):
 				var previous:int=point[axis_a]
 				point[axis_a]=int(box.position[axis_a]+box.end[axis_b])-point[axis_b]
 				if not flip: point[axis_b]=int(box.position[axis_b]-box.position[axis_a])+previous

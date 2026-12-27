@@ -205,7 +205,7 @@ impl FloodingNetwork {
     }
 
     /// Перенос объёма с ограничением по донору и приёмнику. Возвращает перенесённый объём.
-    fn transfer(&mut self, a: Port, b: Port, mut dv: f64, z: f64, at: Vec3) -> f64 {
+    pub(super) fn transfer(&mut self, a: Port, b: Port, mut dv: f64, z: f64, at: Vec3) -> f64 {
         if dv > 0.0 {
             dv = dv
                 .min(self.donor_available(a, z, at))
@@ -368,7 +368,7 @@ impl FloodingNetwork {
             self.update_door_strain();
         }
         self.cache_vents();
-        self.size_bilges();
+        let manifolds = self.size_bilges();
         let mut grid = super::shallow::Grid::new(self, dt);
         let mut overflow_paths = None;
         let mut max_q: f64 = 0.0;
@@ -480,7 +480,11 @@ impl FloodingNetwork {
             }
             // 3. Насосы.
             for k in 0..self.pumps.len() {
-                let p = self.pumps[k].clone();
+                if !self.pumps[k].intakes.is_empty() {
+                    self.draw_intakes(k, h);
+                    continue;
+                }
+                let p = &self.pumps[k];
                 if !p.on {
                     continue;
                 }
@@ -509,9 +513,11 @@ impl FloodingNetwork {
                 } else {
                     self.compartments[p.from].base_z
                 };
-                let moved = self.transfer(from, p.to, cap * h, z, Vec3::zeros());
-                self.energy_j += p.power_w * power_factor * h;
-                if p.to == Port::Sea {
+                let power_w = p.power_w;
+                let to = p.to;
+                let moved = self.transfer(from, to, cap * h, z, Vec3::zeros());
+                self.energy_j += power_w * power_factor * h;
+                if to == Port::Sea {
                     self.balance.pumped += moved;
                 }
             }
@@ -566,6 +572,7 @@ impl FloodingNetwork {
             }
         }
 
+        self.finish_manifolds(&manifolds, dt);
         self.vent_cache.clear();
         self.edge_slosh(dt);
         // 5. Инварианты и события заполнения.

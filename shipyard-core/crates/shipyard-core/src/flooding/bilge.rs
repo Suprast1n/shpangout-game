@@ -25,12 +25,14 @@ pub fn steam_per_m3(rho: f64) -> f64 {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bilge {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub junction_cm: Option<[i32; 3]>,
     pub boiler: u32,
     pub pump: u32,
     pub intake: [f64; 3],
-    outlet: [f64; 3],
-    diameter: f64,
-    length: f64,
+    pub(super) outlet: [f64; 3],
+    pub(super) diameter: f64,
+    pub(super) length: f64,
     bends: usize,
     #[serde(skip)]
     pub(crate) budget: f64,
@@ -72,9 +74,11 @@ impl FloodingNetwork {
         let Some(w) = &hull.workbench else {
             return Ok(());
         };
-        let invalid = CoreError::Invalid(
-            "приёмник осушения должен находиться внутри корпуса в свободном объёме",
-        );
+        let invalid = || {
+            CoreError::Invalid(
+                "приёмник осушения должен находиться внутри корпуса в свободном объёме",
+            )
+        };
         for l in &w.links {
             let Some(pipe) = &l.bilge else { continue };
             let Some(pump) = w
@@ -82,43 +86,72 @@ impl FloodingNetwork {
                 .iter()
                 .find(|p| p.kind == Component::Pump && (p.id == l.a || p.id == l.b))
             else {
-                return Err(invalid);
+                return Err(invalid());
             };
             if !pump.active {
                 continue;
             }
             let boiler = if pump.id == l.a { l.b } else { l.a };
-            let mut path = vec![Vec3::from(pump.center())];
-            path.extend(
-                pipe.via_cm
+            let locate = |at: Vec3| -> Result<usize> {
+                if !hull.block_hull
+                    && !hull
+                        .deck_horizontal_span(at.x, at.z)
+                        .is_some_and(|(lo, hi)| lo < at.y && at.y < hi)
+                {
+                    return Err(invalid());
+                }
+                // Используем исходные границы столбцов, а не среднюю ширину криволинейного отсека.
+                let cell = |v: &[f64], s: f64| v.windows(2).position(|r| r[0] <= s && s < r[1]);
+                let (Some(i), Some(j)) = (cell(xs, at.x), cell(ys, at.y)) else {
+                    return Err(invalid());
+                };
+                let Some(Layer {
+                    port: Port::Compartment(from),
+                    ..
+                }) = columns[i * (ys.len() - 1) + j]
                     .iter()
-                    .map(|p| Vec3::from(p.map(f64::from)) * 0.01),
+                    .find(|c| c.bottom <= at.z && at.z < c.top)
+                else {
+                    return Err(invalid());
+                };
+                Ok(*from)
+            };
+            let mut path = vec![Vec3::from(pump.center())];
+            let at = Vec3::from(pipe.via_cm.last().ok_or_else(invalid)?.map(f64::from)) * 0.01;
+            let mut p = Pump::new(
+                format!("Осушение №{}", pump.id),
+                locate(at)?,
+                Port::Sea,
+                0.08,
+                0.,
             );
-            let at = path[path.len() - 1];
-            if !hull.block_hull
-                && !hull
-                    .deck_horizontal_span(at.x, at.z)
-                    .is_some_and(|(lo, hi)| lo < at.y && at.y < hi)
-            {
-                return Err(invalid);
+            let junction_cm = pipe.manifold.as_ref().map(|m| m.junction_cm);
+            if let Some(m) = &pipe.manifold {
+                let junction = Vec3::from(m.junction_cm.map(f64::from)) * 0.01;
+                path.push(junction);
+                let mut add = |via: &[[i32; 3]], diameter: u16, open: bool| -> Result<()> {
+                    let points: Vec<_> = std::iter::once(junction)
+                        .chain(via.iter().map(|p| Vec3::from(p.map(f64::from)) * 0.01))
+                        .collect();
+                    let at = points[points.len() - 1];
+                    p.intakes
+                        .push(super::Intake::new(locate(at)?, &points, diameter, open));
+                    Ok(())
+                };
+                add(&pipe.via_cm, pipe.diameter_mm, m.open)?;
+                for t in &m.branches {
+                    add(&t.via_cm, t.diameter_mm, t.open)?;
+                }
+            } else {
+                path.extend(
+                    pipe.via_cm
+                        .iter()
+                        .map(|p| Vec3::from(p.map(f64::from)) * 0.01),
+                );
             }
-            // Используем исходные границы столбцов, а не среднюю ширину криволинейного отсека.
-            let cell = |v: &[f64], s: f64| v.windows(2).position(|r| r[0] <= s && s < r[1]);
-            let (Some(i), Some(j)) = (cell(xs, at.x), cell(ys, at.y)) else {
-                return Err(invalid);
-            };
-            let Some(Layer {
-                port: Port::Compartment(from),
-                ..
-            }) = columns[i * (ys.len() - 1) + j]
-                .iter()
-                .find(|c| c.bottom <= at.z && at.z < c.top)
-            else {
-                return Err(invalid);
-            };
-            let mut p = Pump::new(format!("Осушение №{}", pump.id), *from, Port::Sea, 0.08, 0.);
             p.on = pipe.open;
             p.bilge = Some(Bilge {
+                junction_cm,
                 boiler,
                 pump: pump.id,
                 intake: at.into(),
@@ -142,11 +175,17 @@ impl FloodingNetwork {
         Ok(())
     }
 
-    pub(super) fn size_bilges(&mut self) {
+    pub(super) fn size_bilges(&mut self) -> super::manifold::Groups {
         for k in 0..self.pumps.len() {
             let p = &self.pumps[k];
             let Some(mut b) = p.bilge else { continue };
             b.moved = 0.;
+            if b.junction_cm.is_some() {
+                b.rate = 0.;
+                b.wet = false;
+                self.pumps[k].bilge = Some(b);
+                continue;
+            }
             let at = Vec3::from(b.intake);
             let level = self.level_at(p.from, at);
             b.wet = self.compartments[p.from].water > 0. && level > self.up.dot(&at);
@@ -158,6 +197,7 @@ impl FloodingNetwork {
             };
             self.pumps[k].bilge = Some(b);
         }
+        let groups = self.prepare_manifolds();
         // Все приёмники одного котла делят один резерв пропорционально запросу.
         let mut demand = std::collections::BTreeMap::new();
         for b in self
@@ -176,5 +216,7 @@ impl FloodingNetwork {
         {
             b.rate *= (b.budget / demand[&b.boiler]).min(1.);
         }
+        self.limit_manifolds(&groups);
+        groups
     }
 }

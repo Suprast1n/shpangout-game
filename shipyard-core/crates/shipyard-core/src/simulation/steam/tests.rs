@@ -487,6 +487,7 @@ fn bilge_trial(z: i32) -> ShipWorld {
         channel: Channel::Steam,
         pipe: None,
         bilge: Some(BilgePipe {
+            manifold: None,
             via_cm: vec![[-250, -250, 110], [-250, -250, z]],
             diameter_mm: 120,
             open: true,
@@ -628,4 +629,112 @@ fn flooded_boiler_runs_bilge_on_residual_pressure_then_stops() {
     w.tick_steam(DT);
     assert_eq!(report(&w).consumed, end.consumed);
     assert_eq!(report(&w).total, end.total);
+}
+
+fn manifold_trial() -> ShipWorld {
+    let h = Hull::from_json(include_str!(
+        "../../../../../../shipyard-godot/blueprints/bilge_main.json"
+    ))
+    .unwrap();
+    let (st, mp) = design_float(&h).unwrap();
+    let rule = crate::hydrostatics::IntegrationRule::for_stations(&h.stations());
+    let mut w = ShipWorld::from_float_state(h, mp, RHO_SEAWATER, DT, rule, st);
+    w.enable_installed_drives();
+    w.enable_steam();
+    w.body.orientation = nalgebra::UnitQuaternion::identity();
+    let mut net = FloodingNetwork::from_design(&w.hull, w.draft()).unwrap();
+    assert_eq!(net.pumps.len(), 2);
+    assert_ne!(net.pumps[0].from, net.pumps[1].from);
+    net.inertial = false;
+    net.openings.clear();
+    for p in &net.pumps {
+        let c = &mut net.compartments[p.from];
+        c.water = c.plan_area() * 0.16;
+    }
+    w.flooding = Some(net);
+    assert!(w.stoke(2));
+    w
+}
+
+#[test]
+fn manifold_reserve_draws_through_idle_pump_branch() {
+    use crate::simulation::Order;
+    let mut w = manifold_trial();
+    let switch = |index, open| Order::SetIntake {
+        index,
+        branch: 0,
+        open,
+    };
+    assert!(w.queue_order(switch(2, true), 1.).is_err());
+    assert_eq!(switch(0, true).default_delay_s(), 5.);
+    for stage in 0..5 {
+        let n = w.flooding.as_mut().unwrap();
+        switch(0, stage == 0 || stage >= 3).apply(n).unwrap();
+        switch(1, stage == 1 || stage == 4).apply(n).unwrap();
+        n.pumps[1].on = stage >= 3;
+        if stage == 3 {
+            w.steam.as_mut().unwrap().boilers[0].temp = 80.;
+        }
+        let start = n.total_water();
+        w.tick_damage(DT);
+        w.tick_steam(DT);
+        let n = w.flooding.as_ref().unwrap();
+        let a = n.pumps[0].intakes[0];
+        let b = n.pumps[1].intakes[0];
+        let x = n.pumps[0].bilge.unwrap();
+        let y = n.pumps[1].bilge.unwrap();
+        assert_eq!(a.rate > 0., a.open);
+        assert_eq!(b.rate > 0., b.open);
+        assert_eq!(x.rate > 0., stage < 2);
+        assert_eq!(y.rate > 0., stage >= 3);
+        assert!((x.rate + y.rate - a.rate - b.rate).abs() < 1e-10);
+        assert!((x.total + y.total - a.total - b.total).abs() < 1e-10);
+        assert!((start - n.total_water() - (x.rate + y.rate) * DT).abs() < 1e-10);
+        assert!(n.balance.residual().abs() < 1e-10);
+        assert!(
+            (x.consumed + y.consumed - (a.total + b.total) * crate::flooding::steam_per_m3(n.rho))
+                .abs()
+                < 1e-10
+        );
+    }
+}
+
+#[test]
+fn manifold_many_intakes_one_pump_no_crossflow_or_shared_power_gain() {
+    use crate::geometry::SuctionBranch;
+    let mut w = manifold_trial();
+    let yard = w.hull.workbench.as_mut().unwrap();
+    let source = yard
+        .links
+        .iter_mut()
+        .find_map(|l| l.bilge.as_mut())
+        .unwrap();
+    let m = source.manifold.as_mut().unwrap();
+    m.branches.push(SuctionBranch {
+        via_cm: vec![[-120, 250, 76]],
+        diameter_mm: 120,
+        open: true,
+    });
+    let mut n = FloodingNetwork::from_design(&w.hull, w.draft()).unwrap();
+    n.openings.clear();
+    n.inertial = false;
+    let j = n.pumps[1].from;
+    let i = n.pumps[0].from;
+    n.compartments[j].water = n.compartments[j].plan_area() * 0.13;
+    n.pumps[0].on = false;
+    w.flooding = Some(n);
+    for stage in 0..3 {
+        let n = w.flooding.as_mut().unwrap();
+        n.pumps[0].on = stage > 0;
+        n.pumps[1].on = stage == 2;
+        w.tick_damage(DT);
+        w.tick_steam(DT);
+        let n = w.flooding.as_ref().unwrap();
+        assert_eq!(n.compartments[i].water, 0.);
+        assert_eq!(n.pumps[0].intakes[0].total, 0.);
+        assert_eq!(n.pumps[0].intakes[1].rate > 0., stage > 0);
+        assert_eq!(n.pumps[1].bilge.unwrap().rate > 0., stage == 2);
+        let sum: f64 = n.pumps.iter().map(|p| p.bilge.unwrap().rate).sum();
+        assert!((sum - n.pumps[0].intakes[1].rate).abs() < 1e-10);
+    }
 }

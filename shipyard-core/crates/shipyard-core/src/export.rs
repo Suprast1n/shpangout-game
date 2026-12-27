@@ -203,6 +203,8 @@ pub struct OpeningDto {
 /// Насос графа затопления для консоли (ПАКЕТ 009).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PumpDto {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub intakes: Vec<crate::flooding::Intake>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bilge: Option<crate::flooding::Bilge>,
     pub index: usize,
@@ -674,6 +676,7 @@ pub fn flooding_snapshot(net: &FloodingNetwork, submerged_volume: f64) -> Floodi
             .enumerate()
             .map(|(i, p)| PumpDto {
                 bilge: p.bilge,
+                intakes: p.intakes.clone(),
                 index: i,
                 name: p.name.clone(),
                 from: p.from,

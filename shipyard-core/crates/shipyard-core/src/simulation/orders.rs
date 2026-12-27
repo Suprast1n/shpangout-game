@@ -17,6 +17,12 @@ pub enum Order {
     SetOpening { index: usize, open: bool },
     /// Включить/выключить насос.
     SetPump { index: usize, on: bool },
+    /// Запорный клапан ветви распределительной коробки.
+    SetIntake {
+        index: usize,
+        branch: usize,
+        open: bool,
+    },
     /// Пластырь на пробоину (ПАКЕТ 008): множитель остающейся площади `factor` ∈ [0, 1]
     /// (0 = полностью заделано, 1 = без пластыря). Задержка по умолчанию ~60 с.
     PatchBreach { index: usize, factor: f64 },
@@ -26,7 +32,7 @@ impl Order {
     /// Задержка исполнения по умолчанию (CONTEXT §4.8): дверь/клапан ~5 с, насос ~10 с.
     pub fn default_delay_s(&self) -> f64 {
         match self {
-            Order::SetOpening { .. } => 5.0,
+            Order::SetOpening { .. } | Order::SetIntake { .. } => 5.0,
             Order::SetPump { .. } => 10.0,
             Order::PatchBreach { .. } => 60.0,
         }
@@ -64,6 +70,25 @@ impl Order {
                     name
                 ))
             }
+            Order::SetIntake {
+                index,
+                branch,
+                open,
+            } => {
+                let p = net.pumps.get_mut(*index)?;
+                let t = p.intakes.get_mut(*branch)?;
+                t.open = *open;
+                Some(format!(
+                    "{} · приёмник {} {}",
+                    p.name,
+                    branch + 1,
+                    if *open {
+                        "открыт"
+                    } else {
+                        "закрыт"
+                    }
+                ))
+            }
             Order::SetPump { index, on } => {
                 let p = net.pumps.get_mut(*index)?;
                 p.on = *on;
@@ -93,6 +118,11 @@ impl Order {
     pub fn hash_code(&self) -> u64 {
         match self {
             Order::SetOpening { index, open } => 0x01 ^ ((*index as u64) << 8) ^ (*open as u64),
+            Order::SetIntake {
+                index,
+                branch,
+                open,
+            } => 0x04 ^ ((*index as u64) << 16) ^ ((*branch as u64) << 8) ^ (*open as u64),
             Order::SetPump { index, on } => 0x02 ^ ((*index as u64) << 8) ^ (*on as u64),
             Order::PatchBreach { index, factor } => {
                 0x03 ^ ((*index as u64) << 8) ^ factor.to_bits()

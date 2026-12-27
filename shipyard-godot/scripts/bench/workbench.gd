@@ -606,9 +606,15 @@ func _ints(raw: Dictionary) -> Dictionary:
 		l.b = int(l.b)
 		var line:Dictionary=l.get("pipe",l.get("bilge",{}))
 		if not line.is_empty():
-			line.diameter_mm=int(line.diameter_mm)
-			for i in line.via_cm.size():
-				line.via_cm[i]=Grid.array(Grid.xyz(line.via_cm[i]))
+			var routes:=[line]
+			if line.has("manifold"):
+				var m:Dictionary=line.manifold
+				m.junction_cm=Grid.array(Grid.xyz(m.junction_cm))
+				routes.append_array(m.get("branches",[]))
+			for route in routes:
+				route.diameter_mm=int(route.diameter_mm)
+				for i in route.via_cm.size():
+					route.via_cm[i]=Grid.array(Grid.xyz(route.via_cm[i]))
 	return d
 
 func load_data(hull: Dictionary, canonical: String, bridge) -> void:

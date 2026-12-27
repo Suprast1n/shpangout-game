@@ -1240,6 +1240,11 @@ func _rebuild_pump_rows(pumps: Array) -> void:
 		var column:=pump_box.get_parent()
 		column.move_child(column.get_node("SepPump"),summary.get_index()+1)
 		column.move_child(pump_box,summary.get_index()+2)
+	var boxes:={}
+	for p in pumps:
+		if p.has("intakes"):
+			var key:=str(p.bilge.junction_cm)
+			if not boxes.has(key): boxes[key]=boxes.size()+1
 	for p in pumps:
 		var row := HBoxContainer.new()
 		var name_l := Label.new()
@@ -1247,6 +1252,8 @@ func _rebuild_pump_rows(pumps: Array) -> void:
 		name_l.text = "%s (%.2f м³/с)" % [p.get("name", "?"), p.get("capacity_m3s", 0.0)]
 		if p.has("bilge"):
 			name_l.text="%s\nКотёл №%d"%[p.name,p.bilge.boiler]
+			if p.has("intakes"):
+				name_l.text="Насос №%d  ·  К%d\nКотёл №%d"%[p.bilge.pump,boxes[str(p.bilge.junction_cm)],p.bilge.boiler]
 		var st := Label.new()
 		st.custom_minimum_size = Vector2(80, 0)
 		var btn := Button.new()
@@ -1256,14 +1263,49 @@ func _rebuild_pump_rows(pumps: Array) -> void:
 		row.add_child(btn)
 		pump_box.add_child(row)
 		var controls := {"state": st, "button": btn}
-		if p.has("bilge") and TrialSession.mode == "editor" and not TrialSession.free_sail:
+		if p.has("bilge") and not p.has("intakes") and TrialSession.mode == "editor" and not TrialSession.free_sail:
 			var breach := Button.new()
 			breach.text = "Пробить"
 			breach.tooltip_text = "Проба осушения · пробоина 600 см² в отсеке приёмника, на 2 см выше его кромки."
 			breach.pressed.connect(_test_bilge.bind(int(p["from"]), float(p.bilge.intake[2]) + 0.02))
 			row.add_child(breach)
 			controls.breach = breach
+		controls.intakes=[]
+		if p.has("bilge"): controls.number=p.bilge.pump
 		_pump_rows.append(controls)
+	for key in boxes:
+		var title:=Label.new()
+		title.text="К%d  ·  Приёмники общей магистрали"%boxes[key]
+		title.modulate=Color("f5ca89")
+		pump_box.add_child(title)
+		for i in pumps.size():
+			var p:Dictionary=pumps[i]
+			if not p.has("intakes") or str(p.bilge.junction_cm)!=key: continue
+			for j in p.intakes.size():
+				var t:Dictionary=p.intakes[j]
+				var row:=HBoxContainer.new()
+				var label:=Label.new()
+				var side:="ЛБ" if t.at[1]<0 else ("ПБ" if t.at[1]>0 else "ДП")
+				label.text="%s  ·  X %.2f м"%[side,t.at[0]]
+				label.tooltip_text="Кромка Z %.2f м · Y %.2f м · ветвь %d.%d"%[t.at[2],t.at[1],p.bilge.pump,j+1]
+				label.custom_minimum_size.x=150
+				row.add_child(label)
+				var state:=Label.new()
+				state.custom_minimum_size.x=166
+				row.add_child(state)
+				var button:=Button.new()
+				button.tooltip_text="Переключить клапан за 5 с. Ветвь доступна всем насосам этой коробки."
+				row.add_child(button)
+				var inlet:={"state":state,"button":button}
+				if TrialSession.mode=="editor" and not TrialSession.free_sail:
+					var breach:=Button.new()
+					breach.text="Пробить"
+					breach.tooltip_text="Пробоина 600 см² в отсеке приёмника"
+					breach.pressed.connect(_test_bilge.bind(int(t["from"]), float(t.at[2])+0.02))
+					row.add_child(breach)
+					inlet.breach=breach
+				pump_box.add_child(row)
+				_pump_rows[i].intakes.append(inlet)
 	_pump_count = pumps.size()
 
 # ---------------- приказы (исполняет ядро, с задержкой) ----------------
@@ -1279,12 +1321,31 @@ func _test_bilge(cell: int, z: float) -> void:
 		push_warning("Пробоина: " + ship.last_error())
 	_update_hud()
 
+func _on_intake(i:int,j:int,open:bool):
+	if not ship.order_intake(i,j,open,-1.):
+		push_warning(ship.last_error())
+
+func _show_intakes(i:int,p:Dictionary,row:Dictionary):
+	for j in row.intakes.size():
+		var view:Dictionary=row.intakes[j]
+		var t:Dictionary=p.intakes[j]
+		blocks.bilges.set_open(Vector2i(p.bilge.pump,j),t.open)
+		var status:="В воде" if t.wet else "Сухо"
+		if t.open:
+			status="Сухо" if not t.wet else "%.1f л/с"%(1000.*t.rate)
+		view.state.text="%s · %.0f л"%[status,t.total*1000.]
+		view.state.modulate=Color("89e3d1") if t.rate>0. else Color("afc8d6")
+		if t.wet and not t.open: view.state.modulate=Color("f5ca89")
+		view.state.tooltip_text="Клапан %s · через приёмник откачано %.1f л"%["открыт" if t.open else "закрыт",t.total*1000.]
+		view.button.text="Закрыть" if t.open else "Открыть"
+		_rebind(view.button.pressed,_on_intake.bind(i,j,not t.open))
+
 func bilge_status(p:Dictionary)->String:
 	var d:Dictionary=p.bilge
 	var status:="Закрыт"
 	if p.on:
 		if d.bar<=0.: status="Нет пара"
-		elif not d.wet: status="Сухой приёмник"
+		elif not d.wet: status="Нет забора" if p.has("intakes") else "Сухой приёмник"
 		elif d.rate<=0.: status="Мало напора"
 		else: status="%.1f л/с"%(1000.*d.rate)
 	return "%s · %.2f бар\n%.3f м³ · %.2f кг пара"%[status,d.bar,d.total,d.consumed]
@@ -1549,6 +1610,7 @@ func _update_dcc(s: Dictionary) -> void:
 		row["state"].text = "включён" if on else "выключен"
 		if p.has("bilge"):
 			blocks.bilges.set_open(int(p.bilge.pump),on)
+			if p.has("intakes"): _show_intakes(i,p,row)
 			row.state.text=bilge_status(p)
 			row.state.modulate=Color("89e3d1") if p.bilge.rate>0. else Color("f5ca89")
 			row.button.tooltip_text="Паровой кран насоса. Экипаж выполнит приказ через 10 секунд."
@@ -1589,6 +1651,10 @@ func _order_text(order: Dictionary) -> String:
 	if order.has("SetOpening"):
 		var d: Dictionary = order["SetOpening"]
 		return "отверстие #%d → %s" % [int(d.get("index", 0)), "открыть" if d.get("open", false) else "закрыть"]
+	if order.has("SetIntake"):
+		var d:Dictionary=order.SetIntake
+		var pump_no:int=_pump_rows[int(d.index)].number
+		return "приёмник %d.%d → %s"%[pump_no,d.branch+1,"открыть" if d.open else "закрыть"]
 	if order.has("SetPump"):
 		var d: Dictionary = order["SetPump"]
 		return "насос #%d → %s" % [int(d.get("index", 0)), "вкл" if d.get("on", false) else "выкл"]

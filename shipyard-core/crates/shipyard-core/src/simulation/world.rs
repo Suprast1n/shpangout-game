@@ -665,6 +665,16 @@ impl ShipWorld {
                     return Err(CoreError::Invalid("индекс приказа вне диапазона графа"));
                 }
             }
+            Order::SetIntake { index, branch, .. } => {
+                if net
+                    .pumps
+                    .get(index)
+                    .and_then(|p| p.intakes.get(branch))
+                    .is_none()
+                {
+                    return Err(CoreError::Invalid("нет такого приёмника осушения"));
+                }
+            }
             Order::SetPump { index, .. } => {
                 if index >= net.pumps.len() {
                     return Err(CoreError::Invalid("индекс приказа вне диапазона графа"));
@@ -2007,6 +2017,10 @@ impl ShipWorld {
                     mix(p.on as u64);
                     mix(b.total.to_bits());
                     mix(b.consumed.to_bits());
+                    for t in &p.intakes {
+                        mix(t.open as u64);
+                        mix(t.total.to_bits());
+                    }
                 }
             }
             for c in &net.compartments {

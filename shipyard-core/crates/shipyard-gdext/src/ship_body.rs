@@ -2110,6 +2110,23 @@ impl ShipSim {
         )
     }
 
+    /// Клапан на всасывающей линии. Обычная задержка 5 с.
+    #[func]
+    fn order_intake(&mut self, index: i64, branch: i64, open: bool, delay_s: f64) -> bool {
+        if index < 0 || branch < 0 {
+            self.last_error = "неверный номер ветви осушения".to_string();
+            return false;
+        }
+        self.queue_order_checked(
+            Order::SetIntake {
+                index: index as usize,
+                branch: branch as usize,
+                open,
+            },
+            delay_s,
+        )
+    }
+
     /// Приказ «включить/выключить насос». `delay_s < 0` → 10 с по умолчанию.
     #[func]
     fn order_pump(&mut self, index: i64, on: bool, delay_s: f64) -> bool {

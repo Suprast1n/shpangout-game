@@ -174,6 +174,24 @@ pub struct Link {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BilgePipe {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifold: Option<Manifold>,
+    pub via_cm: Vec<[i32; 3]>,
+    pub diameter_mm: u16,
+    pub open: bool,
+}
+
+/// Совпадающие координаты распределительной коробки соединяют помпы.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Manifold {
+    pub junction_cm: [i32; 3],
+    pub open: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub branches: Vec<SuctionBranch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SuctionBranch {
     pub via_cm: Vec<[i32; 3]>,
     pub diameter_mm: u16,
     pub open: bool,
@@ -396,17 +414,50 @@ impl Workbench {
                         "диаметр 30–250 мм, от 1 до 64 точек всасывающей трубы",
                     ));
                 }
-                let mut last = pump.center();
-                for xyz in &pipe.via_cm {
-                    let pos = xyz.map(|v| f64::from(v) * GRID);
-                    if (0..3).any(|axis| {
-                        let lo = if axis == 2 { 0 } else { -self.bounds[axis] / 2 };
-                        xyz[axis] < lo || xyz[axis] > lo + self.bounds[axis]
-                    }) || (0..3).map(|k| (pos[k] - last[k]).powi(2)).sum::<f64>() < 0.00249999
+                let mut start = pump.center();
+                let mut routes = vec![&pipe.via_cm];
+                if let Some(m) = &pipe.manifold {
+                    if m.branches.len() >= 16
+                        || m.junction_cm.iter().enumerate().any(|(axis, &v)| {
+                            let lo = if axis == 2 { 0 } else { -self.bounds[axis] / 2 };
+                            v < lo || v > lo + self.bounds[axis]
+                        })
                     {
-                        return Err(CoreError::Invalid("проверьте границы верфи и шаг между точками всасывающей трубы (от 5 см)"));
+                        return Err(CoreError::Invalid(
+                            "проверьте положение коробки и число приёмников (до 16 на насос)",
+                        ));
                     }
-                    last = pos;
+                    let joint = m.junction_cm.map(|v| f64::from(v) * GRID);
+                    if (0..3).map(|k| (joint[k] - start[k]).powi(2)).sum::<f64>() < 0.00249999 {
+                        return Err(CoreError::Invalid(
+                            "от насоса до коробки нужно не менее 5 см",
+                        ));
+                    }
+                    start = joint;
+                    for branch in &m.branches {
+                        if !(30..=250).contains(&branch.diameter_mm)
+                            || !(1..=64).contains(&branch.via_cm.len())
+                        {
+                            return Err(CoreError::Invalid(
+                                "неверный диаметр или число точек ветви осушения",
+                            ));
+                        }
+                        routes.push(&branch.via_cm);
+                    }
+                }
+                for route in routes {
+                    let mut last = start;
+                    for xyz in route {
+                        let pos = xyz.map(|v| f64::from(v) * GRID);
+                        if (0..3).any(|axis| {
+                            let lo = if axis == 2 { 0 } else { -self.bounds[axis] / 2 };
+                            xyz[axis] < lo || xyz[axis] > lo + self.bounds[axis]
+                        }) || (0..3).map(|k| (pos[k] - last[k]).powi(2)).sum::<f64>() < 0.00249999
+                        {
+                            return Err(CoreError::Invalid("проверьте границы верфи и шаг между точками всасывающей трубы (от 5 см)"));
+                        }
+                        last = pos;
+                    }
                 }
             }
             if let Some(pipe) = &l.pipe {
