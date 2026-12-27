@@ -1299,6 +1299,10 @@ impl ShipWorld {
         (force, arm.cross(&force))
     }
 
+    pub(super) fn wind_at_ship(&self) -> Vec3 {
+        self.strait.as_ref().map_or(self.wind_world, |s| s.sheltered_wind(self.body.position,self.wind_world))
+    }
+
     pub fn windage_load(&self) -> (Vec3, Vec3) {
         let Some(model) = self.windage.filter(|_| self.debris.is_none()) else {
             return (Vec3::zeros(), Vec3::zeros());
@@ -1306,7 +1310,7 @@ impl ShipWorld {
         if self.plane_now().offset > model.top + 0.25 {
             return (Vec3::zeros(), Vec3::zeros());
         }
-        let wind = self.strait.as_ref().map_or(self.wind_world, |s| s.sheltered_wind(self.body.position,self.wind_world));
+        let wind = self.wind_at_ship();
         let v = wind - Vec3::new(self.body.velocity.x, self.body.velocity.y, 0.);
         let local = self.body.orientation.inverse_transform_vector(&v);
         let (mut air_force, mut air_moment) = (Vec3::zeros(), Vec3::zeros());
@@ -1782,6 +1786,7 @@ impl ShipWorld {
             }
         }
         self.clock.tick += 1;
+        self.record_exhaust();
         self.last_hydro = h;
         let (heel, trim) = self.attitude();
         StepReport {

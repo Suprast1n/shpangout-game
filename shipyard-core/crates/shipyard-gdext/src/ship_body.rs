@@ -827,6 +827,20 @@ impl ShipSim {
         result
     }
 
+    /// Выбросы в мировых координатах Godot. Порядок полей см. SteamPlant::plume.
+    #[func]
+    fn stack_plume(&self) -> PackedFloat64Array {
+        let mut result = PackedFloat64Array::new();
+        if let Some(plant) = self.world.as_ref().filter(|w| w.debris.is_none())
+            .and_then(|w| w.steam.as_ref())
+        {
+            for (id, time, age, p, diameter, rate) in plant.plume() {
+                result.extend([f64::from(id), time, age, p.x, p.z, -p.y, diameter, rate]);
+            }
+        }
+        result
+    }
+
     #[func]
     fn steam_report(&self) -> GString {
         let Some(p) = self.world.as_ref().filter(|w| w.debris.is_none()).and_then(|w|w.steam.as_ref()) else {

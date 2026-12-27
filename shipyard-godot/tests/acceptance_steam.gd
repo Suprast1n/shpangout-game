@@ -17,6 +17,8 @@ func snap(title:String):
 
 func exercise():
 	var tree:=get_tree()
+	# В headless окно 64×64 оставляет нулевую высоту для области осмотра.
+	if DisplayServer.get_name()=="headless": tree.root.size=Vector2i(1280,720)
 	tree.current_scene=null
 	tree.change_scene_to_file("res://scenes/editor.tscn")
 	await tree.scene_changed

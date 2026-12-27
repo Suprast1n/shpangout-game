@@ -53,6 +53,7 @@ var comparison: VBoxContainer
 var _inertia_dialog: AcceptDialog
 var legacy_hull_skin: Material
 var steam_panel
+var stack_plume
 var telegraph: VBoxContainer
 const HelmStation := preload("res://scripts/helm_station.gd")
 var helm_station: HelmStation
@@ -171,6 +172,10 @@ func _ready() -> void:
 		blocks.sync(design.workbench.blocks,Vector3i(2147483647,2147483647,2147483647),inside.shell_ids)
 		blocks.rounded.connect_shafts(design.workbench.get("links",[]))
 		blocks.sync_drives(ship.drive_motion())
+		if blocks.rounded.counts.has("stack") and ship.steam_report()!="{}":
+			stack_plume=preload("res://scripts/stack_plume.gd").new()
+			add_child(stack_plume)
+			stack_plume.sync(ship)
 	var decks := preload("res://scripts/deck_surface.gd").new()
 	decks.name="ProfiledDecks"
 	hull.add_child(decks)
@@ -738,6 +743,7 @@ func _process(delta: float) -> void:
 		skip_ticks-=ship.advance_ticks_budgeted(mini(skip_ticks,240),5000)
 		if skip_ticks==0:
 			_update_hud()
+	if stack_plume: stack_plume.sync(ship)
 	if not blocks.drives.is_empty():
 		blocks.sync_drives(ship.drive_motion())
 	if not ship.coupled_water():

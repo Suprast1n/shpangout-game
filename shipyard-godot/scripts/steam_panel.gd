@@ -67,6 +67,7 @@ func refresh():
 		if is_instance_valid(viewer): viewer.queue_free()
 		return
 	var lines:=PackedStringArray()
+	var vented:=0.
 	var flow:=0.
 	var feed:=0.
 	var burn:=0.
@@ -81,6 +82,7 @@ func refresh():
 		if boiler.wet: condition="Топка залита"
 		if not boiler.connected: condition+=" · без вала"
 		lines.append("№%d  ·  %.1f °C  ·  %.2f бар  ·  %s"%[boiler.id,boiler.temp,boiler.bar,condition])
+		vented+=boiler.vented
 		flow+=boiler.flow
 		feed+=boiler.feed
 		burn+=boiler.burn
@@ -91,6 +93,7 @@ func refresh():
 		model.rounded.set_fire(int(boiler.id),boiler.lit and boiler.burn>0.)
 	expand.text="Котельная  ·  %.2f бар  ·  %.1f кВт"%[bar,kw]
 	summary.text="Уголь %.1f кг   ·   %.0f кг/ч\nПар %.3f   ·   возврат %.3f кг/с"%[state.coal,burn*3600.,flow,feed]
+	if vented>0.: summary.text+="\nСброшено за борт  %.2f кг"%vented
 	quick.visible=state.fresh
 	start.disabled=not can_light or state.coal<=0.
 	quick.disabled=start.disabled

@@ -255,6 +255,14 @@ func _flue(base:Vector3,size:Vector3,color:Color,exposed:bool):
 	rim.outer_radius=r*1.045
 	_mesh(rim,lip,Basis.IDENTITY,dark,true)
 	if exposed:
+		# Отдельный выпуск предохранительного клапана. Размеры согласованы с exhaust.rs.
+		var pipe:=base+Vector3.RIGHT*size.x*0.61
+		var outlet:=pipe+Vector3.UP*(h+size.x*0.22)
+		_tube(pipe,outlet,r*0.086,r*0.086,dark,true)
+		_tube(outlet-Vector3.UP*band,outlet,r*0.108,r*0.108,seam,true)
+		for height in [0.09,0.5,0.91]:
+			var brace:Vector3=pipe+Vector3.UP*h*height
+			_tube(brace-Vector3.RIGHT*r*0.25,brace,r*0.046,r*0.046,seam,true)
 		_jacket(base+Vector3.UP*(split-band),band,r*1.03,Color("a03e2d"))
 	else:
 		_tube(base,base+Vector3.UP*band,r,r,Color("222c32"),true,32)

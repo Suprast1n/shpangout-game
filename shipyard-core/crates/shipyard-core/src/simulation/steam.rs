@@ -3,6 +3,9 @@
 use super::{box_inertia, ShipWorld};
 use crate::{flooding::FloodingNetwork, geometry::Component, hydrostatics::Vec3};
 
+mod exhaust;
+pub use exhaust::entrainment;
+
 const AMBIENT: f64 = 20.;
 const CP: f64 = 4.18;
 const HEAT: f64 = 26000. * 0.68;
@@ -70,6 +73,7 @@ pub struct SteamPlant {
     bins: Vec<Bin>,
     boilers: Vec<Boiler>,
     feeds: Vec<Feed>,
+    exhaust: exhaust::Exhaust,
 }
 
 // Вода у нижней кромки конкретной топки с учётом крена и местного плеска.
@@ -225,6 +229,7 @@ impl ShipWorld {
             mode: 0,
             fresh: true,
             bins,
+            exhaust: exhaust::Exhaust::build(w, &boilers),
             boilers,
             feeds,
         });

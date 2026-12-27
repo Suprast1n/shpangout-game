@@ -216,6 +216,9 @@ fn breach_floods_one_furnace_under_way() {
         assert!(b.lit && !b.wet);
     }
     assert!(quenched);
+    assert!(plant(&w).plume().any(|p| p.0 == 39 && p.5 > 0.));
+    assert!(plant(&w).plume().all(|p| p.0 != 36));
+    assert!(plant(&dry).plume().any(|p| p.0 == 36));
     assert_eq!(plant(&w).boilers[0].kw, 0.);
     assert!(plant(&w).boilers[1].kw > 0.);
     let rpm = |world: &ShipWorld| world.installed_drives.as_ref().unwrap()[0].propeller.rps * 60.;
@@ -227,4 +230,81 @@ fn breach_floods_one_furnace_under_way() {
     assert_eq!(dry.flooding.as_ref().unwrap().total_water(), 0.);
     assert!(plant(&dry).boilers.iter().all(|b| b.lit && b.kw > 0.));
     assert!(rpm(&w) > 0. && rpm(&w) < 0.9 * rpm(&dry));
+}
+
+#[test]
+fn separate_exhaust_sources_and_valve_mass() {
+    let mut w = trial();
+    assert!(w.stoke(2));
+    w.controls.thrust_n = 0.;
+    let mut broken = w.clone();
+    broken.steam = None;
+    // Отодвигаем одну трубу на сантиметр по высоте. Вторая остаётся на месте.
+    let blocks = &mut broken.hull.workbench.as_mut().unwrap().blocks;
+    blocks.iter_mut().find(|b| b.id == 36).unwrap().at[2] += 1;
+    broken.enable_steam();
+    assert!(broken.stoke(2));
+    for _ in 0..4 {
+        broken.step();
+        w.step();
+    }
+    let fresh = plant(&w).plume().collect::<Vec<_>>();
+    assert_eq!(fresh.len(), 2);
+    assert_eq!(
+        plant(&broken).plume().map(|p| p.0).collect::<Vec<_>>(),
+        [39]
+    );
+    for (i, p) in fresh.iter().enumerate() {
+        let local = Vec3::new(1., [-1.4, 1.4][i], 10.85);
+        let lip = w.origin_world() + w.body.orientation.transform_vector(&local);
+        assert!((lip - p.3).norm() < 1e-8 && p.5 > 0.);
+    }
+    assert!(w.stoke(3));
+    for _ in 0..150 * 120 {
+        w.step();
+    }
+    let start = w.clock.time();
+    let initial = plant(&w).boilers.iter().map(|b| b.vented).sum::<f64>();
+    for _ in 0..120 {
+        w.step();
+    }
+    let vent = plant(&w).boilers.iter().map(|b| b.vented).sum::<f64>() - initial;
+    let shown = plant(&w)
+        .plume()
+        .filter(|p| p.5 < 0. && p.1 > start)
+        .map(|p| -p.5 / 30.)
+        .sum::<f64>();
+    println!("Клапаны за секунду {vent:.8} кг, в шлейфе {shown:.8} кг");
+    assert!(vent > 0. && (vent - shown).abs() < 1e-9);
+    assert!(w.stoke(0));
+    for _ in 0..120 * 9 {
+        w.step();
+    }
+    assert!(plant(&w).plume().next().is_none());
+}
+
+#[test]
+fn plume_follows_world_wind_after_ship_turns() {
+    let mut w = trial();
+    assert!(w.stoke(2));
+    for _ in 0..4 {
+        w.step();
+    }
+    let mut turned = w.clone();
+    let mut gust = w.clone();
+    turned.body.orientation = nalgebra::UnitQuaternion::from_axis_angle(&Vec3::z_axis(), 1.);
+    turned.body.position.x += 10.;
+    gust.wind_world = Vec3::new(-8., 0., 0.);
+    for world in [&mut w, &mut turned, &mut gust] {
+        for _ in 0..120 {
+            world.step();
+        }
+    }
+    let first = |w: &ShipWorld| plant(w).plume().next().unwrap().3;
+    assert!((first(&w) - first(&turned)).norm() < 1e-8);
+    assert!((first(&gust).x - first(&w).x + 8. * (1. - entrainment(1.))).abs() < 1e-8);
+    assert!(
+        (plant(&w).plume().last().unwrap().3 - plant(&turned).plume().last().unwrap().3).norm()
+            > 5.
+    );
 }
