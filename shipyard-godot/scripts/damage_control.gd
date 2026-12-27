@@ -169,10 +169,10 @@ func _ready() -> void:
 		spans.rebuild(design.workbench,ship,TrialSession.blueprint)
 		onboard.span_layout=spans.layout
 		onboard.span_model=spans
-		blocks.sync(design.workbench.blocks,Vector3i(2147483647,2147483647,2147483647),inside.shell_ids)
+		blocks.sync(design.workbench.blocks,Vector3i(2147483647,2147483647,2147483647),inside.shell_ids,design.workbench.get("links",[]))
 		blocks.rounded.connect_shafts(design.workbench.get("links",[]))
 		blocks.sync_drives(ship.drive_motion())
-		if blocks.rounded.counts.has("stack") and ship.steam_report()!="{}":
+		if (blocks.rounded.counts.has("stack") or not blocks.pipes.branches.is_empty()) and ship.steam_report()!="{}":
 			stack_plume=preload("res://scripts/stack_plume.gd").new()
 			add_child(stack_plume)
 			stack_plume.sync(ship)
@@ -743,7 +743,9 @@ func _process(delta: float) -> void:
 		skip_ticks-=ship.advance_ticks_budgeted(mini(skip_ticks,240),5000)
 		if skip_ticks==0:
 			_update_hud()
-	if stack_plume: stack_plume.sync(ship)
+	if stack_plume:
+		stack_plume.sync(ship)
+		blocks.pipes.jets(ship.simulation_time(),stack_plume.multimesh.mesh)
 	if not blocks.drives.is_empty():
 		blocks.sync_drives(ship.drive_motion())
 	if not ship.coupled_water():

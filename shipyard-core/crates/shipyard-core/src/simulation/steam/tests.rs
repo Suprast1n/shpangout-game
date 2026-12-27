@@ -308,3 +308,66 @@ fn plume_follows_world_wind_after_ship_turns() {
             > 5.
     );
 }
+
+#[test]
+fn isolate_broken_branch_and_recover() {
+    let mut w = trial();
+    assert!(w.stoke(2));
+    let initial = w.body.mass;
+    let coal = plant(&w).coal();
+    run(&mut w, 5);
+    assert!(plant(&w).lever(0) > 0.99);
+    assert!(w.pipe_order(3, 1, 2));
+    assert!(!w.pipe_order(3, 1, 3));
+    run(&mut w, 10);
+    let p = plant(&w);
+    let b = &p.boilers[0];
+    let lost = p.lines[0].escaped;
+    println!("Разрыв за 10 с: {lost:.4} кг, тяга {:.4}", p.lever(0));
+    assert!(lost > 0. && b.steam == 0. && p.boilers[1].steam > 0.);
+    assert!((p.lever(0) - 0.5_f64.powf(2. / 3.)).abs() < 1e-8);
+    assert!((b.water + b.well + b.vented + lost - b.volume * 70.).abs() < 1e-6);
+    let relief = p.boilers.iter().map(|b| b.vented).sum::<f64>();
+    assert!((initial - w.body.mass - (coal - p.coal()) - lost - relief).abs() < 1e-5);
+    assert!(w.pipe_order(3, 1, 0));
+    run(&mut w, 1);
+    assert_eq!(plant(&w).lines[0].escaped, lost);
+    assert!(w.pipe_order(3, 1, 3));
+    assert!(w.pipe_order(4, 1, 0));
+    run(&mut w, 1);
+    assert_eq!(plant(&w).lever(0), 0.);
+    assert!(w.pipe_order(3, 1, 1));
+    assert!(w.pipe_order(4, 1, 1));
+    run(&mut w, 1);
+    assert!(plant(&w).lever(0) > 0.99);
+}
+
+#[test]
+fn narrow_line_and_invalid_route() {
+    let mut w = trial();
+    w.steam = None;
+    let yard = w.hull.workbench.as_mut().unwrap();
+    // При короткой трассе хватает и 15 мм. Сравниваем два одинаковых обхода.
+    for pipe in yard.links.iter_mut().filter_map(|l| l.pipe.as_mut()) {
+        let y = pipe.via_cm[0][1];
+        pipe.via_cm.insert(2, [-140, y, 450]);
+        pipe.via_cm.insert(3, [650, y, 450]);
+    }
+    yard.validate().unwrap();
+    yard.links
+        .iter_mut()
+        .find_map(|l| l.pipe.as_mut())
+        .unwrap()
+        .diameter_mm = 15;
+    w.enable_steam();
+    assert!(w.stoke(2));
+    run(&mut w, 2);
+    let lines = plant(&w).line_report();
+    let flow = |i: usize| lines[i]["flow"].as_f64().unwrap();
+    assert!(flow(0) > 0. && flow(0) < flow(1));
+    assert!(lines[0]["bar"].as_f64().unwrap() < lines[1]["bar"].as_f64().unwrap());
+    let mut yard = w.hull.workbench.clone().unwrap();
+    let pipe = yard.links.iter_mut().find_map(|l| l.pipe.as_mut()).unwrap();
+    pipe.via_cm.push(*pipe.via_cm.last().unwrap());
+    assert!(yard.validate().is_err());
+}

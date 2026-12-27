@@ -2741,12 +2741,22 @@
       {
         "a": 3,
         "b": 1,
-        "channel": "steam"
+        "channel": "steam",
+        "pipe": {
+          "diameter_mm": 80,
+          "open": true,
+          "via_cm": [[-140, -140, 280], [-140, -140, 329], [-522, -140, 329]]
+        }
       },
       {
         "a": 4,
         "b": 1,
-        "channel": "steam"
+        "channel": "steam",
+        "pipe": {
+          "diameter_mm": 80,
+          "open": true,
+          "via_cm": [[-140, 140, 280], [-140, 140, 329], [-522, 140, 329]]
+        }
       },
       {
         "a": 1,

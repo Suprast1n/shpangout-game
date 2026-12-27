@@ -4,7 +4,10 @@ use super::{box_inertia, ShipWorld};
 use crate::{flooding::FloodingNetwork, geometry::Component, hydrostatics::Vec3};
 
 mod exhaust;
+mod lines;
 pub use exhaust::entrainment;
+pub use lines::pipe_capacity;
+use lines::Line;
 
 const AMBIENT: f64 = 20.;
 const CP: f64 = 4.18;
@@ -40,6 +43,9 @@ struct Boiler {
     water: f64,
     well: f64,
     vented: f64,
+    leak_rate: f64,
+    leak_scale: f64,
+    escaped: f64,
     wet: bool,
     relief: bool,
     lit: bool,
@@ -61,7 +67,7 @@ struct Bin {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Feed {
-    sources: Vec<usize>,
+    sources: Vec<(usize, Option<usize>)>,
     lever: f64,
     share_kw: f64,
 }
@@ -73,6 +79,7 @@ pub struct SteamPlant {
     bins: Vec<Bin>,
     boilers: Vec<Boiler>,
     feeds: Vec<Feed>,
+    lines: Vec<Line>,
     exhaust: exhaust::Exhaust,
 }
 
@@ -124,12 +131,23 @@ impl Boiler {
         let available = (self.water - capacity * 0.20).max(0.);
         let flash = (thermal * (self.temp - 100.) / LATENT).max(0.);
         let draw = (self.demand / work).min(rate) * dt;
-        let drawn = draw.min(available).min(flash);
+        // Разрыв после вентиля. Утечка и машина расходуют один запас воды и тепла.
+        let lost = (self.leak_rate.min(rate) * dt).min(available).min(flash);
+        self.escaped += lost;
+        self.leak_scale = if self.leak_rate > 0. {
+            lost / (self.leak_rate * dt)
+        } else {
+            0.
+        };
+        let drawn = draw
+            .min(available - lost)
+            .min(flash - lost)
+            .min((rate * dt - lost).max(0.));
         self.steam = drawn / dt;
         self.kw = self.steam * work;
         self.well += drawn;
-        self.water -= drawn;
-        self.temp -= drawn * LATENT / thermal;
+        self.water -= drawn + lost;
+        self.temp -= (drawn + lost) * LATENT / thermal;
         // Клапан открывается на границе насыщения и стравливает избыток.
         let vent = (thermal * (self.temp - RELIEF) / LATENT)
             .max(0.)
@@ -141,7 +159,7 @@ impl Boiler {
         if self.water < capacity * 0.25 {
             self.lit = false;
         }
-        vent
+        vent + lost
     }
 }
 
@@ -193,6 +211,9 @@ impl ShipWorld {
                 water: volume * 70.,
                 well: 0.,
                 vented: 0.,
+                leak_rate: 0.,
+                leak_scale: 0.,
+                escaped: 0.,
                 wet: false,
                 relief: false,
                 lit: false,
@@ -209,15 +230,25 @@ impl ShipWorld {
         // Без установленного винта пробный двигатель не обходит котельную.
         let drives = self.installed_drives.get_or_insert_with(Vec::new);
         self.propeller = None;
+        let lines = Line::build(w, &boilers);
         let feeds = drives
             .iter()
             .map(|d| {
-                let ids = d.shaft_id.map(|id| w.shaft_boilers(id)).unwrap_or_default();
-                let sources = boilers
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, b)| ids.contains(&b.id).then_some(i))
-                    .collect();
+                let paths = d.shaft_id.map(|id| w.shaft_paths(id)).unwrap_or_default();
+                let mut sources = Vec::new();
+                // Старый контур без маршрута по-прежнему учитывается раз на котёл.
+                for (i, b) in boilers.iter().enumerate() {
+                    let mut legacy = false;
+                    for &(_, engine) in paths.iter().filter(|(id, _)| *id == b.id) {
+                        let line = lines
+                            .iter()
+                            .position(|l| l.source == i && l.engine == engine);
+                        if line.is_some() || !legacy {
+                            sources.push((i, line));
+                        }
+                        legacy |= line.is_none();
+                    }
+                }
                 Feed {
                     sources,
                     lever: 0.,
@@ -232,6 +263,7 @@ impl ShipWorld {
             exhaust: exhaust::Exhaust::build(w, &boilers),
             boilers,
             feeds,
+            lines,
         });
     }
 
@@ -272,6 +304,10 @@ impl ShipWorld {
         let common = (self.controls.thrust_n / power).clamp(-0.5, 1.);
         for b in &mut plant.boilers {
             b.demand = 0.;
+            b.leak_rate = 0.;
+        }
+        for line in &mut plant.lines {
+            line.request = 0.;
         }
         for (f, d) in plant
             .feeds
@@ -290,10 +326,15 @@ impl ShipWorld {
             // Буксировочная оценка номинала при 8 м/с, P ~ n³, T ~ n².
             f.share_kw = d.propeller.max_thrust * 0.008 * lever.abs().powf(1.5)
                 / f.sources.len().max(1) as f64;
-            for &i in &f.sources {
-                plant.boilers[i].demand += f.share_kw;
+            for &(i, line) in &f.sources {
+                if let Some(j) = line {
+                    plant.lines[j].request += f.share_kw;
+                } else {
+                    plant.boilers[i].demand += f.share_kw;
+                }
             }
         }
+        plant.allocate_lines();
         let coal = plant.coal();
         let need = plant
             .boilers
@@ -323,6 +364,7 @@ impl ShipWorld {
                 b.lit = false;
             }
         }
+        plant.measure_lines(dt);
         self.steam = Some(plant);
     }
 
@@ -380,10 +422,10 @@ impl SteamPlant {
         let ratio = f
             .sources
             .iter()
-            .map(|&i| {
+            .map(|&(i, line)| {
                 let b = &self.boilers[i];
                 if b.demand > 0. {
-                    b.kw / b.demand
+                    (b.kw / b.demand) * line.map_or(1., |j| self.lines[j].fraction)
                 } else {
                     0.
                 }
@@ -398,14 +440,21 @@ impl SteamPlant {
             "id":b.id,"temp":b.temp,"bar":pressure(b.temp),"water":b.water,"condensate":b.well,
             "vented":b.vented,"relief":b.relief,"lit":b.lit,"wet":b.wet,"ready":b.ready(),
             "flow":b.steam,"feed":b.returned,"burn":b.burn,"kw":b.kw,
-            "connected":self.feeds.iter().any(|f| f.sources.iter().any(|&i| self.boilers[i].id==b.id))
+            "connected":self.feeds.iter().any(|f| f.sources.iter().any(|&(i,_)| self.boilers[i].id==b.id))
         })).collect();
-        serde_json::json!({"fresh":self.fresh,"mode":self.mode,"coal":self.coal(),"boilers":boilers})
+        serde_json::json!({"fresh":self.fresh,"mode":self.mode,"coal":self.coal(),"boilers":boilers,"pipes":self.line_report()})
     }
 
     pub(super) fn hash_into(&self, mut add: impl FnMut(u64)) {
         add(self.mode as u64);
         add(self.fresh as u64);
+        for l in &self.lines {
+            add(u64::from(l.boiler));
+            add(u64::from(l.engine));
+            add(l.open as u64);
+            add(l.broken as u64);
+            add(l.escaped.to_bits());
+        }
         for bin in &self.bins {
             add(bin.coal.to_bits());
         }

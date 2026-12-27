@@ -13,6 +13,7 @@ var material := ShaderMaterial.new()
 var rebuilt := 0
 var glass := ShaderMaterial.new()
 var translucent := ShaderMaterial.new()
+var pipes:=preload("res://scripts/bench/steam_pipes.gd").new()
 var rounded := preload("res://scripts/bench/steamer_fittings.gd").new()
 
 static func xyz(v: Array) -> Vector3i:
@@ -72,6 +73,7 @@ void fragment() {
 	glass.shader = pane
 	rounded.name="RoundedDeckFittings"
 	add_child(rounded)
+	add_child(pipes)
 
 func xray(on: bool) -> void:
 	for key in meshes:
@@ -84,7 +86,8 @@ func inspect_shell(layer: Material) -> void:
 		if key is String and key.begins_with("shell"):
 			meshes[key].material_override = layer if layer else material
 
-func sync(blocks: Array, cut: Vector3i, shell_ids := {}) -> void:
+func sync(blocks: Array, cut: Vector3i, shell_ids := {}, connections:Array=[]) -> void:
+	pipes.rebuild(blocks,connections,cut)
 	var buckets := {}
 	var shear := {}
 	var moving := {}

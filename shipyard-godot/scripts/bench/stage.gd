@@ -296,7 +296,7 @@ func centers(report: Dictionary) -> void:
 func update_model(data: Dictionary, ids: Array, channel: String) -> void:
 	blocks = data.blocks
 	step = data.step_cm
-	model.sync(blocks,cut)
+	model.sync(blocks,cut,{},data.links)
 	spans.section(cut,xray or channel!="")
 	model.xray(xray or channel!="")
 	shell.material_override = skin if (handles and handles.toggle.button_pressed) or is_shell_preview or xray or channel!="" or plane < deck_cm else opaque

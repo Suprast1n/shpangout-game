@@ -12,6 +12,10 @@ var summary:=Label.new()
 var gauges:=Label.new()
 var inspect:=Button.new()
 var viewer
+var controls:Dictionary={}
+var pipes_button:=Button.new()
+var pipe_scroll:=ScrollContainer.new()
+var rows:=VBoxContainer.new()
 
 func setup(source:Node,blocks:Node):
 	ship=source
@@ -20,7 +24,9 @@ func setup(source:Node,blocks:Node):
 	expand.toggle_mode=true
 	expand.button_pressed=true
 	expand.focus_mode=Control.FOCUS_NONE
-	expand.toggled.connect(func(on):details.visible=on)
+	expand.toggled.connect(func(on):
+		details.visible=on
+		if on: pipes_button.button_pressed=false)
 	add_child(expand)
 	add_child(details)
 	summary.add_theme_color_override("font_color",Color("72ddd0"))
@@ -41,6 +47,18 @@ func setup(source:Node,blocks:Node):
 		details.add_child(inspect)
 	else:
 		inspect.free()
+	pipes_button.toggle_mode=true
+	pipes_button.focus_mode=Control.FOCUS_NONE
+	pipes_button.toggled.connect(func(on):
+		pipe_scroll.visible=on
+		if on: expand.button_pressed=false)
+	add_child(pipes_button)
+	pipe_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	pipe_scroll.custom_minimum_size.y=158
+	pipe_scroll.hide()
+	add_child(pipe_scroll)
+	rows.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	pipe_scroll.add_child(rows)
 	refresh()
 
 func _inspect():
@@ -101,3 +119,49 @@ func refresh():
 	stop.disabled=not firing
 	if state.coal<=0.: lines.append("Уголь закончился")
 	gauges.text="\n".join(lines)
+	_branches(state.get("pipes",[]))
+
+func _order(key:Vector2i,damage:bool):
+	var branch:Dictionary=controls[key]
+	var action:int=(3 if branch.broken else 2) if damage else (0 if branch.open else 1)
+	if ship.pipe_order(key.x,key.y,action): refresh()
+
+func _branches(lines:Array):
+	model.pipes.refresh(lines)
+	pipes_button.visible=not lines.is_empty()
+	var leaking:=lines.filter(func(line):return line.open and line.broken and line.leak>0.).size()
+	pipes_button.text="Паропроводы  ·  %d"%lines.size()
+	if leaking>0: pipes_button.text+="  ·  Утечка!"
+	pipes_button.modulate=Color("ffb276") if leaking>0 else Color.WHITE
+	for line in lines:
+		var key:=Vector2i(line.boiler,line.engine)
+		if not controls.has(key):
+			var label:=Label.new()
+			label.add_theme_font_size_override("font_size",13)
+			label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+			rows.add_child(label)
+			var row:=HBoxContainer.new()
+			rows.add_child(row)
+			var valve:=Button.new()
+			var damage:=Button.new()
+			for btn in [valve,damage]:
+				btn.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+				btn.focus_mode=Control.FOCUS_NONE
+				btn.add_theme_font_size_override("font_size",13)
+				row.add_child(btn)
+				btn.pressed.connect(_order.bind(key,btn==damage))
+			controls[key]={"label":label,"valve":valve,"damage":damage}
+		var branch:Dictionary=controls[key]
+		branch.open=line.open
+		branch.broken=line.broken
+		var text:="№%d → №%d   ·   "%[key.x,key.y]
+		if not line.open: text+="Вентиль закрыт"
+		elif line.broken: text+="Утечка %.3f кг/с"%line.leak
+		else: text+="%.2f бар   ·   %.3f кг/с"%[line.bar,line.flow]
+		if line.escaped>0.: text+="\nПотеряно %.2f кг"%line.escaped
+		branch.label.text=text
+		branch.label.modulate=Color("ffb276") if line.broken else Color("94d9d3")
+		branch.valve.text="Закрыть" if line.open else "Открыть"
+		branch.damage.text="Ремонт" if line.broken else "Разрыв"
+		branch.damage.disabled=line.broken and line.open
+		branch.damage.tooltip_text="Закройте вентиль перед ремонтом" if branch.damage.disabled else ("Восстановить муфту" if line.broken else "Испытание разрыва у машины")

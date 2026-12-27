@@ -283,11 +283,11 @@ impl super::Workbench {
         {
             return true;
         }
-        !self.shaft_boilers(shaft).is_empty()
+        !self.shaft_paths(shaft).is_empty()
     }
 
     /// Через какие котлы замыкается контур конкретного вала.
-    pub(crate) fn shaft_boilers(&self, shaft: u32) -> Vec<u32> {
+    pub(crate) fn shaft_paths(&self, shaft: u32) -> Vec<(u32,u32)> {
         use super::{Channel, Component::*};
         let mut ids = Vec::new();
         let adjacent = |id, channel, kind| {
@@ -316,7 +316,7 @@ impl super::Workbench {
             for condenser in adjacent(engine, Channel::Steam, Condenser) {
                 for pump in adjacent(condenser, Channel::Fluid, Pump) {
                     for id in adjacent(pump, Channel::Fluid, Boiler) {
-                        if sources.contains(&id) { ids.push(id); }
+                        if sources.contains(&id) { ids.push((id,engine)); }
                     }
                 }
             }

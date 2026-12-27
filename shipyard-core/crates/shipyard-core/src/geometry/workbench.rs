@@ -150,11 +150,20 @@ pub enum Channel {
     Torque,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SteamPipe {
+    pub via_cm: Vec<[i32; 3]>,
+    pub diameter_mm: u16,
+    pub open: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
     pub a: u32,
     pub b: u32,
     pub channel: Channel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipe: Option<SteamPipe>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -346,6 +355,23 @@ impl Workbench {
                 return Err(CoreError::Invalid(
                     "несовместимые порты или повтор соединения",
                 ));
+            }
+            if let Some(pipe) = &l.pipe {
+                let (a,b) = (ids[&l.a], ids[&l.b]);
+                let (boiler,engine) = if a.kind==Component::Boiler {(a,b)} else {(b,a)};
+                if l.channel != Channel::Steam || boiler.kind != Component::Boiler
+                    || engine.kind != Component::SteamEngine {
+                    return Err(CoreError::Invalid("паропровод должен соединять котёл с машиной"));
+                }
+                if !(15..=350).contains(&pipe.diameter_mm) || pipe.via_cm.len()>64 {
+                    return Err(CoreError::Invalid("диаметр 15–350 мм, не более 64 промежуточных точек"));
+                }
+                if pipe.via_cm.iter().any(|p| (0..3).any(|axis| {
+                    let lo=if axis==2 {0} else {-self.bounds[axis]/2};
+                    p[axis]<lo || p[axis]>lo+self.bounds[axis]
+                })) || pipe.points(boiler, engine).windows(2).any(|s| (s[0]-s[1]).norm()<0.049999) {
+                    return Err(CoreError::Invalid("проверьте границы верфи и шаг между точками трубы (от 5 см)"));
+                }
             }
         }
         Ok(())
@@ -635,6 +661,7 @@ mod tests {
         w.blocks[0].size = [25, 25, 25];
         w.blocks[0].kind = Component::Pump;
         w.links.push(Link {
+            pipe: None,
             a: 1,
             b: 2,
             channel: Channel::Power,

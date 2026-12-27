@@ -604,6 +604,10 @@ func _ints(raw: Dictionary) -> Dictionary:
 	for l in d.links:
 		l.a = int(l.a)
 		l.b = int(l.b)
+		if l.has("pipe"):
+			l.pipe.diameter_mm=int(l.pipe.diameter_mm)
+			for i in l.pipe.via_cm.size():
+				l.pipe.via_cm[i]=Grid.array(Grid.xyz(l.pipe.via_cm[i]))
 	return d
 
 func load_data(hull: Dictionary, canonical: String, bridge) -> void:
@@ -812,10 +816,10 @@ func _detail_history(redo: bool) -> void:
 func turn(axis: int, flip: bool) -> void:
 	if mode==6 and not ids.is_empty():
 		var d := data.duplicate(true)
-		Select.transform(d.blocks.filter(func(b):return b.id in ids),axis,flip)
+		Select.transform(d.blocks.filter(func(b):return b.id in ids),axis,flip,d.links)
 		_commit(d)
 	elif mode==7 and not clipboard.is_empty():
-		Select.transform(clipboard.blocks,axis,flip)
+		Select.transform(clipboard.blocks,axis,flip,clipboard.links)
 	else:
 		var brush := _new_block(Vector3i.ZERO)
 		Select.transform([brush],axis,flip)
@@ -872,7 +876,7 @@ func _place(at: Vector3i, dims := Vector3i.ZERO) -> void:
 		if mirrors[k].button_pressed:
 			for item in copies.duplicate():
 				var reflected: Dictionary = item.fragment.duplicate(true)
-				Select.transform(reflected.blocks,k,true)
+				Select.transform(reflected.blocks,k,true,reflected.links)
 				var target: Vector3i = item.at
 				target[k] = roundi(2*offsets[k].value)-target[k]-int(Select.bounds(reflected.blocks).size[k])
 				if target != item.at:

@@ -44,13 +44,29 @@ static func paste(data: Dictionary, fragment: Dictionary, at: Vector3i) -> Array
 			data.spans=[]
 		data.spans.append(span)
 	for l in fragment.links:
-		data.links.append({"a":ids[int(l.a)],"b":ids[int(l.b)],"channel":l.channel})
+		var link:Dictionary=l.duplicate(true)
+		link.a=ids[int(l.a)]
+		link.b=ids[int(l.b)]
+		if link.has("pipe"):
+			for i in link.pipe.via_cm.size():
+				link.pipe.via_cm[i]=Grid.array(Grid.xyz(link.pipe.via_cm[i])+shift)
+		data.links.append(link)
 	return ids.values()
 
-static func transform(blocks: Array, axis: int, flip: bool) -> void:
+static func transform(blocks: Array, axis: int, flip: bool, links:Array=[]) -> void:
 	var box := bounds(blocks)
 	var axis_a := axis if flip else (axis+1)%3
 	var axis_b := axis if flip else (axis+2)%3
+	# Трасса переносится вместе с парой механизмов. При движении одного
+	# механизма промежуточные точки остаются привязанными к корпусу.
+	if not links.is_empty():
+		var ids:=blocks.map(func(b):return int(b.id))
+		for link in links:
+			if not link.has("pipe") or link.a not in ids or link.b not in ids: continue
+			for point in link.pipe.via_cm:
+				var previous:int=point[axis_a]
+				point[axis_a]=int(box.position[axis_a]+box.end[axis_b])-point[axis_b]
+				if not flip: point[axis_b]=int(box.position[axis_b]-box.position[axis_a])+previous
 	for b in blocks:
 		if flip and b.kind=="propeller" and b.has("drive"):
 			b.drive.left_hand=not b.drive.get("left_hand",false)

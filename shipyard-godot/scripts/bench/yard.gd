@@ -34,6 +34,8 @@ const PAGES=["Корпус","Набор","Палубы","Переборки","Н
 const STEEL=["pillar","beam","girder","keel","webframe"]
 const Plant=preload("res://scripts/bench/plant.gd")
 var plant_tool:Plant
+var pipe_edit:=false
+var pipe_tool
 var plant_edit:=false
 const PIPE_PARTS=["boiler","steamengine","condenser","pump","shaft","propeller"]
 const ENGINE=["boiler","steamengine","condenser","pump","shaft","propeller","bunker","uptake","stack"]
@@ -259,6 +261,11 @@ func _refresh():
 	pending_sync=false
 	_rebuild()
 
+func _sync_machines(model:Dictionary):
+	stage.model.sync(stage.blocks,stage.cut,{},model.links)
+	if pipe_tool and pipe_tool.saved==e.canonical and is_instance_valid(pipe_tool.apply):
+		pipe_tool._preview()
+
 func layers():
 	if not stage or e.hull.is_empty(): return
 	var shaped: bool=e.hull.has("lofted_shell")
@@ -287,13 +294,13 @@ func layers():
 		if plant_tool.isolate.button_pressed:
 			stage.blocks=plant_tool.proposed
 			for n in [stage.shell,stage.fittings,stage.decks,stage.frame_profiles,stage.spans,stage.handles]: n.hide()
-			stage.model.sync(stage.blocks,stage.cut)
+			_sync_machines(model)
 			return
 	refit.visible=page==5 and not plant_edit and b.data.blocks.any(func(item):return item.kind in ["boiler","condenser","steamengine","pump","bunker"])
 	if refit.visible and refit.button_pressed:
 		stage.blocks=model.blocks.filter(func(item):return item.kind in ENGINE or item.name.begins_with("Фундамент ·"))
 		for n in [stage.shell,stage.fittings,stage.decks,stage.frame_profiles,stage.spans,stage.handles]: n.hide()
-		stage.model.sync(stage.blocks,stage.cut)
+		_sync_machines(model)
 		return
 	stage.blocks=model.blocks
 	if layer in [1,3]:
@@ -303,9 +310,7 @@ func layers():
 			var level:float=series_tool.upper_level()*100.
 			stage.blocks=stage.blocks.filter(func(item):return item.at[2]<level)
 			stage.frame_profiles.hide()
-		stage.model.sync(stage.blocks,stage.cut)
-	else:
-		stage.model.sync(model.blocks,stage.cut)
+	_sync_machines(model)
 	stage.handles.visible=shaped and page==0 and not curve_edit
 
 func show_layer(i: int):
@@ -319,6 +324,7 @@ func show_layer(i: int):
 func open_page(i: int):
 	if tabs[i].disabled: return
 	page=i
+	pipe_edit=false
 	plant_edit=false
 	series_edit=false
 	binding_edit=false
@@ -341,6 +347,10 @@ func open_page(i: int):
 
 func _rebuild():
 	if not is_inside_tree() or e.hull.is_empty(): return
+	if pipe_tool:
+		if pipe_tool.saved!=e.canonical: pipe_edit=false
+		pipe_tool=null
+		layers()
 	if plant_tool:
 		var restore:bool=plant_tool.saved==e.canonical
 		plant_tool.close(restore)
@@ -484,11 +494,16 @@ func _rebuild():
 			stage.plane=roundi(height*100.)
 			_note("Стойки можно поставить и в разделе «Набор» по номеру рамы.")
 		5:
+			if pipe_edit:
+				pipe_tool=preload("res://scripts/bench/pipe_tool.gd").new()
+				pipe_tool.setup(self)
+				return
 			if plant_edit:
 				plant_tool=Plant.new()
 				plant_tool.setup(self)
 				return
 			_button(form,"Котельная и фундаменты…",_show_plant.bind(true),true)
+			_button(form,"Паропроводы…",_show_pipes.bind(true))
 			_catalogue(ENGINE,_inner_height())
 			_pipes()
 		6:
@@ -508,6 +523,16 @@ func _inner_height() -> float:
 func _can_curve() -> bool:
 	var h: Dictionary=e.hull
 	return h.has("lofted_shell") and h.frames.size()>=3 and h.frames[0].section.size()==(11<<int(h.get("lofted_refinements",0)))
+
+func _show_pipes(on:bool):
+	pipe_edit=on
+	active_id=-1
+	b.ids.clear()
+	if on and not refit.button_pressed:
+		refit.button_pressed=true
+		refit.pressed.emit()
+	_rebuild()
+	scroller.scroll_vertical=0
 
 func _show_plant(on:bool):
 	plant_edit=on
@@ -809,6 +834,10 @@ func _aim():
 		e._status.text="Координаты перенесены. Нажмите «Установить» или «Применить»."
 
 func _input(event):
+	if pipe_edit and b.is_visible_in_tree() and event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
+		get_viewport().set_input_as_handled()
+		_show_pipes(false)
+		return
 	if plant_edit and b.is_visible_in_tree() and event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
 		get_viewport().set_input_as_handled()
 		_show_plant(false)
@@ -855,7 +884,7 @@ func _put(mat: OptionButton):
 	if not b._find(id).is_empty(): _inspect(id)
 
 func _pick(_mouse,hit,_shift):
-	if plant_edit or series_edit or curve_edit or b.mode!=6 or hit.id<0: return
+	if pipe_edit or plant_edit or series_edit or curve_edit or b.mode!=6 or hit.id<0: return
 	if binding_edit and binding_tool:
 		binding_tool.focus_member(int(hit.id))
 		return
