@@ -15,7 +15,7 @@ mod air;
 mod bilge;
 mod manifold;
 pub use bilge::{bilge_flow, steam_per_m3, Bilge};
-pub use manifold::{suction_head, Intake};
+pub use manifold::{air_suction, suction_head, Intake};
 mod build;
 mod doors;
 mod deck_flow;

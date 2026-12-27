@@ -628,6 +628,21 @@ impl ShipWorld {
         }
         let net = self.flooding.as_ref()?;
         let outcome = compute_impacts(net, &event, &self.impact_field, &self.impact_materials);
+        // Область повреждения ограничена радиусом основной пробоины.
+        // У отложенного попадания муфта разрушается только в момент удара.
+        if let Some(hit) = outcome.breaches.iter().find(|b| b.primary) {
+            for (index, pump) in net.pumps.iter().enumerate() {
+                for (branch, intake) in pump.intakes.iter().enumerate() {
+                    if (Vec3::from(intake.joint) - event.position).norm() <= hit.radius_m {
+                        self.pending_orders.push(ScheduledOrder {
+                            time_s: hit.time_s,
+                            order: Order::Coupling { index, branch, damaged: true },
+                        });
+                    }
+                }
+            }
+            self.pending_orders.sort_by(|a,b| a.time_s.total_cmp(&b.time_s));
+        }
         // Главная пробоина (t = timestamp) и осколки попадают в очередь.
         self.pending_impacts
             .extend(outcome.breaches.iter().copied());
@@ -665,14 +680,22 @@ impl ShipWorld {
                     return Err(CoreError::Invalid("индекс приказа вне диапазона графа"));
                 }
             }
-            Order::SetIntake { index, branch, .. } => {
-                if net
-                    .pumps
-                    .get(index)
-                    .and_then(|p| p.intakes.get(branch))
-                    .is_none()
-                {
-                    return Err(CoreError::Invalid("нет такого приёмника осушения"));
+            Order::SetIntake { index, branch, .. } | Order::Coupling { index, branch, .. } => {
+                let t = net.pumps.get(index).and_then(|p| p.intakes.get(branch))
+                    .ok_or(CoreError::Invalid("нет такого приёмника осушения"))?;
+                let repairing = self.pending_orders.iter().any(|o| matches!(o.order,
+                    Order::Coupling { index:i, branch:j, damaged:false } if (i,j)==(index,branch)));
+                if repairing {
+                    return Err(CoreError::Invalid("экипаж устанавливает хомут на этой ветви"));
+                }
+                if let Order::Coupling { damaged, .. } = order {
+                    if damaged == t.damaged {
+                        return Err(CoreError::Invalid("муфта уже в этом состоянии"));
+                    }
+                    if !damaged && (t.open || self.pending_orders.iter().any(|o| matches!(o.order,
+                        Order::SetIntake { index:i, branch:j, open:true } if (i,j)==(index,branch)))) {
+                        return Err(CoreError::Invalid("для ремонта перекройте клапан ветви"));
+                    }
                 }
             }
             Order::SetPump { index, .. } => {
@@ -2020,6 +2043,11 @@ impl ShipWorld {
                     for t in &p.intakes {
                         mix(t.open as u64);
                         mix(t.total.to_bits());
+                        if t.damaged {
+                            mix(0xC0FF);
+                            mix(t.air_rate.to_bits());
+                            mix(t.leak_rate.to_bits());
+                        }
                     }
                 }
             }

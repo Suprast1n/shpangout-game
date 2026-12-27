@@ -23,6 +23,12 @@ pub enum Order {
         branch: usize,
         open: bool,
     },
+    /// Разгерметизация муфты или установка хомута на перекрытой линии.
+    Coupling {
+        index: usize,
+        branch: usize,
+        damaged: bool,
+    },
     /// Пластырь на пробоину (ПАКЕТ 008): множитель остающейся площади `factor` ∈ [0, 1]
     /// (0 = полностью заделано, 1 = без пластыря). Задержка по умолчанию ~60 с.
     PatchBreach { index: usize, factor: f64 },
@@ -33,6 +39,13 @@ impl Order {
     pub fn default_delay_s(&self) -> f64 {
         match self {
             Order::SetOpening { .. } | Order::SetIntake { .. } => 5.0,
+            Order::Coupling { damaged, .. } => {
+                if *damaged {
+                    0.
+                } else {
+                    30.
+                }
+            }
             Order::SetPump { .. } => 10.0,
             Order::PatchBreach { .. } => 60.0,
         }
@@ -89,6 +102,28 @@ impl Order {
                     }
                 ))
             }
+            Order::Coupling {
+                index,
+                branch,
+                damaged,
+            } => {
+                let p = net.pumps.get_mut(*index)?;
+                let t = p.intakes.get_mut(*branch)?;
+                if !damaged && t.open {
+                    return None;
+                }
+                t.damaged = *damaged;
+                Some(format!(
+                    "{} · ветвь {} · {}",
+                    p.name,
+                    branch + 1,
+                    if *damaged {
+                        "трещина муфты"
+                    } else {
+                        "установлен хомут"
+                    }
+                ))
+            }
             Order::SetPump { index, on } => {
                 let p = net.pumps.get_mut(*index)?;
                 p.on = *on;
@@ -123,6 +158,11 @@ impl Order {
                 branch,
                 open,
             } => 0x04 ^ ((*index as u64) << 16) ^ ((*branch as u64) << 8) ^ (*open as u64),
+            Order::Coupling {
+                index,
+                branch,
+                damaged,
+            } => 0x06 ^ ((*index as u64) << 16) ^ ((*branch as u64) << 8) ^ (*damaged as u64),
             Order::SetPump { index, on } => 0x02 ^ ((*index as u64) << 8) ^ (*on as u64),
             Order::PatchBreach { index, factor } => {
                 0x03 ^ ((*index as u64) << 8) ^ factor.to_bits()

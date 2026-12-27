@@ -3,6 +3,7 @@ extends "res://scripts/bench/machine_mesh.gd"
 const GREEN:=Color("278885")
 var signature:Array=[]
 var paths:Dictionary={}
+var couplings:Dictionary={}
 var wheels:Dictionary={}
 var marker:MeshInstance3D
 
@@ -27,6 +28,7 @@ func rebuild(blocks:Array,connections:Array,cut:Vector3i):
 		return
 	signature=data.duplicate(true)
 	paths.clear()
+	couplings.clear()
 	wheels.clear()
 	marker=null
 	for child in get_children():
@@ -69,6 +71,7 @@ func rebuild(blocks:Array,connections:Array,cut:Vector3i):
 				_tube(self,valve,top,0.028,BRASS)
 				_wheel(key,top,m.open if j==0 else route.open,Color("3bc0ad"))
 				path.append(start)
+				couplings[key]={"radius":route.diameter_mm*0.0005+0.005}
 			paths[key]=path
 		_steam(pump,boiler,pipe.open)
 	_finish()
@@ -149,3 +152,33 @@ func mark(pump:int,index:int,route:=0):
 		add_child(marker)
 	marker.position=paths[id][index]+Vector3.UP*0.025
 	marker.show()
+
+# Координаты муфты приходят от физики. Переключаем только кожух, трубы остаются на месте.
+func set_damage(key:Vector2i,t:Dictionary):
+	if not couplings.has(key): return
+	var parts:Dictionary=couplings[key]
+	if not parts.has("sleeve"):
+		var path:PackedVector3Array=paths[key]
+		var at:=pos(Vector3(t.joint[0],t.joint[1],t.joint[2]))
+		var dir:=path[-1].direction_to(path[0])
+		if path.size()>=4: dir=path[-4].direction_to(path[-3])
+		if dir.length_squared()<0.5: return
+		var r:float=parts.radius
+		var fitting:=Node3D.new()
+		add_child(fitting)
+		fitting.position=at
+		fitting.basis=Basis(Quaternion(Vector3.UP,dir))
+		var axis:=Vector3.UP*r
+		_tube(fitting,-axis,axis,r*1.12,Color("141c22"),24)
+		for side in [-1.,1.]:
+			_tube(fitting,axis*side*1.08,axis*side*1.36,r*1.43,BRASS,24)
+			_tube(fitting,axis*side*0.15,axis*side*1.1,r*1.25,Color("904326"),24)
+		var sleeve:=Node3D.new()
+		fitting.add_child(sleeve)
+		_tube(sleeve,-axis*1.1,axis*1.1,r*1.28,STEEL,24)
+		for i in 8:
+			var point:=Vector3.RIGHT.rotated(Vector3.UP,i*TAU/8.)*r*1.32
+			_tube(fitting,point-axis*1.45,point+axis*1.45,r*0.075,IRON,6)
+		parts.sleeve=sleeve
+		_finish()
+	parts.sleeve.visible=not t.damaged

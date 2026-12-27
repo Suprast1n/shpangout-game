@@ -42,6 +42,9 @@ pub struct Bilge {
     pub bar: f64,
     #[serde(skip_deserializing)]
     pub rate: f64,
+    /// Объёмный расход воздуха через насос, м³/с. В баланс трюма не входит.
+    #[serde(skip_deserializing)]
+    pub air_rate: f64,
     #[serde(skip_deserializing)]
     pub total: f64,
     #[serde(skip_deserializing)]
@@ -134,8 +137,19 @@ impl FloodingNetwork {
                         .chain(via.iter().map(|p| Vec3::from(p.map(f64::from)) * 0.01))
                         .collect();
                     let at = points[points.len() - 1];
-                    p.intakes
-                        .push(super::Intake::new(locate(at)?, &points, diameter, open));
+                    let mut intake = super::Intake::new(locate(at)?, &points, diameter, open);
+                    // Муфта перед корзиной. Если трасса проложена снаружи,
+                    // повреждаем соединение непосредственно на приёмнике.
+                    let joint = match points.len() {
+                        2 => points[0].lerp(&points[1], 0.90),
+                        3 => points[1],
+                        n => points[n - 3].lerp(&points[n - 2], 0.80),
+                    };
+                    if let Ok(cell) = locate(joint) {
+                        intake.joint = joint.into();
+                        intake.joint_cell = cell;
+                    }
+                    p.intakes.push(intake);
                     Ok(())
                 };
                 add(&pipe.via_cm, pipe.diameter_mm, m.open)?;
@@ -166,6 +180,7 @@ impl FloodingNetwork {
                 budget: 0.,
                 moved: 0.,
                 rate: 0.,
+                air_rate: 0.,
                 total: 0.,
                 consumed: 0.,
                 wet: false,
@@ -180,6 +195,7 @@ impl FloodingNetwork {
             let p = &self.pumps[k];
             let Some(mut b) = p.bilge else { continue };
             b.moved = 0.;
+            b.air_rate = 0.;
             if b.junction_cm.is_some() {
                 b.rate = 0.;
                 b.wet = false;

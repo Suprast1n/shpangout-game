@@ -2110,6 +2110,23 @@ impl ShipSim {
         )
     }
 
+    /// В испытании можно повредить муфту. Хомут ставится только на перекрытой линии.
+    #[func]
+    fn order_coupling(&mut self, index: i64, branch: i64, damaged: bool) -> bool {
+        if index < 0 || branch < 0 {
+            self.last_error = "неверный номер ветви осушения".to_string();
+            return false;
+        }
+        self.queue_order_checked(
+            Order::Coupling {
+                index: index as usize,
+                branch: branch as usize,
+                damaged,
+            },
+            -1.,
+        )
+    }
+
     /// Клапан на всасывающей линии. Обычная задержка 5 с.
     #[func]
     fn order_intake(&mut self, index: i64, branch: i64, open: bool, delay_s: f64) -> bool {

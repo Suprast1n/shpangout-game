@@ -26,11 +26,13 @@ impl SteamPlant {
         for d in net.pumps.iter_mut().filter_map(|p| p.bilge.as_mut()) {
             d.rate = d.moved / dt;
             d.budget = 0.;
-            if d.moved <= 0. {
+            // Работа паровой поршневой помпы тратится и на холостой ход с воздухом.
+            let stroke = d.moved + d.air_rate * dt;
+            if stroke <= 0. {
                 continue;
             }
             if let Some(b) = self.boilers.iter_mut().find(|b| b.id == d.boiler) {
-                let spent = d.moved * steam_per_m3(net.rho);
+                let spent = stroke * steam_per_m3(net.rho);
                 d.consumed += spent;
                 b.aux_rate += spent / dt;
             }

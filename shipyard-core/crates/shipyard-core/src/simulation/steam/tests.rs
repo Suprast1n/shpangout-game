@@ -738,3 +738,118 @@ fn manifold_many_intakes_one_pump_no_crossflow_or_shared_power_gain() {
         assert!((sum - n.pumps[0].intakes[1].rate).abs() < 1e-10);
     }
 }
+
+#[test]
+fn coupling_air_displaces_water_consumes_steam_and_isolates() {
+    use crate::flooding::steam_per_m3;
+    let mut w = manifold_trial();
+    let n = w.flooding.as_mut().unwrap();
+    // Левый приёмник сухой, правый погружён.
+    n.compartments[n.pumps[0].from].water = 0.;
+    n.pumps[1].intakes[0].open = true;
+    let mut sound = w.clone();
+    sound.tick_damage(DT);
+    let nominal = sound.flooding.as_ref().unwrap().balance.pumped;
+    let n = w.flooding.as_mut().unwrap();
+    n.pumps[0].intakes[0].damaged = true;
+    let mut isolated = w.clone();
+    isolated.flooding.as_mut().unwrap().pumps[0].intakes[0].open = false;
+    isolated.tick_damage(DT);
+    assert_eq!(isolated.flooding.as_ref().unwrap().balance.pumped, nominal);
+    w.tick_damage(DT);
+    let n = w.flooding.as_ref().unwrap();
+    let v = n.balance.pumped;
+    let b = n.pumps[0].bilge.unwrap();
+    let left = n.pumps[0].intakes[0];
+    println!(
+        "Вода {:.2} → {:.2} л/с, воздух {:.2} л/с",
+        nominal * 1000. / DT,
+        b.rate * 1000.,
+        b.air_rate * 1000.
+    );
+    assert!(v > 0. && v < nominal && left.air_rate > 0.);
+    assert_eq!(left.total, 0.);
+    assert_eq!(n.pumps[1].intakes[0].total, v);
+    assert!((b.consumed - (v + left.air_rate * DT) * steam_per_m3(n.rho)).abs() < 1e-10);
+    assert!(n.balance.residual().abs() < 1e-10);
+    w.tick_steam(DT);
+    w.flooding.as_mut().unwrap().pumps[1].intakes[0].open = false;
+    w.tick_damage(DT);
+    let n = w.flooding.as_ref().unwrap();
+    let dry = n.pumps[0].bilge.unwrap();
+    assert!(dry.air_rate > 0. && dry.consumed > b.consumed);
+    assert_eq!(n.balance.pumped, 0.);
+    assert_eq!(dry.total, b.total);
+    w.tick_steam(DT);
+    w.flooding.as_mut().unwrap().pumps[0].on = false;
+    w.tick_damage(DT);
+    let off = w.flooding.as_ref().unwrap().pumps[0].bilge.unwrap();
+    assert_eq!(off.air_rate, 0.);
+    assert_eq!(off.consumed, dry.consumed);
+}
+
+#[test]
+fn coupling_covered_by_rising_water_changes_medium() {
+    let mut w = manifold_trial();
+    for depth in [0.07, 0.25, 0.07] {
+        let n = w.flooding.as_mut().unwrap();
+        n.pumps[0].intakes[0].damaged = true;
+        let t = n.pumps[0].intakes[0];
+        let c = &mut n.compartments[t.joint_cell];
+        c.water = c.plan_area() * depth;
+        w.tick_damage(DT);
+        let n = w.flooding.as_ref().unwrap();
+        let t = n.pumps[0].intakes[0];
+        assert_eq!(t.air_rate > 0., depth < 0.15);
+        assert_eq!(t.leak_rate > 0., depth > 0.15);
+        assert_eq!(t.submerged, depth > 0.15);
+        assert!(t.leak_rate <= t.rate && n.balance.residual().abs() < 1e-10);
+        assert!((n.balance.pumped - t.rate * DT).abs() < 1e-10);
+        w.tick_steam(DT);
+    }
+}
+
+#[test]
+fn coupling_impact_is_local_and_repair_needs_closed_valve() {
+    use crate::{
+        flooding::{ImpactEvent, ImpactShape},
+        simulation::Order,
+    };
+    let mut w = manifold_trial();
+    let left = |w: &ShipWorld| w.flooding.as_ref().unwrap().pumps[0].intakes[0];
+    let event = ImpactEvent {
+        position: Vec3::from(left(&w).joint),
+        normal: Vec3::new(0., -1., 0.),
+        velocity_ms: Vec3::new(0., 300., 0.),
+        mass_kg: 20.,
+        shape: ImpactShape::Shell,
+        timestamp_s: 2. * DT,
+    };
+    assert!(!w.queue_impact(event).unwrap().breaches.is_empty());
+    w.step();
+    assert!(!left(&w).damaged);
+    w.step();
+    w.step();
+    assert!(left(&w).damaged);
+    assert!(!w.flooding.as_ref().unwrap().pumps[1].intakes[0].damaged);
+    let repair = Order::Coupling {
+        index: 0,
+        branch: 0,
+        damaged: false,
+    };
+    let valve = |open| Order::SetIntake {
+        index: 0,
+        branch: 0,
+        open,
+    };
+    assert_eq!(repair.default_delay_s(), 30.);
+    assert!(w.queue_order(repair, 0.).is_err());
+    w.queue_order(valve(false), 0.).unwrap();
+    w.step();
+    w.queue_order(repair, DT).unwrap();
+    assert!(w.queue_order(valve(true), 0.).is_err());
+    w.step();
+    assert!(left(&w).damaged);
+    w.step();
+    assert!(!left(&w).damaged && !left(&w).open);
+}

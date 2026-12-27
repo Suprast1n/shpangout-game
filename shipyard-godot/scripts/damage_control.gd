@@ -1288,10 +1288,10 @@ func _rebuild_pump_rows(pumps: Array) -> void:
 				var side:="ЛБ" if t.at[1]<0 else ("ПБ" if t.at[1]>0 else "ДП")
 				label.text="%s  ·  X %.2f м"%[side,t.at[0]]
 				label.tooltip_text="Кромка Z %.2f м · Y %.2f м · ветвь %d.%d"%[t.at[2],t.at[1],p.bilge.pump,j+1]
-				label.custom_minimum_size.x=150
+				label.custom_minimum_size.x=128
 				row.add_child(label)
 				var state:=Label.new()
-				state.custom_minimum_size.x=166
+				state.custom_minimum_size.x=145
 				row.add_child(state)
 				var button:=Button.new()
 				button.tooltip_text="Переключить клапан за 5 с. Ветвь доступна всем насосам этой коробки."
@@ -1299,12 +1299,20 @@ func _rebuild_pump_rows(pumps: Array) -> void:
 				var inlet:={"state":state,"button":button}
 				if TrialSession.mode=="editor" and not TrialSession.free_sail:
 					var breach:=Button.new()
-					breach.text="Пробить"
+					breach.text="Борт"
 					breach.tooltip_text="Пробоина 600 см² в отсеке приёмника"
 					breach.pressed.connect(_test_bilge.bind(int(t["from"]), float(t.at[2])+0.02))
 					row.add_child(breach)
 					inlet.breach=breach
+				var coupling:=Button.new()
+				row.add_child(coupling)
+				inlet.coupling=coupling
 				pump_box.add_child(row)
+				var damage:=Label.new()
+				damage.hide()
+				damage.add_theme_font_size_override("font_size",15)
+				pump_box.add_child(damage)
+				inlet.damage=damage
 				_pump_rows[i].intakes.append(inlet)
 	_pump_count = pumps.size()
 
@@ -1325,7 +1333,12 @@ func _on_intake(i:int,j:int,open:bool):
 	if not ship.order_intake(i,j,open,-1.):
 		push_warning(ship.last_error())
 
-func _show_intakes(i:int,p:Dictionary,row:Dictionary):
+func _on_coupling(i:int,j:int,damaged:bool):
+	if not ship.order_coupling(i,j,damaged):
+		push_warning(ship.last_error())
+	_update_hud()
+
+func _show_intakes(i:int,p:Dictionary,row:Dictionary,pending:Array,now:float):
 	for j in row.intakes.size():
 		var view:Dictionary=row.intakes[j]
 		var t:Dictionary=p.intakes[j]
@@ -1339,12 +1352,39 @@ func _show_intakes(i:int,p:Dictionary,row:Dictionary):
 		view.state.tooltip_text="Клапан %s · через приёмник откачано %.1f л"%["открыт" if t.open else "закрыт",t.total*1000.]
 		view.button.text="Закрыть" if t.open else "Открыть"
 		_rebind(view.button.pressed,_on_intake.bind(i,j,not t.open))
+		var repair:=-1.
+		var changing:=false
+		for po in pending:
+			var order:Dictionary=po.order
+			var op:Dictionary=order.get("Coupling",order.get("SetIntake",{}))
+			if op.get("index",-1)!=i or op.get("branch",-1)!=j: continue
+			changing=true
+			if order.has("Coupling") and not op.damaged:
+				repair=maxf(0.,po.time_s-now)
+		view.button.disabled=changing
+		view.coupling.visible=t.damaged or view.has("breach")
+		view.coupling.disabled=changing or (t.damaged and t.open)
+		view.coupling.text="Хомут" if t.damaged else "Разрыв"
+		view.coupling.tooltip_text="Испытание · разгерметизировать муфту на ветви" if not t.damaged else "Закройте клапан и установите ремонтный хомут за 30 с"
+		_rebind(view.coupling.pressed,_on_coupling.bind(i,j,not t.damaged))
+		blocks.bilges.set_damage(Vector2i(p.bilge.pump,j),t)
+		view.damage.visible=t.damaged
+		if t.damaged:
+			var note:="Изолировано · можно ставить хомут"
+			if repair>=0.: note="Установка хомута · %.0f с"%ceilf(repair)
+			elif t.open:
+				if t.submerged: note="Через трещину идёт вода · %.1f л/с"%(1000.*t.leak_rate)
+				elif t.air_rate>0.: note="Подсос воздуха · %.1f л/с · закройте клапан"%(1000.*t.air_rate)
+				else: note="Нет подсоса · закройте клапан для ремонта"
+			view.damage.text="Муфта %.1f см²   ·   %s"%[t.crack_area*10000.,note]
+			view.damage.modulate=Color("ff9c78") if t.open else Color("f5ca89")
 
 func bilge_status(p:Dictionary)->String:
 	var d:Dictionary=p.bilge
 	var status:="Закрыт"
 	if p.on:
 		if d.bar<=0.: status="Нет пара"
+		elif d.air_rate>0. and d.rate<=0.: status="Только воздух"
 		elif not d.wet: status="Нет забора" if p.has("intakes") else "Сухой приёмник"
 		elif d.rate<=0.: status="Мало напора"
 		else: status="%.1f л/с"%(1000.*d.rate)
@@ -1409,7 +1449,7 @@ func _update_hud() -> void:
 				txt+="[color=#ff8986]Корпус разломился.[/color]"
 			elif gm<0.0:
 				txt+="[color=#ffc47d]Судно теряет остойчивость.[/color]"
-			if dcc.visible:
+			if dcc.visible or not blocks.bilges.couplings.is_empty():
 				var live: Dictionary=JSON.parse_string(ship.state_report())
 				_update_dcc(live)
 			_update_strength()
@@ -1610,7 +1650,7 @@ func _update_dcc(s: Dictionary) -> void:
 		row["state"].text = "включён" if on else "выключен"
 		if p.has("bilge"):
 			blocks.bilges.set_open(int(p.bilge.pump),on)
-			if p.has("intakes"): _show_intakes(i,p,row)
+			if p.has("intakes"): _show_intakes(i,p,row,s.get("pending_orders",[]),s.get("time_s",0.))
 			row.state.text=bilge_status(p)
 			row.state.modulate=Color("89e3d1") if p.bilge.rate>0. else Color("f5ca89")
 			row.button.tooltip_text="Паровой кран насоса. Экипаж выполнит приказ через 10 секунд."
@@ -1651,6 +1691,10 @@ func _order_text(order: Dictionary) -> String:
 	if order.has("SetOpening"):
 		var d: Dictionary = order["SetOpening"]
 		return "отверстие #%d → %s" % [int(d.get("index", 0)), "открыть" if d.get("open", false) else "закрыть"]
+	if order.has("Coupling"):
+		var d:Dictionary=order.Coupling
+		var pump_no:int=_pump_rows[int(d.index)].number
+		return "муфта %d.%d → %s"%[pump_no,d.branch+1,"разрыв" if d.damaged else "хомут"]
 	if order.has("SetIntake"):
 		var d:Dictionary=order.SetIntake
 		var pump_no:int=_pump_rows[int(d.index)].number
