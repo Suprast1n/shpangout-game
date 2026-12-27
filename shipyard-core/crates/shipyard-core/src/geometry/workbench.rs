@@ -155,6 +155,9 @@ pub struct SteamPipe {
     pub via_cm: Vec<[i32; 3]>,
     pub diameter_mm: u16,
     pub open: bool,
+    /// Общий коллектор на входе машины с обратным клапаном на этой ветви.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub header: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

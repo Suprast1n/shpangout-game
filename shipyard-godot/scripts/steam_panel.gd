@@ -13,6 +13,7 @@ var gauges:=Label.new()
 var inspect:=Button.new()
 var viewer
 var controls:Dictionary={}
+var headers:Dictionary={}
 var pipes_button:=Button.new()
 var pipe_scroll:=ScrollContainer.new()
 var rows:=VBoxContainer.new()
@@ -119,7 +120,36 @@ func refresh():
 	stop.disabled=not firing
 	if state.coal<=0.: lines.append("Уголь закончился")
 	gauges.text="\n".join(lines)
+	_headers(state.get("headers",[]))
 	_branches(state.get("pipes",[]))
+
+func _stop_valve(engine:int):
+	if ship.header_order(engine,not headers[engine].opened): refresh()
+
+func _headers(items:Array):
+	pipe_scroll.custom_minimum_size.y=158 if items.is_empty() else 222
+	for h in items:
+		var id:=int(h.engine)
+		if model.pipes.headers.has(id):
+			model.pipes.headers[id].readout(h.bar,h.open)
+		if not headers.has(id):
+			var gauge:=Label.new()
+			gauge.add_theme_font_size_override("font_size",13)
+			gauge.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+			gauge.modulate=Color("f6ce8c")
+			rows.add_child(gauge)
+			var stop_valve:=Button.new()
+			stop_valve.focus_mode=Control.FOCUS_NONE
+			stop_valve.add_theme_font_size_override("font_size",13)
+			stop_valve.tooltip_text="Перекрывает подачу к машине. При разрыве закройте также вентиль повреждённой ветви."
+			stop_valve.pressed.connect(_stop_valve.bind(id))
+			rows.add_child(stop_valve)
+			headers[id]={"gauge":gauge,"valve":stop_valve}
+		var item:Dictionary=headers[id]
+		item.opened=h.open
+		item.bar=h.bar
+		item.gauge.text="Коллектор №%d · %.2f бар · %.3f кг/с"%[id,h.bar,h.flow]
+		item.valve.text="Стопорный клапан · закрыть" if h.open else "Стопорный клапан · открыть"
 
 func _order(key:Vector2i,damage:bool):
 	var branch:Dictionary=controls[key]
@@ -157,6 +187,8 @@ func _branches(lines:Array):
 		var text:="№%d → №%d   ·   "%[key.x,key.y]
 		if not line.open: text+="Вентиль закрыт"
 		elif line.broken: text+="Утечка %.3f кг/с"%line.leak
+		elif line.get("header",false) and headers.has(key.y) and line.flow==0. and line.bar<headers[key.y].bar:
+			text+="Нет подачи · %.2f бар"%line.bar
 		else: text+="%.2f бар   ·   %.3f кг/с"%[line.bar,line.flow]
 		if line.escaped>0.: text+="\nПотеряно %.2f кг"%line.escaped
 		branch.label.text=text

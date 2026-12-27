@@ -371,3 +371,104 @@ fn narrow_line_and_invalid_route() {
     pipe.via_cm.push(*pipe.via_cm.last().unwrap());
     assert!(yard.validate().is_err());
 }
+
+fn with_header() -> ShipWorld {
+    let mut w = trial();
+    w.steam = None;
+    for pipe in w
+        .hull
+        .workbench
+        .as_mut()
+        .unwrap()
+        .links
+        .iter_mut()
+        .filter_map(|l| l.pipe.as_mut())
+    {
+        pipe.header = true;
+    }
+    w.enable_steam();
+    assert!(w.stoke(2));
+    w
+}
+
+#[test]
+fn header_takes_over_only_available_power_and_keeps_mass_balance() {
+    let mut w = with_header();
+    let initial = w.body.mass;
+    let coal = plant(&w).coal();
+    run(&mut w, 4);
+    let p = plant(&w);
+    let full = p.boilers.iter().map(|b| b.kw).sum::<f64>();
+    assert!(p.lines.iter().all(|l| l.flow > 0.));
+    assert!(full > 0. && p.lever(0) > 0.999);
+    assert!(w.pipe_order(3, 1, 2));
+    run(&mut w, 10);
+    let p = plant(&w);
+    let lost = p.lines[0].escaped;
+    println!(
+        "Коллектор {:.5} бар, до разрыва {full:.4} кВт, после {:.4} кВт, потери {lost:.5} кг",
+        p.headers[0].bar, p.boilers[1].kw
+    );
+    assert!(lost > 0. && p.lines[0].flow == 0.);
+    assert!((full - p.boilers[1].kw).abs() < 1e-8);
+    assert_eq!(p.boilers[1].steam, p.lines[1].flow);
+    assert!(p.lever(0) > 0.999);
+    assert!(!w.header_order(99, false));
+    assert!(w.header_order(1, false));
+    assert!(!w.header_order(1, false));
+    run(&mut w, 1);
+    let p = plant(&w);
+    assert_eq!(p.lever(0), 0.);
+    assert!(p.headers[0].bar > 0. && p.lines[0].escaped > lost);
+    assert!(!w.pipe_order(3, 1, 3));
+    assert!(w.pipe_order(3, 1, 0));
+    let lost = plant(&w).lines[0].escaped;
+    assert!(w.header_order(1, true));
+    run(&mut w, 1);
+    let p = plant(&w);
+    assert!((p.lever(0) - 1.).abs() < 1e-9);
+    assert_eq!(p.lines[0].escaped, lost);
+    let relief = p.boilers.iter().map(|b| b.vented).sum::<f64>();
+    assert!((initial - w.body.mass - (coal - p.coal()) - lost - relief).abs() < 1e-5);
+    for b in &p.boilers {
+        assert!((b.water + b.well + b.vented + b.escaped - b.volume * 70.).abs() < 1e-6);
+    }
+    assert!(w.pipe_order(4, 1, 0));
+    run(&mut w, 1);
+    assert_eq!(plant(&w).headers[0].bar, 0.);
+    assert_eq!(plant(&w).lever(0), 0.);
+}
+
+#[test]
+fn header_check_valve_and_cold_boiler() {
+    let mut w = with_header();
+    w.steam.as_mut().unwrap().boilers[0].temp = 150.;
+    run(&mut w, 1);
+    let p = plant(&w);
+    assert!(p.headers[0].bar > pressure(p.boilers[0].temp));
+    assert!(p.lines[0].flow == 0. && p.lines[1].flow > 0.);
+    assert_eq!(p.boilers[0].water, p.boilers[0].volume * 70.);
+    assert!(w.pipe_order(4, 1, 0));
+    w.steam.as_mut().unwrap().boilers[0].temp = 112.;
+    run(&mut w, 1);
+    let p = plant(&w);
+    assert!(p.lever(0) > 0. && p.lever(0) < 0.9);
+    assert!(p.lines[0].flow > 0. && p.lines[1].flow == 0.);
+}
+
+#[test]
+fn header_between_two_shafts_does_not_duplicate_capacity() {
+    let mut one = with_header();
+    one.pipe_order(3, 1, 0);
+    one.steam.as_mut().unwrap().boilers[1].temp = 112.;
+    let mut two = one.clone();
+    let d = two.installed_drives.as_ref().unwrap()[0];
+    two.installed_drives.as_mut().unwrap().push(d);
+    let feed = plant(&two).feeds[0].clone();
+    two.steam.as_mut().unwrap().feeds.push(feed);
+    for w in [&mut one, &mut two] {
+        w.tick_steam(DT);
+    }
+    assert!(plant(&one).lever(0) > 0.);
+    assert!((plant(&one).lever(0).powf(1.5) - 2. * plant(&two).lever(0).powf(1.5)).abs() < 1e-9);
+}

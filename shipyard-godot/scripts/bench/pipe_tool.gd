@@ -10,6 +10,7 @@ var target:OptionButton
 var points:OptionButton
 var diameter:SpinBox
 var opened:=CheckBox.new()
+var header:=CheckBox.new()
 var coords:Array[SpinBox]=[]
 var via:Array=[]
 var summary:Label
@@ -28,6 +29,10 @@ func setup(yard):
 	var title:=func(b):return "№%d  ·  %s"%[b.id,b.name]
 	source=y._menu(boilers.map(title),_load)
 	target=y._menu(engines.map(title),_load)
+	header.text="Общий коллектор машины"
+	header.tooltip_text="Объединить проложенные подводы этой машины. Обратные клапаны не дадут пару уйти в повреждённую ветвь."
+	header.toggled.connect(_preview)
+	y.form.add_child(header)
 	summary=y._note("",y.GOLD)
 	diameter=y._field("bore","Диаметр, мм",80.,15.,350.,1.)
 	diameter.value_changed.connect(_preview)
@@ -60,6 +65,9 @@ func _load(_index:=0):
 	var pipe:Dictionary=link.get("pipe",{})
 	diameter.set_value_no_signal(pipe.get("diameter_mm",80))
 	opened.set_pressed_no_signal(pipe.get("open",true))
+	var engine:int=engines[target.selected].id
+	header.set_pressed_no_signal(y.b.data.links.any(func(l):
+		return engine in [l.a,l.b] and l.get("pipe",{}).get("header",false)))
 	via=pipe.get("via_cm",[]).duplicate(true)
 	_update_points(0)
 
@@ -73,7 +81,7 @@ func _update_points(index:int):
 	_select(points.selected)
 
 func _path()->PackedVector3Array:
-	return Pipes.route(boilers[source.selected],engines[target.selected],via)
+	return Pipes.route(boilers[source.selected],engines[target.selected],via,header.button_pressed)
 
 func _select(i:int):
 	var path:=_path()
@@ -120,6 +128,11 @@ func _links()->Array:
 		link={"a":boilers[source.selected].id,"b":engines[target.selected].id,"channel":"steam"}
 		links.append(link)
 	link.pipe={"diameter_mm":int(diameter.value),"open":opened.button_pressed,"via_cm":via.duplicate(true)}
+	var engine:int=engines[target.selected].id
+	for l in links:
+		if l.has("pipe") and engine in [l.a,l.b]:
+			if header.button_pressed: l.pipe.header=true
+			else: l.pipe.erase("header")
 	return links
 
 func _preview(_value=null):

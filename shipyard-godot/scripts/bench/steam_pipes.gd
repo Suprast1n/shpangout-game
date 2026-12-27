@@ -1,18 +1,20 @@
 extends "res://scripts/bench/machine_mesh.gd"
 ## Геометрия в метрах. Положение штуцеров согласовано с SteamPipe::points в Rust.
 var branches:Dictionary={}
+var headers:Dictionary={}
 var signature:Array=[]
 var vapor:MultiMeshInstance3D
 
 static func xyz(p:Array)->Vector3:
 	return Vector3(p[0],p[1],p[2])*0.01
 
-static func route(a:Dictionary,b:Dictionary,via:Array)->PackedVector3Array:
+static func route(a:Dictionary,b:Dictionary,via:Array,header:=false)->PackedVector3Array:
 	var da:=xyz(a.size)
 	var db:=xyz(b.size)
 	var start:=xyz(a.at)+da*Vector3(0.06,0.5,0.76)
-	var end:=xyz(b.at)+db*Vector3(0.21,0.5,0.795)
-	end.y+=db.y*(-0.14 if start.y<end.y else 0.14)
+	var end:=xyz(b.at)+db*Vector3(0.07 if header else 0.21,0.5,0.795)
+	var offset:=0.32 if header else 0.14
+	end.y+=db.y*(-offset if start.y<end.y else offset)
 	var points:=PackedVector3Array([start])
 	for p in via: points.append(xyz(p))
 	points.append(end)
@@ -28,6 +30,7 @@ func rebuild(blocks:Array,connections:Array,cut:Vector3i,selected:=Vector2i.ZERO
 	if data==signature: return
 	signature=data.duplicate(true)
 	branches.clear()
+	headers.clear()
 	for child in get_children():
 		if child!=vapor:
 			remove_child(child)
@@ -37,11 +40,30 @@ func rebuild(blocks:Array,connections:Array,cut:Vector3i,selected:=Vector2i.ZERO
 		var b:Dictionary=parts.get(int(l.b),{})
 		if a.is_empty() or b.is_empty(): continue
 		var key:=Vector2i(a.id,b.id) if a.kind=="boiler" else Vector2i(b.id,a.id)
-		var path:=route(parts[key.x],parts[key.y],l.pipe.via_cm)
+		var header:bool=l.pipe.get("header",false)
+		var path:=route(parts[key.x],parts[key.y],l.pipe.via_cm,header)
 		if Array(path).any(func(p):return p.x*100>cut.x or p.y*100>cut.y or p.z*100>cut.z): continue
 		for i in path.size():
 			var p:=path[i]
 			path[i]=Vector3(p.x,p.z,-p.y)
+		if header:
+			if not headers.has(key.y):
+				var manifold:=preload("res://scripts/bench/steam_header.gd").new()
+				headers[key.y]=manifold
+				add_child(manifold)
+				var engine:Dictionary=parts[key.y]
+				var dim:=xyz(engine.size)
+				var mid:=xyz(engine.at)+dim*Vector3(0.07,0.5,0.795)
+				manifold.position=Vector3(mid.x,mid.z,-mid.y)
+				manifold.build(dim)
+			# Корпус невозвратного клапана между аварийной муфтой и коллектором.
+			var axis:=path[-2].direction_to(path[-1])
+			var d:=minf(path[-2].distance_to(path[-1])*0.16,0.09)
+			if d>0.001:
+				var seat:=path[-1]-axis*d*1.35
+				var radius:float=l.pipe.diameter_mm*0.0008+0.016
+				_tube(self,seat-axis*d,seat+axis*d,radius,BRASS)
+				_tube(self,seat-axis*d*0.6,seat+axis*d*0.6,radius*1.09,IRON)
 		_build_line(key,path,l.pipe.diameter_mm*0.0005+0.006,l.pipe.open,index if key==selected else -1)
 	_finish()
 

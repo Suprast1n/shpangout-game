@@ -4,6 +4,9 @@ use super::{box_inertia, ShipWorld};
 use crate::{flooding::FloodingNetwork, geometry::Component, hydrostatics::Vec3};
 
 mod exhaust;
+mod header;
+use header::Header;
+pub use header::{header_balance, Inlet};
 mod lines;
 pub use exhaust::entrainment;
 pub use lines::pipe_capacity;
@@ -79,6 +82,7 @@ pub struct SteamPlant {
     bins: Vec<Bin>,
     boilers: Vec<Boiler>,
     feeds: Vec<Feed>,
+    headers: Vec<Header>,
     lines: Vec<Line>,
     exhaust: exhaust::Exhaust,
 }
@@ -263,6 +267,7 @@ impl ShipWorld {
             exhaust: exhaust::Exhaust::build(w, &boilers),
             boilers,
             feeds,
+            headers: Header::build(&lines),
             lines,
         });
     }
@@ -335,6 +340,7 @@ impl ShipWorld {
             }
         }
         plant.allocate_lines();
+        plant.allocate_headers(dt);
         let coal = plant.coal();
         let need = plant
             .boilers
@@ -442,12 +448,17 @@ impl SteamPlant {
             "flow":b.steam,"feed":b.returned,"burn":b.burn,"kw":b.kw,
             "connected":self.feeds.iter().any(|f| f.sources.iter().any(|&(i,_)| self.boilers[i].id==b.id))
         })).collect();
-        serde_json::json!({"fresh":self.fresh,"mode":self.mode,"coal":self.coal(),"boilers":boilers,"pipes":self.line_report()})
+        serde_json::json!({"fresh":self.fresh,"mode":self.mode,"coal":self.coal(),"boilers":boilers,"pipes":self.line_report(),"headers":self.header_report()})
     }
 
     pub(super) fn hash_into(&self, mut add: impl FnMut(u64)) {
         add(self.mode as u64);
         add(self.fresh as u64);
+        for h in &self.headers {
+            add(u64::from(h.engine));
+            add(h.open as u64);
+            add(h.bar.to_bits());
+        }
         for l in &self.lines {
             add(u64::from(l.boiler));
             add(u64::from(l.engine));

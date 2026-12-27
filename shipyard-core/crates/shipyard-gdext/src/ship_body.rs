@@ -850,6 +850,18 @@ impl ShipSim {
     }
 
     #[func]
+    fn header_order(&mut self, engine: i64, open: bool) -> bool {
+        let (Ok(engine), Some(world)) = (u32::try_from(engine), self.world.as_mut()) else {
+            return false;
+        };
+        if !world.header_order(engine, open) {
+            return false;
+        }
+        self.record_input(ReplayInput::Header { engine, open });
+        true
+    }
+
+    #[func]
     fn pipe_order(&mut self, boiler: i64, engine: i64, action: i64) -> bool {
         let (Ok(boiler),Ok(engine),Ok(action))=(u32::try_from(boiler),u32::try_from(engine),u8::try_from(action)) else { return false; };
         let Some(w)=self.world.as_mut() else { return false; };

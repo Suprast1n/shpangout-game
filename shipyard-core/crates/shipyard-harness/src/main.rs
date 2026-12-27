@@ -1232,6 +1232,17 @@ fn main() {
         add("Дым", "Дрейф при ветре 10 м/с за 0,42 с", "м",
             10. * (0.42 - shipyard_core::simulation::steam::entrainment(0.42)),
             4.2 / std::f64::consts::E, 1e-10);
+        // Два одинаковых ввода по 40 кВт при перепаде 1 бар.
+        // Половина расхода на каждом даёт четверть перепада.
+        use shipyard_core::simulation::steam::{header_balance, Inlet};
+        let hot = Inlet { bar: 10., pipe_kw: 40., available_kw: 80. };
+        let cold = Inlet { bar: 6., ..hot };
+        add("Пар", "Общий коллектор, два ввода", "бар",
+            header_balance(&[hot, hot], 40.).0, 9.75, 1e-10);
+        add("Пар", "Обратный клапан при 6 бар", "бар",
+            header_balance(&[hot, cold], 20.).0, 9.75, 1e-10);
+        add("Пар", "Предел испарения и сечения", "кВт",
+            header_balance(&[hot, Inlet { available_kw: 5., ..cold }], 100.).1, 45., 1e-10);
         // D=0,1 м, L=8 м, два колена. K=2+2+1,5=5,5.
         add("Пар", "Расход при перепаде 11 кПа", "кг/с",
             shipyard_core::simulation::steam::pipe_capacity(0.1,8.,2,2.5,11000.),

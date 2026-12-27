@@ -14,8 +14,9 @@ impl SteamPipe {
         let db = engine.dimensions();
         a.x -= 0.44 * da[0];
         a.z += 0.26 * da[2];
-        b.x -= 0.29 * db[0];
-        b.y += if a.y < b.y { -0.14 } else { 0.14 } * db[1];
+        b.x -= (if self.header { 0.43 } else { 0.29 }) * db[0];
+        let offset = if self.header { 0.32 } else { 0.14 };
+        b.y += if a.y < b.y { -offset } else { offset } * db[1];
         b.z += 0.295 * db[2];
         let mut path = vec![a];
         path.extend(
@@ -42,17 +43,18 @@ pub(super) struct Line {
     pub engine: u32,
     pub open: bool,
     pub broken: bool,
+    pub header: bool,
     pub escaped: f64,
     pub request: f64,
     pub fraction: f64,
     diameter: f64,
     length: f64,
     bends: usize,
-    flow: f64,
+    pub(super) flow: f64,
     leak: f64,
-    upstream: f64,
+    pub(super) upstream: f64,
     downstream: f64,
-    limit: f64,
+    pub(super) limit: f64,
 }
 
 impl Line {
@@ -87,6 +89,7 @@ impl Line {
                 engine: other,
                 open: pipe.open,
                 broken: false,
+                header: pipe.header,
                 escaped: 0.,
                 request: 0.,
                 fraction: 0.,
@@ -147,7 +150,7 @@ impl SteamPlant {
                 // Свободный выход до отказавшей муфты ограничен сечением трубы.
                 line.leak = line.limit;
                 b.leak_rate += line.leak;
-            } else {
+            } else if !line.header {
                 let kw = line.request.min(line.limit * work_kj(b.temp));
                 if line.request > 0. {
                     line.fraction = kw / line.request;
@@ -180,7 +183,7 @@ impl SteamPlant {
                 serde_json::json!({
                     "boiler":l.boiler,"engine":l.engine,"open":l.open,"broken":l.broken,
                     "flow":l.flow,"leak":l.leak,"escaped":l.escaped,"bar":l.downstream,
-                    "length":l.length,"bends":l.bends,"limit":l.limit
+                    "header":l.header,"length":l.length,"bends":l.bends,"limit":l.limit
                 })
             })
             .collect()
