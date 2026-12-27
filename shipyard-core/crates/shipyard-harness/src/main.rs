@@ -1216,6 +1216,13 @@ fn main() {
             active: false,
         };
         add("верфь", "лист стали 4 мм, 1 м²", "кг", b.mass(), 31.4, 1e-9);
+        use shipyard_core::simulation::steam::{pressure, work_kj};
+        add("Пар", "Холодная вода", "бар", pressure(20.), 0., 1e-10);
+        add("Пар", "Насыщение 180 °C", "бар", pressure(180.), 9.02, 1e-9);
+        add("Пар", "Клапан 195 °C", "бар", pressure(195.), 13.04, 1e-9);
+        let stage = (0.2_f64/10.03).cbrt();
+        let delta = 453.15*(1.-stage.powf(3./13.));
+        add("Пар", "Три ступени при 180 °C", "кДж/кг", work_kj(180.), 3.*0.55*2.08*delta, 1e-8);
         // Полезный объём 2 × 1 × 1 м, стенки и дно по 10 мм.
         let mut bin = Block {
             kind: Component::Bunker,

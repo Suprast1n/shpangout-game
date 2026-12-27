@@ -52,6 +52,7 @@ var walk_button := Button.new()
 var comparison: VBoxContainer
 var _inertia_dialog: AcceptDialog
 var legacy_hull_skin: Material
+var steam_panel
 var telegraph: VBoxContainer
 const HelmStation := preload("res://scripts/helm_station.gd")
 var helm_station: HelmStation
@@ -1032,6 +1033,10 @@ func _build_trial_controls() -> void:
 		telegraph=preload("res://scripts/telegraph.gd").new()
 		column.add_child(telegraph)
 		telegraph.setup(ship)
+		if ship.steam_report()!="{}":
+			steam_panel=preload("res://scripts/steam_panel.gd").new()
+			column.add_child(steam_panel)
+			steam_panel.setup(ship,blocks)
 	column.add_child(weather_label)
 	trial_notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	trial_notice.add_theme_color_override("font_color", Color("#7AEDD1"))
@@ -1277,6 +1282,7 @@ func _sync_helm_station() -> void:
 
 
 func _update_hud() -> void:
+	if steam_panel: steam_panel.refresh()
 	if telegraph:
 		telegraph._refresh()
 	_sync_helm_station()

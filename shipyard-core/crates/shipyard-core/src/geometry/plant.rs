@@ -178,6 +178,21 @@ impl Hull {
                 if !d.follow_hull && !overlaps(d.x, [-d.width / 2., d.width / 2.]) {
                     continue;
                 }
+                // Вварной стакан заканчивается вровень с верхней палубой.
+                // Съёмная наружная труба ставится на фланец. Свободного просвета нет.
+                if b.kind == Uptake
+                    && (q - top).abs() < EPS
+                    && (hi - top).abs() < EPS
+                    && (lo - top).abs() < EPS
+                    && d.follow_hull
+                    && !d.openings().any(|h| overlaps(h.x, h.y))
+                    && self.samples(b).iter().all(|&s| {
+                        d.span(Some(self), s)
+                            .is_some_and(|(a, b)| a <= y + EPS && b >= v - EPS)
+                    })
+                {
+                    continue;
+                }
                 if !d.shafts.iter().any(|h| {
                     h.x[0] <= x + EPS && h.x[1] >= u - EPS && h.y[0] <= y + EPS && h.y[1] >= v - EPS
                 }) {

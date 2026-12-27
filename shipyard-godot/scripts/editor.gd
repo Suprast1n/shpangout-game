@@ -49,9 +49,10 @@ const LINER_LESSON := "Учебный лайнер с чертежом"
 const LEGACY_LINER_LESSON := "Лайнер · по чертежу"
 const LINER_SECTION := 48
 var liner_guide := preload("res://scripts/liner_lesson.gd").new()
+const STEAM_SAMPLE := "Ладога · паровая проба"
 const SAMPLE := "Ладога · 48 м"
 var yard := preload("res://scripts/bench/yard.gd").new()
-const BUILDS := {SAMPLE:"ladoga","Грузовой пароход · 136 м":"cargo_steamer","Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Палубы · проба":"deck_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors", LINER_LESSON:"liner_lesson"}
+const BUILDS := {STEAM_SAMPLE:"steam_trial",SAMPLE:"ladoga","Грузовой пароход · 136 м":"cargo_steamer","Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Палубы · проба":"deck_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors", LINER_LESSON:"liner_lesson"}
 var plan := preload("res://scripts/interior_plan.gd").new()
 var hull_controls: Array[Control] = []
 const UNDO_CAP := 100
@@ -174,7 +175,8 @@ func _build_ui() -> void:
 	fresh.text="Создать  ▾"
 	fresh.get_popup().add_item("Пустой стапель")
 	fresh.get_popup().add_item(SAMPLE)
-	fresh.get_popup().id_pressed.connect(func(i): _replace_project("Пустой стапель" if i==0 else SAMPLE))
+	fresh.get_popup().add_item(STEAM_SAMPLE)
+	fresh.get_popup().id_pressed.connect(func(i): _replace_project(["Пустой стапель",SAMPLE,STEAM_SAMPLE][i]))
 	bar.add_child(fresh)
 	bar.add_child(VSeparator.new())
 	for m in ["Сечение", "Бок", "Полуширота", "Интерьер", "3D"]:

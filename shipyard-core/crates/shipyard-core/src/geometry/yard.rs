@@ -275,7 +275,7 @@ impl super::Workbench {
     /// Допуск к тяге. Вал без парового оборудования сохраняет прежний привод.
     /// Установка с паровой машиной требует замкнутого контура именно этой машины.
     pub fn shaft_supplied(&self, shaft: u32) -> bool {
-        use super::{Channel, Component::*};
+        use super::Component::*;
         if !self
             .blocks
             .iter()
@@ -283,6 +283,13 @@ impl super::Workbench {
         {
             return true;
         }
+        !self.shaft_boilers(shaft).is_empty()
+    }
+
+    /// Через какие котлы замыкается контур конкретного вала.
+    pub(crate) fn shaft_boilers(&self, shaft: u32) -> Vec<u32> {
+        use super::{Channel, Component::*};
+        let mut ids = Vec::new();
         let adjacent = |id, channel, kind| {
             self.links
                 .iter()
@@ -308,16 +315,15 @@ impl super::Workbench {
             let sources = adjacent(engine, Channel::Steam, Boiler);
             for condenser in adjacent(engine, Channel::Steam, Condenser) {
                 for pump in adjacent(condenser, Channel::Fluid, Pump) {
-                    if adjacent(pump, Channel::Fluid, Boiler)
-                        .iter()
-                        .any(|id| sources.contains(id))
-                    {
-                        return true;
+                    for id in adjacent(pump, Channel::Fluid, Boiler) {
+                        if sources.contains(&id) { ids.push(id); }
                     }
                 }
             }
         }
-        false
+        ids.sort_unstable();
+        ids.dedup();
+        ids
     }
 }
 

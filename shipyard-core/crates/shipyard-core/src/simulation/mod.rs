@@ -22,6 +22,7 @@ mod replay;
 mod resistance;
 mod rudder;
 mod session;
+pub mod steam;
 mod slam_loads;
 mod slamming;
 mod strait;

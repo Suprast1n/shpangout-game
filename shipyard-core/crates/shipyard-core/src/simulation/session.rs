@@ -27,6 +27,8 @@ pub struct WorldRecipe {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub editable_drives: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steam_plant: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub port_trial: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub storm_trial: bool,

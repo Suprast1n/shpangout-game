@@ -297,6 +297,7 @@ impl ShipSim {
             propeller: hull_resistance,
             added_inertia: hull_resistance,
             editable_drives: hull_resistance,
+            steam_plant: hull_resistance,
             port_trial: scenario == "port",
             storm_trial: matches!(scenario, "storm" | "storm_bar"),
             slam_loads: matches!(scenario, "storm" | "storm_bar"),
@@ -807,6 +808,23 @@ impl ShipSim {
             }
         }
         result
+    }
+
+    #[func]
+    fn steam_report(&self) -> GString {
+        let Some(p) = self.world.as_ref().filter(|w| w.debris.is_none()).and_then(|w|w.steam.as_ref()) else {
+            return "{}".into();
+        };
+        p.report().to_string().as_str().into()
+    }
+
+    #[func]
+    fn stoke(&mut self, mode: i64) -> bool {
+        let Ok(mode) = u8::try_from(mode) else {return false;};
+        let Some(w) = self.world.as_mut() else { return false; };
+        if !w.stoke(mode) {return false;}
+        self.record_input(ReplayInput::Stoke { mode });
+        true
     }
 
     #[func]
@@ -3005,6 +3023,7 @@ impl ShipSim {
         }
         if r.editable_drives && r.propeller {
             world.enable_installed_drives();
+            if r.steam_plant { world.enable_steam(); }
         }
         if r.port_trial {
             world.enable_port_trial();

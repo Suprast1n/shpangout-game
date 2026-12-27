@@ -143,6 +143,7 @@ pub struct ShipWorld {
     pub rudder: Option<Rudder>,
     pub propeller: Option<Propeller>,
     pub installed_drives: Option<Vec<InstalledDrive>>,
+    pub steam: Option<super::steam::SteamPlant>,
     pub telegraph: Option<[f64; 3]>,
     pub port_trial: Option<PortTrial>,
     pub cape_moorings: Option<super::CapeMoorings>,
@@ -286,6 +287,7 @@ impl ShipWorld {
             rudder: None,
             propeller: None,
             installed_drives: None,
+            steam: None,
             telegraph: None,
             port_trial: None,
             cape_moorings: None,
@@ -398,6 +400,7 @@ impl ShipWorld {
             rudder: None,
             propeller: None,
             installed_drives: None,
+            steam: None,
             telegraph: None,
             port_trial: None,
             cape_moorings: None,
@@ -1509,6 +1512,7 @@ impl ShipWorld {
         self.tick_orders();
         // Повреждения и затопление (ПАКЕТ 003): очередь пробоев + шаг графа.
         self.tick_damage(dt);
+        self.tick_steam(dt);
         // Прочность корпусной балки (ПАКЕТ 004): эпюры, трещины/разрывы, разлом→пробоина.
         self.tick_structure();
         // Разлом мог только что родить обломки — этот тик уже за них.
@@ -1579,13 +1583,14 @@ impl ShipWorld {
         if let Some(drives) = self.installed_drives.as_mut() {
             let nominal = (0.03 * self.mass.mass).clamp(750.0, 1_800_000.0);
             let order = (self.controls.thrust_n / nominal).clamp(-0.5, 1.0);
-            for drive in drives.iter_mut().filter(|d| d.shaft_id.is_some()) {
+            for (i, drive) in drives.iter_mut().enumerate().filter(|(_, d)| d.shaft_id.is_some()) {
                 let setting = if let Some(orders) = self.telegraph {
                     let lever = orders[drive.channel];
                     if lever < 0.0 { lever * 0.5 } else { lever }
                 } else {
                     order
                 };
+                let setting = self.steam.as_ref().map_or(setting, |p| p.lever(i));
                 drive.propeller.advance(setting * drive.propeller.max_thrust, dt);
             }
             if let Some(drives) = &self.installed_drives {
@@ -1828,6 +1833,9 @@ impl ShipWorld {
     /// Хеш полного состояния — для тестов детерминизма и replay.
     pub fn state_hash(&self) -> u64 {
         let mut h = self.body.state_hash();
+        if let Some(plant) = &self.steam {
+            plant.hash_into(|v| { h ^= v; h = h.wrapping_mul(0x100000001b3); });
+        }
         if let Some(grid)=&self.local_water {
             h^=grid.fingerprint^0x5741544552;
             if let Some(fine)=&grid.detail { h ^= fine.fingerprint.rotate_left(31)^0x46494e45; }

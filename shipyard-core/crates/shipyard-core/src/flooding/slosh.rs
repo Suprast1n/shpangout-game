@@ -183,7 +183,7 @@ impl FloodingNetwork {
         (self.surface_normal(i) - self.up).dot(&p)
     }
 
-    pub(super) fn level_at(&self, i: usize, p: Vec3) -> f64 {
+    pub(crate) fn level_at(&self, i: usize, p: Vec3) -> f64 {
         self.deck_flow
             .level(i, p, self.up)
             .unwrap_or_else(|| self.surface(i).elevation - self.plane_offset(i, p))

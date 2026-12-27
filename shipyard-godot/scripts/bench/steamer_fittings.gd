@@ -3,6 +3,14 @@ extends Node3D
 var current: Array = []
 var mats: Dictionary = {}
 var counts: Dictionary = {}
+var grates:Dictionary={}
+
+func set_fire(id:int,lit:bool):
+	for door in grates.get(id,[]):
+		var mat:StandardMaterial3D=door.material_override
+		mat.emission_enabled=lit
+		mat.emission=Color("f97022")
+		mat.emission_energy_multiplier=1.65
 
 
 func _material(color: Color, satin: bool) -> StandardMaterial3D:
@@ -61,6 +69,7 @@ func rebuild(blocks: Array) -> void:
 		remove_child(child)
 		child.queue_free()
 	counts.clear()
+	grates.clear()
 	var mast_tops: Array[Vector3] = []
 	for b in blocks:
 		var appearance: String=b.get("decor_profile",b.kind)
@@ -78,7 +87,7 @@ func rebuild(blocks: Array) -> void:
 			"stack","uptake":
 				_flue(base,size,color,appearance=="stack")
 			"boiler","condenser","steamengine":
-				_plant(appearance,base,size)
+				_plant(appearance,base,size,int(b.id))
 			"roof":
 				_box(base+Vector3.UP*size.y*0.5,size,color)
 				for side in [-1,1]:
@@ -136,7 +145,7 @@ func rebuild(blocks: Array) -> void:
 		_tube(mid,to,0.022,0.022,Color("#3b3935"),false,5)
 
 # Местные оси машинного отделения. Основание совпадает с отметкой установки.
-func _plant(kind: String, p: Vector3, s: Vector3) -> void:
+func _plant(kind: String, p: Vector3, s: Vector3, id:int) -> void:
 	var brass := Color("bd884f")
 	var cast := Color("324548")
 	var steel := Color("839399")
@@ -181,10 +190,15 @@ func _plant(kind: String, p: Vector3, s: Vector3) -> void:
 		for f in [-0.86,0.86]:
 			var valve:Vector3=header+end*f
 			_tube(valve-Vector3.UP*radius*0.18,valve,radius*0.06,radius*0.06,brass,true)
+		grates[id]=[]
 		for i in [-1,0,1]:
 			var door:=axis-end+Vector3(0,-radius*0.36,i*radius*0.52)
 			_tube(door,door-end*0.047,radius*0.23,radius*0.23,brass,true,24)
-			_tube(door-end*0.048,door-end*0.06,radius*0.18,radius*0.18,dark)
+			if end.length()*0.012>=0.005:
+				_tube(door-end*0.048,door-end*0.06,radius*0.18,radius*0.18,dark)
+				var grate:=get_child(-1) as MeshInstance3D
+				grate.material_override=grate.material_override.duplicate()
+				grates[id].append(grate)
 			for j in range(-1,2):
 				var handle:Vector3=door-end*0.063+Vector3.UP*j*radius*0.065
 				_tube(handle-Vector3.BACK*radius*0.13,handle+Vector3.BACK*radius*0.13,0.012,0.012,steel)
