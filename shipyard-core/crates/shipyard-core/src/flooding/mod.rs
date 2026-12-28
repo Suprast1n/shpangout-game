@@ -21,6 +21,7 @@ mod doors;
 mod deck_flow;
 pub use deck_flow::levels::FlowLevel;
 mod weather_deck;
+mod deck_bands;
 pub use doors::DoorSeal;
 mod hold;
 mod hydraulics;

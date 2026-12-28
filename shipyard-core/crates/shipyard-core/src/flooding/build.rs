@@ -116,6 +116,14 @@ fn horizontal(parts: &[Part], xy: [f64; 2], z: f64) -> Option<Tool> {
 
 impl FloodingNetwork {
     pub fn from_design(hull: &Hull, draft: f64) -> Result<Self> {
+        Self::with_deck_divisions(hull, draft, Self::DECK_DIVISIONS)
+    }
+
+    /// Проба чувствительности на одном чертеже. Шаг редактора не меняется.
+    pub fn with_deck_divisions(hull: &Hull, draft: f64, divisions: usize) -> Result<Self> {
+        if !(1..=Self::MAX_DIVISIONS).contains(&divisions) {
+            return Err(CoreError::Invalid("Для пробы настила нужно от 1 до 8 участков"));
+        }
         hull.validate()?;
         hull.check_shell()?;
         let mut net = Self::new(draft);
@@ -522,6 +530,9 @@ impl FloodingNetwork {
             }
         }
         net.install_bilges(hull, &xs, &ys, &columns)?;
+        if exposed.is_some() {
+            net.refine_deck_bands(divisions);
+        }
         net.weather_decks(hull)?;
         net.weather_flow = net.compartments.iter().any(|c| c.weather_deck);
         net.current_feedback |= net.weather_flow;

@@ -85,6 +85,7 @@ fn trial(per_m: usize, hz: usize, front: bool) -> [f64; 4] {
 }
 
 pub(super) fn check(mut add: impl FnMut(&'static str, &str, &'static str, f64, f64, f64)) {
+    transverse_bands(&mut add);
     // Четыре столба с равномерным уклоном. У центральной грани
     // глубины 0,225 и 0,275 м с учётом половины линейной поправки.
     // При симметричных скоростях сигнала ±√(g h_max) расход HLL
@@ -192,4 +193,74 @@ pub(super) fn check(mut add: impl FnMut(&'static str, &str, &'static str, f64, f
     let fine = trial(16, 240, true);
     add("Фронт", "Прошло 10 л, 240 Гц", "с", fine[0], exact[0], 0.02);
     add("Фронт", "За 4 м, 240 Гц", "м³", fine[1], exact[1], 0.002);
+}
+
+// Геометрический эталон. Две полосы длиной 6,87 м на расстоянии
+// 3,75…5,40 м от диаметральной плоскости у грузового люка.
+fn transverse_bands(add: &mut impl FnMut(&'static str, &str, &'static str, f64, f64, f64)) {
+    use shipyard_core::geometry::Hull;
+    let hull = Hull::from_json(include_str!(
+        "../../../../shipyard-godot/blueprints/cargo_steamer.json"
+    ))
+    .expect("чертёж парохода");
+    let net = FloodingNetwork::from_design(&hull, 4.5).expect("сборка настила");
+    let mut surface = 0.;
+    let mut first = 0.;
+    let mut second = 0.;
+    let mut width = 0_f64;
+    for c in net.compartments.iter().filter(|c| {
+        c.weather_deck && c.x_start == 26. && c.y_center.abs() > 3.75 && c.y_center.abs() < 5.4
+    }) {
+        let area = c.plan_area();
+        surface += area;
+        first += area * c.y_center;
+        second += area * (c.y_center.powi(2) + c.breadth.powi(2) / 12.);
+        width = width.max(c.breadth);
+    }
+    let hatch: f64 = net
+        .openings
+        .iter()
+        .filter(|o| o.profile_hatch == Some(0))
+        .map(|o| o.area)
+        .sum();
+    add(
+        "Настил",
+        "Ширина после деления",
+        "м",
+        width,
+        1.65 / 4.,
+        1e-10,
+    );
+    add(
+        "Настил",
+        "Площадь обоих проходов",
+        "м²",
+        surface,
+        2. * 6.87 * 1.65,
+        1e-10,
+    );
+    add(
+        "Настил",
+        "Первый момент относительно ДП",
+        "м³",
+        first,
+        0.,
+        1e-10,
+    );
+    add(
+        "Настил",
+        "Второй момент относительно ДП",
+        "м⁴",
+        second,
+        2. * 6.87 * (5.4_f64.powi(3) - 3.75_f64.powi(3)) / 3.,
+        1e-9,
+    );
+    add(
+        "Настил",
+        "Вырез грузового люка",
+        "м²",
+        hatch,
+        9. * 7.2,
+        1e-10,
+    );
 }

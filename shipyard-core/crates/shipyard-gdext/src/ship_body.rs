@@ -1852,11 +1852,25 @@ impl ShipSim {
 
     #[func]
     fn attach_build(&mut self) -> bool {
+        self.compile_deck(FloodingNetwork::DECK_DIVISIONS)
+    }
+
+    /// Только до запуска времени. Нужна для проверки одного чертежа в Godot.
+    #[func]
+    fn attach_deck_probe(&mut self, divisions: i64) -> bool {
+        if self.world.as_ref().is_some_and(|w| w.clock.tick != 0) {
+            self.last_error = "Уточнить настил можно только перед началом рейса".into();
+            return false;
+        }
+        self.compile_deck(usize::try_from(divisions).unwrap_or(0))
+    }
+
+    fn compile_deck(&mut self, divisions: usize) -> bool {
         let Some(world) = self.world.as_ref() else {
             self.last_error = "мир не загружен".into();
             return false;
         };
-        let net = match FloodingNetwork::from_design(&world.hull,world.draft()) {
+        let net = match FloodingNetwork::with_deck_divisions(&world.hull, world.draft(), divisions) {
             Ok(n) => n,
             Err(e) => { self.last_error=e.to_string(); return false; }
         };
