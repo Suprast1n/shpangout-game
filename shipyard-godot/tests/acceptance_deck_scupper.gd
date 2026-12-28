@@ -39,21 +39,24 @@ func exercise() -> void:
 	var slots: Array=graph.openings.filter(func(o): return o.kind=="scupper")
 	check(not slots.is_empty() and slots.all(func(o): return o.a>=0 and o.b==-1 and not o.operable),
 		"створки отводят воду только из настила за борт")
-	var off: String=before
 	var results: Array[Vector3]=[]
 	for on in [true,false]:
-		if not on:
-			check(ship.load_trial_design(off) and ship.attach_build(),"тот же корпус без шпигатов")
-		ship.set_wave(4.5,13.0,-TAU*3.6/13.0)
-		ship.advance_ticks(120)
+		# В обоих рейсах включаем одинаковую качку и повреждение обшивки.
+		check(ship.load_trial_design(after if on else before) and ship.attach_build()
+			and ship.set_coupled_water(true), "одинаковые условия старта")
+		ship.set_wave(3.2,30.0,-TAU*3.6/30.0)
+		ship.advance_ticks(15)
 		var wet: float=ship.deck_water_m3()
-		ship.set_calm()
 		var liters:=0.0
-		for i in 20:
-			for j in 12:
-				ship.advance_ticks(1)
-				liters+=ship.deck_scupper_lps()/120.0
+		# Мгновенное выключение гребня под катером вызывает удар днищем.
+		# Уводим гребень за секунду, проверяем отсутствие пробоины.
+		for i in 240:
+			if i < 120:
+				ship.set_wave(3.2*(119-i)/120.0,30.0,-TAU*3.6/30.0)
+			ship.advance_ticks(1)
+			liters+=ship.deck_scupper_lps()/120.0
 		var remains: float=ship.deck_water_m3()
+		check(JSON.parse_string(ship.slamming_report()).breach_count==0, "обшивка цела")
 		results.append(Vector3(wet,remains,liters))
 		check(wet>0.02 and absf(ship.flood_volume_m3()-remains)<0.00001,"палуба намокла, под закрытым люком сухо")
 		if on:
@@ -63,7 +66,7 @@ func exercise() -> void:
 				"сток воспроизводится после сохранения")
 	print("DECK SCUPPER: после гребня %.3f / %.3f м³; остаток %.3f / %.3f м³; сток %.3f л" % [
 		results[0].x,results[1].x,results[0].y,results[1].y,results[0].z])
-	check(results[0].z>0.5 and results[1].z<0.00001 and results[0].y<results[1].y,
+	check(absf(results[0].x-results[1].x)<1e-7 and results[0].z>0.5 and results[1].z<0.00001 and results[0].y<results[1].y,
 		"по тому же гребню шпигаты уменьшают оставшийся объём на палубе")
 	print("ACCEPTANCE DECK SCUPPER: ","PASS" if ok else "FAIL")
 	tree.quit(0 if ok else 1)

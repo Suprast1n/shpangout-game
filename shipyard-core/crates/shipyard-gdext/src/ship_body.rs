@@ -502,6 +502,39 @@ impl ShipSim {
         })
     }
 
+    /// Вода на открытой палубе. Масса (кг), ЦТ (м), средняя скорость
+    /// вдоль и поперёк судна (м/с), приток, слив и передача внутрь (м³/с).
+    #[func]
+    fn deck_water_report(&self) -> PackedFloat64Array {
+        use shipyard_core::flooding::Port;
+        let Some(n) = self.world.as_ref().and_then(|w| w.flooding.as_ref())
+            .filter(|n| n.weather_flow) else { return PackedFloat64Array::new(); };
+        let mut data = [0.; 9];
+        for (i,c) in n.compartments.iter().enumerate().filter(|(_,c)| c.weather_deck && c.water>0.) {
+            let p = n.surface(i).centroid;
+            let [u,v] = n.current(i);
+            data[0] += c.water;
+            for (dst, x) in data[1..6].iter_mut().zip([p.x,p.y,p.z,u,v]) {
+                *dst += c.water*x;
+            }
+        }
+        let volume = data[0];
+        if volume > 0. {
+            for x in &mut data[1..6] { *x /= volume; }
+        }
+        data[0] *= n.rho;
+        let on_deck = |p| matches!(p,Port::Compartment(i) if n.compartments[i].weather_deck);
+        for o in n.openings.iter().filter(|o| o.moved != 0.) {
+            let (src,dst) = if o.moved>0. {(o.a,o.b)} else {(o.b,o.a)};
+            if on_deck(src) == on_deck(dst) {continue;}
+            if src == Port::Sea {data[6] += o.moved.abs();}
+            else if dst == Port::Sea {data[7] += o.moved.abs();}
+            else if on_deck(src) {data[8] += o.moved.abs();}
+            else {data[8] -= o.moved.abs();}
+        }
+        PackedFloat64Array::from(&data[..])
+    }
+
     /// Геометрия последнего шага в локальной СК корабля. Пустой трюм
     /// возвращает null. Вызов не изменяет мир и журнал повторов.
     #[func]

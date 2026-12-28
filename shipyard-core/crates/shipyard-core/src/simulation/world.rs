@@ -2156,6 +2156,9 @@ impl ShipWorld {
             if net.inertial && net.spatial {
                 net.slosh.hash_into(&mut mix);
             }
+            if net.weather_flow {
+                mix(0x6465636b666c6f77);
+            }
             net.deck_flow.hash_into(&mut mix);
             for q in &net.momentum {
                 mix(q[0].to_bits());

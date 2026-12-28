@@ -97,7 +97,7 @@ impl FloodingNetwork {
             if self.deck_flow.handles(index) || pool.as_ref().is_some_and(|p| p.joined(index)) {
                 return;
             }
-            if weather && o.kind == super::OpeningKind::Passage && [o.a, o.b]
+            if (weather || self.weather_flow) && o.kind == super::OpeningKind::Passage && o.span > 0. && [o.a, o.b]
                 .iter().all(|p| matches!(p, Port::Compartment(i) if self.compartments[*i].weather_deck)) {
                 return;
             }

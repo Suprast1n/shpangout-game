@@ -517,6 +517,10 @@ pub struct FloodingNetwork {
     /// Включается для новых сборок. Старые ленты сохраняют прежние проходы.
     #[serde(default)]
     pub shallow_water: bool,
+    /// Инерция воды только на наружных настилах. Старые записи сохраняют
+    /// прежний расчёт через перепад давления.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub weather_flow: bool,
     /// Отметка открытого настила новых рейсов. Отсутствует у прежних лент.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow_floor: Option<f64>,
@@ -665,6 +669,7 @@ impl FloodingNetwork {
             inertial: false,
             edge_inertia: true,
             shallow_water: false,
+            weather_flow: false,
             flow_floor: None,
             flow_levels: vec![],
             falling_streams: false,

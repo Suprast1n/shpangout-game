@@ -764,6 +764,50 @@ fn main() {
     }
 
     {
+        // Кромка шириной 1 м, глубина с моря 20 см, открытая палуба сухая.
+        // Средняя скорость перелива из интеграла Торричелли по высоте.
+        let mut n = FloodingNetwork::new(0.2);
+        n.spatial = true;
+        n.weather_flow = true;
+        n.current_feedback = true;
+        let dt = 1. / 120.;
+        let mut c = Compartment::new("Настил", 1., 1., 0., 2.);
+        c.weather_deck = true;
+        n.add_compartment(c.clone());
+        n.add_compartment(c.at_x(1.));
+        let a = Port::Compartment(0);
+        let b = Port::Compartment(1);
+        let mut edge = Opening::new("Нос", b, Port::Sea, 1., 0.5, OpeningKind::Gunwale);
+        edge.span = 1.;
+        edge.xy = Some([2., 0.]);
+        edge.cd = 0.6;
+        n.add_opening(edge);
+        let mut link = Opening::new("Настил", a, b, 2., 1., OpeningKind::Passage);
+        link.span = 2.;
+        link.xy = Some([1., 0.]);
+        n.add_opening(link);
+        n.step(dt);
+        let u = (2. / 3.) * 0.6 * (2. * GRAVITY * 0.2).sqrt();
+        let v = u * 0.2 * dt;
+        add("Палуба", "Принято от гребня", "м³", n.total_water(), v, 1e-10);
+        add("Палуба", "Скорость от носа к корме", "м/с", n.current(1)[0], -u, 1e-10);
+        n.openings[0].open = false;
+        // На сухой левой стороне поток Русанова из правой части
+        // равен −h·(u + √(gh)/2). За кромкой вода больше не поступает.
+        n.step(dt);
+        let moved = v * (u + 0.5 * (GRAVITY * v).sqrt()) * dt;
+        add("Палуба", "Фронт на сухом настиле", "м³", n.compartments[0].water, moved, 1e-10);
+        add("Палуба", "Сумма после переноса", "м³", n.total_water(), v, 1e-10);
+        let drag = (GRAVITY * v).sqrt() * dt;
+        let p = -u * v * (1. - drag) - 0.5 * GRAVITY * v * v * dt;
+        let current = n.current(0)[0] * n.compartments[0].water
+            + n.current(1)[0] * n.compartments[1].water;
+        add("Палуба", "Импульс воды", "кг·м/с", current * n.rho, p * n.rho, 1e-9);
+        add("Палуба", "Ответ корпуса", "Н", n.current_load_at(Default::default()).0.x,
+            (-u * v - p) * n.rho / dt, 1e-8);
+    }
+
+    {
         // Прорыв плотины на сухой горизонтальный настил. В сечении затвора
         // h*=4h/9, u*=2sqrt(gh)/3 по Риттеру. На первом шаге фронт ещё
         // не влияет на соседние границы. Измеряем по фактической прибавке.

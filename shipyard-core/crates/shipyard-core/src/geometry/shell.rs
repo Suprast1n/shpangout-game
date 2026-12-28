@@ -786,7 +786,8 @@ mod tests {
         });
         let mut closed = FloodingNetwork::from_design(&h, 2.2).unwrap();
         closed.step(1. / 120.);
-        assert_eq!(closed.total_water(), 0.);
+        assert!(closed.total_water() > 0.);
+        assert!(closed.compartments.iter().all(|c| c.weather_deck || c.water == 0.));
         assert_eq!(loft_skin(&h, 24).unwrap(), {
             h.parts.clear();
             loft_skin(&h, 24).unwrap()

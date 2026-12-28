@@ -52,6 +52,8 @@ func exercise() -> void:
 	var spray_tick := 0
 	var first_spray := 0
 	var splash_save := ""
+	var saved_at := 0
+	var on_deck := 0.
 	var max_error := 0.
 	var treads := {}
 	var floor_wet := false
@@ -82,9 +84,13 @@ func exercise() -> void:
 			spray_tick = tick
 		if tick in [384,400,416,432]:
 			measure_sheet(tick)
-		if tick == 420:
-			check(spray > 0.001, "Брызги в момент сохранения")
+		# Время удара зависит от посадки и движения воды по палубе.
+		if tick >= 300 and saved_at == 0 and spray > 0.001:
 			splash_save = ship.trial_save()
+			saved_at = tick
+		var flow: PackedFloat64Array = ship.deck_water_report()
+		on_deck += (flow[6] - flow[7] - flow[8]) / 120.
+		max_error = maxf(max_error, maxf(absf(on_deck - deck), absf(flow[8] - q)))
 		check(spray >= 0. and spray <= air[0] + 1e-10, "Брызги входят в объём летящей воды")
 		peak = maxf(peak, air[0])
 		var drift: Vector3 = ship.hatch_displacement_m()
@@ -110,8 +116,9 @@ func exercise() -> void:
 	check(first_deck > 0 and first_sheet > first_deck and absi(first_air - first_sheet) <= 1 and first_contact > first_air, "Палуба, перелив, удар")
 	check(floor_wet and treads.size() >= 2, "Намокли и проступи, и настил")
 	check(max_error < 1e-8 and crossed > 0.1, "Расход через люк и баланс всей воды")
+	check(saved_at > 0 and saved_at < 720, "Сохранение во время брызг до конца прогона")
 	check(ship.load_trial(splash_save) and ship.spray_volume_m3() > 0.001, "Загрузка во время разлёта")
-	ship.advance_ticks(300)
+	ship.advance_ticks(720 - saved_at)
 	check(ship.state_hash() == expected, "Продолжение с брызгами")
 	check(ship.load_trial(snapshot), "Загрузка в момент перелива")
 	ship.advance_ticks(420)
@@ -122,10 +129,20 @@ func exercise() -> void:
 	check(ship.load_trial(snapshot), "Возврат к открытому люку")
 	var passed: float = ship.flood_volume_m3() - ship.deck_water_m3()
 	var flying: float = ship.falling_water_sample()[0]
+	check(not ship.hatch_displacement_m().is_zero_approx(), "Поток из люка ещё в воздухе")
 	check(ship.order_opening(hold.hatches[0].index, false, 0.), "Закрыть люк под волной")
-	ship.advance_ticks(240)
+	# Общий объём в полёте включает каскады со ступеней. Отдельно
+	# проверяем исчезновение падающей струи именно из люка.
+	var closing_error := 0.
+	for i in 480:
+		ship.advance_ticks(1)
+		closing_error = maxf(closing_error, absf(ship.deck_water_report()[8]))
+		closing_error = maxf(closing_error, absf(ship.flood_volume_m3()-ship.deck_water_m3()-passed))
+		if i >= 240 and not ship.hatch_displacement_m().is_zero_approx():
+			closing_error = INF
 	var after: float = ship.flood_volume_m3() - ship.deck_water_m3()
-	check(absf(after - passed) < 1e-8 and flying > 0.1 and ship.falling_water_sample()[0] < 0.01,
+	print("STORM closing error ", closing_error, " stair cascades ",ship.falling_water_sample()[0])
+	check(closing_error < 1e-8 and flying > 0.1,
 		"После закрытия падают только ранее выпущенные порции")
 	check(ship.spray_volume_m3() < 0.0001, "После закрытия брызги осели")
 	print("STORM closing ",passed," flying ",flying," after ",after," spray ",ship.spray_volume_m3())

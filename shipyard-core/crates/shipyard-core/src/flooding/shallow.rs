@@ -1,6 +1,6 @@
 //! Двумерные уравнения мелкой воды на смежных прямоугольниках.
 //! Объём хранится в самом трюме, горизонтальный импульс / ρ — в momentum.
-use super::{sheet::Face, FloodingNetwork, Opening, Vec3};
+use super::{sheet::Face, FloodingNetwork, Opening, OpeningKind, Port, Vec3};
 use crate::GRAVITY;
 
 #[derive(Clone, Copy, Default)]
@@ -72,11 +72,49 @@ impl FloodingNetwork {
             .map(|p| p / v)
     }
 
+    /// Вход за кромку. Используем уже ограниченный объём за подшаг
+    /// и смоченную площадь отверстия. Скорость направлена внутрь палубы.
+    pub(super) fn ship_water(&mut self, k: usize, moved: f64, dt: f64) {
+        let o = &self.openings[k];
+        if !self.weather_flow || o.kind != OpeningKind::Gunwale || o.span <= 0. || self.up.z < 0.5 {
+            return;
+        }
+        let i = match (o.a, o.b) {
+            (Port::Sea, Port::Compartment(i)) if moved > 0. => i,
+            (Port::Compartment(i), Port::Sea) if moved < 0. => i,
+            _ => return,
+        };
+        let c = &self.compartments[i];
+        if !c.weather_deck {
+            return;
+        }
+        let depth = (self.sea_level + o.wave - self.sill(o)) / self.up.z;
+        let area = o.effective_area() * (depth / o.span).clamp(0., 1.);
+        if area <= 1e-12 {
+            return;
+        }
+        let arm = c.center() - self.opening_center(o);
+        let axis = usize::from(arm.y.abs() / c.breadth > arm.x.abs() / c.length);
+        if arm[axis].abs() < 1e-9 {
+            return;
+        }
+        if let Some(q) = self.momentum.get_mut(i) {
+            let u = (moved.abs() / (dt * area)).min(2. * (GRAVITY * c.height).sqrt());
+            q[axis] += arm[axis].signum() * moved.abs() * u;
+        }
+    }
+
     pub(super) fn wave_face(&self, o: &Opening) -> Option<Face> {
-        if !self.shallow_water {
+        // В трюме по-прежнему работает собственный мелкомасштабный расчёт.
+        // Крышка, порог, узкая дверь и щели остаются рёбрами гидравлики.
+        let weather = self.weather_flow
+            && [o.a, o.b]
+                .into_iter()
+                .all(|p| matches!(p, Port::Compartment(i) if self.compartments[i].weather_deck));
+        if !self.shallow_water && !weather {
             return None;
         }
-        let f = self.channel(o)?;
+        let f = self.channel_at(o, weather)?;
         for i in [f.left, f.right] {
             let c = &self.compartments[i];
             if [c.length, c.breadth][f.axis] < 0.05 || !self.is_vented(i) {
@@ -97,7 +135,15 @@ impl FloodingNetwork {
         }
         let n = self.surface_normal(i);
         let mut pt = self.opening_center(o);
-        pt.z = c.base_z;
+        // Над седловатостью считаем глубины с двух сторон от общего
+        // верхнего порога. Равный уровень даёт нулевой расход.
+        pt.z = if self.weather_flow && c.weather_deck {
+            self.compartments[face.left]
+                .base_z
+                .max(self.compartments[face.right].base_z)
+        } else {
+            c.base_z
+        };
         let h = (self.surface(i).elevation - n.dot(&pt)) / n.z;
         let delta = 0.5 * face.width * n[1 - face.axis].abs() / n.z;
         let positive = |x: f64| {
@@ -146,7 +192,7 @@ impl Grid {
         let mut faces = Vec::new();
         let mut selected = Vec::new();
         let mut steps = 1;
-        if net.shallow_water && net.spatial {
+        if (net.shallow_water || net.weather_flow) && net.spatial {
             selected.resize(net.openings.len(), false);
             for (index, o) in net.openings.iter().enumerate() {
                 if let Some(face) = net.wave_face(o) {
@@ -188,8 +234,9 @@ impl Grid {
     pub fn advance(&mut self, net: &mut FloodingNetwork, h: f64, dt: f64) {
         // Обрамляем только шаг мелкой воды. Пробоины и насосы меняют
         // запас отдельно. Закрытие последней двери тоже гасит импульс.
-        let before = (net.current_feedback && net.spatial && net.shallow_water)
-            .then(|| net.channel_momentum());
+        let before =
+            (net.current_feedback && net.spatial && (net.shallow_water || net.weather_flow))
+                .then(|| net.channel_momentum());
         net.momentum.resize(self.budgets.len(), [0.; 2]);
         if !self.faces.is_empty() {
             self.transport(net, h, dt);
@@ -250,6 +297,9 @@ impl Grid {
             net.record_flow(index, dv * f.sign, dt);
         }
         for (i, b) in self.budgets.iter().enumerate() {
+            if !net.shallow_water && !net.compartments[i].weather_deck {
+                continue;
+            }
             let u = net.current(i);
             let c = &mut net.compartments[i];
             let volume = (c.water + b.delta).clamp(0., c.volume());
@@ -300,6 +350,78 @@ mod tests {
             }
         }
         n
+    }
+
+    #[test]
+    fn water_on_deck_keeps_moving_between_equal_levels() {
+        let mut n = lane();
+        n.shallow_water = false;
+        n.weather_flow = true;
+        n.current_feedback = true;
+        for c in &mut n.compartments {
+            c.weather_deck = true;
+        }
+        let dt = 1. / 120.;
+        let before = n.total_water();
+        n.momentum = vec![[0., 0.25]; n.compartments.len()];
+        // Одинаковая глубина и скорость 1 м/с. Через закрытую стенку
+        // поток не идёт, на открытой грани q=hu=0.5 м²/с.
+        n.openings[9].open = false;
+        n.step(dt);
+        assert_eq!(n.openings[9].moved, 0.);
+        assert!((n.openings[8].moved - 0.5).abs() < 1e-10);
+        assert!(n.compartments[9].water > 0.25);
+        assert!(n.compartments[10].water < 0.25);
+        assert!(n.current_load_at(Vec3::zeros()).0.y > 0.);
+        for _ in 0..240 {
+            n.step(dt);
+            assert!((n.total_water() - before).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn wave_momentum_stays_above_the_closed_hatch() {
+        let mut n = lane();
+        n.shallow_water = false;
+        n.weather_flow = true;
+        n.sea_level = 0.2;
+        for c in &mut n.compartments {
+            c.weather_deck = true;
+            c.water = 0.;
+        }
+        let mut edge = Opening::new(
+            "Кромка",
+            Port::Sea,
+            Port::Compartment(0),
+            1.,
+            0.5,
+            OpeningKind::Gunwale,
+        );
+        edge.span = 1.;
+        edge.xy = Some([0.5, -5.]);
+        let k = n.add_opening(edge);
+        let below = n.add_compartment(Compartment::new("Трюм", 1., 1., -1., 1.));
+        n.add_opening(
+            Opening::new(
+                "Люк",
+                Port::Compartment(0),
+                Port::Compartment(below),
+                0.4,
+                0.,
+                OpeningKind::Hatch,
+            )
+            .closed(),
+        );
+        n.step(1. / 120.);
+        let q = n.openings[k].moved;
+        assert!(q > 0.);
+        assert!((n.current(0)[1] - q / 0.2).abs() < 1e-10);
+        assert_eq!(n.compartments[below].water, 0.);
+        n.openings[k].open = false;
+        n.run(1., 1. / 120.);
+        assert!(n.compartments[1].water > 0.);
+        assert!((n.total_water() - q / 120.).abs() < 1e-10);
+        assert_eq!(n.compartments[below].water, 0.);
     }
 
     #[test]

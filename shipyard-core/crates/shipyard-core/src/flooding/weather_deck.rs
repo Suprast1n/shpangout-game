@@ -2,7 +2,7 @@
 //! actual horizontal panels. Neither the hydrostatic envelope nor the deck
 //! dimensions are inferred from the height of the wheelhouse.
 use super::{Compartment, DoorSeal, FloodingNetwork, Opening, OpeningKind as Kind, Port};
-use crate::geometry::{Block, Component, Hull, Workbench, GRID};
+use crate::geometry::{Block, Component, Hull, Stock, Tool, Workbench, GRID};
 use crate::{CoreError, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -177,16 +177,17 @@ fn solid_bulwark(block: &Block, level: i32, xy: Point, length: f64) -> bool {
         && block.tip == [0, 0]
         && xy[1] >= f64::from(block.at[1]) * GRID - EPS
         && xy[1] <= f64::from(end[1]) * GRID + EPS
-        && xy[0] - 0.5*length >= f64::from(block.at[0]) * GRID - EPS
-        && xy[0] + 0.5*length <= f64::from(end[0]) * GRID + EPS
+        && xy[0] - 0.5 * length >= f64::from(block.at[0]) * GRID - EPS
+        && xy[0] + 0.5 * length <= f64::from(end[0]) * GRID + EPS
 }
 
-fn divisions(floors: &[&Block], walls: &[Wall], k: usize) -> Vec<f64> {
+fn divisions(floors: &[&Block], walls: &[Wall], k: usize, extra: &[f64]) -> Vec<f64> {
     let mut cuts: Vec<_> = floors
         .iter()
         .flat_map(|b| [b.at[k], b.end()[k]])
         .map(|x| f64::from(x) * GRID)
         .collect();
+    cuts.extend_from_slice(extra);
     let lo = cuts.iter().copied().fold(f64::INFINITY, f64::min);
     let hi = cuts.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     for wall in walls {
@@ -211,30 +212,67 @@ fn divisions(floors: &[&Block], walls: &[Wall], k: usize) -> Vec<f64> {
 
 impl FloodingNetwork {
     pub(super) fn weather_decks(&mut self, hull: &Hull) -> Result<()> {
-        let Some(w) = &hull.workbench else {
-            return Ok(());
-        };
+        let w = hull.workbench.as_ref();
+        let blocks = w.map_or(&[][..], |w| w.blocks.as_slice());
         // Block-built hulls already contain these volumes.
         if hull.block_hull {
             return Ok(());
         }
-        let levels: BTreeSet<_> = w
-            .blocks
+        let mut levels: BTreeSet<_> = blocks
             .iter()
             .filter(|b| deck(b) && f64::from(b.at[2]) * GRID + EPS >= hull.depth())
             .map(|b| b.end()[2])
             .collect();
+        // Настил вровень с верхом обшивки не оставляет места над собой
+        // в сетке внутренних помещений. Добавляем слой только снаружи.
+        let top = hull.depth();
+        let rim = (top / GRID).round() as i32;
+        let panels: Vec<_> = hull
+            .parts
+            .iter()
+            .filter(|p| p.kind == Tool::Floor && (p.a[2] - top).abs() < EPS)
+            .collect();
+        let upper = hull.decks.iter().find(|d| {
+            d.follow_hull
+                && d.camber == 0.
+                && d.controls().all(|p| (p[1] - top).abs() < EPS)
+                && d.x[0] <= hull.frames[0].station
+                && d.x[1] >= hull.frames[hull.frames.len() - 1].station
+                && d.openings().next().is_none()
+        });
+        let mut extra: [Vec<f64>; 2] = std::array::from_fn(|axis| {
+            panels.iter().flat_map(|p| [p.a[axis], p.b[axis]]).collect()
+        });
+        if let Some(deck) = upper {
+            extra[0].extend(deck.x);
+            let half = hull.breadth() / 2.;
+            extra[1].extend([-half, half]);
+        }
+        // Если прямо на крышке корпуса собран настил из панелей, вода
+        // лежит на их верхней грани. Второй слой под ними дал бы двойной
+        // приток с моря и подменил бы бортовые шпигаты сливом вниз.
+        let overlay = blocks
+            .iter()
+            .any(|b| deck(b) && (f64::from(b.at[2]) * GRID - top).abs() < EPS);
+        let has_rim = !extra[0].is_empty() && !overlay;
+        if has_rim {
+            levels.insert(rim);
+        }
         let first = self.compartments.len();
         let original_openings = self.openings.len();
-        let rim_hatches: BTreeSet<_> = self.openings.iter().filter_map(|o| {
-            (o.kind == Kind::Hatch && o.a == Port::Sea)
-                .then_some(o.component_id)
-                .flatten()
-        }).collect();
+        let rim_hatches: BTreeSet<_> = self
+            .openings
+            .iter()
+            .filter_map(|o| {
+                (o.kind == Kind::Hatch && o.a == Port::Sea)
+                    .then_some(o.component_id)
+                    .flatten()
+            })
+            .collect();
         for level in levels {
-            let floor = f64::from(level) * GRID;
-            let mut floors: Vec<_> = w
-                .blocks
+            let at_rim = has_rim && level == rim;
+            let floor = if at_rim { top } else { f64::from(level) * GRID };
+            let mut floors: Vec<_> = blocks
                 .iter()
                 .filter(|b| deck(b) && b.end()[2] == level)
                 .collect();
@@ -242,7 +280,7 @@ impl FloodingNetwork {
             // Люк заменяет часть настила. Сверху это та же проходимая плоскость
             // для потока, снизу — отдельная заслонка. Изолированный люк не
             // создаёт воображаемую палубу в пустоте.
-            for hatch in w.blocks.iter().filter(|b| {
+            for hatch in blocks.iter().filter(|b| {
                 b.kind == Component::Hatch && b.end()[2] == level && rim_hatches.contains(&b.id)
             }) {
                 if floors[..floor_count].iter().any(|b| {
@@ -257,31 +295,83 @@ impl FloodingNetwork {
                     floors.push(hatch);
                 }
             }
-            let roof = w
-                .blocks
+            let roof = blocks
                 .iter()
                 .filter(|b| deck(b) && b.at[2] > level)
                 .map(|b| b.at[2])
                 .min()
                 .unwrap_or(level.saturating_add(300));
-            let mut walls = walls(w, level, roof);
-            let x = divisions(&floors, &walls, 0);
-            let y = divisions(&floors, &walls, 1);
+            let mut walls = w.map_or_else(Vec::new, |w| walls(w, level, roof));
+            if at_rim {
+                for part in hull.parts.iter().filter(|p| {
+                    p.vertical() && p.a[2] >= floor - EPS && p.a[2] < f64::from(roof) * GRID
+                }) {
+                    let a = [part.a[0], part.a[1]];
+                    let b = [part.b[0], part.b[1]];
+                    let axis = usize::from(a[0] == b[0]);
+                    let aperture = if part.kind == Tool::Wall {
+                        None
+                    } else {
+                        let xy = std::array::from_fn(|i| (a[i] + b[i]) * 0.5);
+                        let kind = if part.kind == Tool::Door {
+                            Kind::Door
+                        } else {
+                            Kind::Window
+                        };
+                        let mut o = leaf(
+                            kind,
+                            xy,
+                            b[axis] - a[axis],
+                            part.a[2],
+                            part.b[2] - part.a[2],
+                        );
+                        if kind == Kind::Door {
+                            o.door_seal = Some(DoorSeal::new(
+                                part.material == Stock::Wood,
+                                axis,
+                                [a[axis], b[axis], part.a[2], part.b[2]],
+                            ));
+                        }
+                        Some(o)
+                    };
+                    walls.push(Wall {
+                        a,
+                        b,
+                        aperture,
+                        best: None,
+                    });
+                }
+            }
+            let axis =
+                |k: usize| divisions(&floors, &walls, k, if at_rim { &extra[k] } else { &[] });
+            let (x, y) = (axis(0), axis(1));
             let start = self.compartments.len();
             if x.len().saturating_mul(y.len()) > 16384 {
                 return Err(CoreError::Invalid("слишком много пересечений на палубе"));
             }
             let mut cells = BTreeMap::new();
             let bulwarks: Vec<_> = if hull.deck_scuppers {
-                w.blocks.iter().filter(|b| b.kind.is_solid() && b.at[2] == level
-                    && (35..=135).contains(&b.size[2])).collect()
+                blocks
+                    .iter()
+                    .filter(|b| {
+                        b.kind.is_solid() && b.at[2] == level && (35..=135).contains(&b.size[2])
+                    })
+                    .collect()
             } else {
                 Vec::new()
             };
             for (i, u) in x.windows(2).enumerate() {
+                let span = upper
+                    .filter(|_| at_rim)
+                    .and_then(|d| d.span(Some(hull), 0.5 * (u[0] + u[1])));
                 for (j, v) in y.windows(2).enumerate() {
                     let p = [(u[0] + u[1]) * 0.5, (v[0] + v[1]) * 0.5];
-                    if !floors.iter().any(|b| covers(b, p)) {
+                    let on_rim = at_rim
+                        && (span.is_some_and(|(lo, hi)| p[1] >= lo && p[1] <= hi)
+                            || panels
+                                .iter()
+                                .any(|part| part.covers(0, p[0]) && part.covers(1, p[1])));
+                    if !on_rim && !floors.iter().any(|b| covers(b, p)) {
                         continue;
                     }
                     let h = f64::from(roof - level) * GRID;
@@ -324,7 +414,7 @@ impl FloodingNetwork {
                             q[k] = self.compartments[next].center()[k];
                             Port::Compartment(next)
                         } else {
-                            stairs = w.blocks.iter().any(|b| {
+                            stairs = blocks.iter().any(|b| {
                                 b.kind == Component::Stairs && b.end()[2] == level && covers(b, q)
                             });
                             // A missing patch above another deck spills down onto it.
@@ -341,15 +431,25 @@ impl FloodingNetwork {
                                 blocked = true;
                             }
                         }
-                        if k == 1 && b == Port::Sea && !stairs
-                            && bulwarks.iter().any(|wall| solid_bulwark(wall, level, xy, size[0]))
+                        if k == 1
+                            && b == Port::Sea
+                            && !stairs
+                            && bulwarks
+                                .iter()
+                                .any(|wall| solid_bulwark(wall, level, xy, size[0]))
                         {
                             // Одна створка на расчётную грань. Высота 12 см,
                             // ширина до 24 см и не больше половины грани.
                             let span = 0.12;
-                            let width = (0.50*size[0]).min(0.24);
-                            let mut o = Opening::new("Шпигат с обратной створкой", a, b,
-                                width * span, floor + 0.5*span, Kind::Scupper);
+                            let width = (0.50 * size[0]).min(0.24);
+                            let mut o = Opening::new(
+                                "Шпигат с обратной створкой",
+                                a,
+                                b,
+                                width * span,
+                                floor + 0.5 * span,
+                                Kind::Scupper,
+                            );
                             o.span = span;
                             o.xy = Some(xy);
                             self.add_opening(o);
@@ -379,18 +479,23 @@ impl FloodingNetwork {
                 let (Port::Sea, Port::Compartment(_)) = (o.a, o.b) else {
                     continue;
                 };
-                let (Kind::Hatch, Some(id), Some(xy)) = (o.kind, o.component_id, o.xy) else {
-                    continue;
-                };
-                let Some(hatch) = floors[floor_count..].iter().find(|h| h.id == id) else {
-                    continue;
-                };
-                if (f64::from(hatch.at[2]) * GRID - o.z).abs() > EPS {
+                let Some(xy) = o.xy else { continue };
+                if let Some(id) = o.component_id {
+                    if o.kind != Kind::Hatch
+                        || !floors[floor_count..]
+                            .iter()
+                            .any(|h| h.id == id && (f64::from(h.at[2]) * GRID - o.z).abs() <= EPS)
+                    {
+                        continue;
+                    }
+                } else if !at_rim
+                    || o.span != 0.
+                    || (o.z - top).abs() > EPS
+                    || !matches!(o.kind, Kind::Hatch | Kind::Vent | Kind::Passage)
+                {
                     continue;
                 }
-                let index = |cuts: &[f64], p: f64| {
-                    cuts.partition_point(|v| *v <= p).checked_sub(1)
-                };
+                let index = |cuts: &[f64], p: f64| cuts.partition_point(|v| *v <= p).checked_sub(1);
                 if let (Some(i), Some(j)) = (index(&x, xy[0]), index(&y, xy[1])) {
                     if let Some(&c) = cells.get(&[i, j]) {
                         o.a = Port::Compartment(c);
@@ -427,33 +532,105 @@ mod tests {
     fn scuppers_follow_outer_bulwarks_and_block_reverse_flow() {
         let mut hull = Hull::from_json(include_str!(
             "../../../../../shipyard-godot/tests/fixtures/deck_scupper.json"
-        )).unwrap();
+        ))
+        .unwrap();
         let without = FloodingNetwork::from_design(&hull, 0.).unwrap();
         assert!(without.openings.iter().all(|o| o.kind != Kind::Scupper));
         hull.deck_scuppers = true;
         let mut n = FloodingNetwork::from_design(&hull, 0.).unwrap();
-        let slots: Vec<_> = n.openings.iter().filter(|o| o.kind == Kind::Scupper).cloned().collect();
+        let slots: Vec<_> = n
+            .openings
+            .iter()
+            .filter(|o| o.kind == Kind::Scupper)
+            .cloned()
+            .collect();
         assert!(!slots.is_empty());
         assert_eq!(n.compartments.len(), without.compartments.len());
         assert!(slots.iter().all(|o| {
-            let Port::Compartment(a) = o.a else { return false; };
-            o.b == Port::Sea && n.compartments[a].weather_deck && !o.operable
+            let Port::Compartment(a) = o.a else {
+                return false;
+            };
+            o.b == Port::Sea
+                && n.compartments[a].weather_deck
+                && !o.operable
                 && (o.xy.unwrap()[1].abs() - 0.9).abs() < EPS
         }));
         let slot = slots[0].clone();
-        let Port::Compartment(a) = slot.a else { panic!("Палубная ячейка"); };
+        let Port::Compartment(a) = slot.a else {
+            panic!("Палубная ячейка");
+        };
         // Изолируем слив, чтобы проверить перенос объёма решателем.
         n.openings.retain(|o| *o == slot);
         let area = n.compartments[a].plan_area();
         n.compartments[a].water = 0.08 * area;
         n.sample_sea(Vec3::z(), |_| 3.5);
-        n.run(1., 1./120.);
-        assert!((n.total_water()-0.08*area).abs()<1e-10);
+        n.run(1., 1. / 120.);
+        assert!((n.total_water() - 0.08 * area).abs() < 1e-10);
         n.sample_sea(Vec3::z(), |_| 0.);
-        n.run(1., 1./120.);
-        assert!(n.total_water()<0.08*area);
-        assert!(n.openings[0].moved>0.);
-        assert!(n.water_triangles().iter().any(|v| v.uv[1]>=8.));
+        n.run(1., 1. / 120.);
+        assert!(n.total_water() < 0.08 * area);
+        assert!(n.openings[0].moved > 0.);
+        assert!(n.water_triangles().iter().any(|v| v.uv[1] >= 8.));
+    }
+
+    #[test]
+    fn green_water_goes_around_the_house_and_through_its_open_door() {
+        use crate::geometry::Part;
+        let mut hull = Hull::barge("Рубка", 10., 6., 2., 11);
+        let mut add = |kind, a, b| {
+            hull.parts.push(Part {
+                kind,
+                a,
+                b,
+                material: Stock::Steel,
+            })
+        };
+        add(Tool::Floor, [-5., -3., 2.], [5., 3., 2.]);
+        for v in [-1., 1.] {
+            add(Tool::Wall, [v, -1., 2.], [v, 1., 4.]);
+            add(Tool::Wall, [-1., v, 2.], [1., v, 4.]);
+        }
+        add(Tool::Door, [1., -0.5, 2.], [1., 0.5, 4.]);
+        for open in [false, true] {
+            let mut n = FloodingNetwork::from_design(&hull, 0.).unwrap();
+            let door = n
+                .openings
+                .iter_mut()
+                .find(|o| o.kind == Kind::Door)
+                .unwrap();
+            door.open = open;
+            n.sample_sea(Vec3::z(), |p| if p.x > 4.99 { 2.6 } else { 0. });
+            let mut crossed = 0.;
+            for _ in 0..480 {
+                n.step(1. / 120.);
+                for o in &n.openings {
+                    if o.a == Port::Sea {
+                        crossed += o.moved / 120.;
+                    }
+                    if o.b == Port::Sea {
+                        crossed -= o.moved / 120.;
+                    }
+                }
+                assert!((n.total_water() - crossed).abs() < 1e-10);
+            }
+            let mut inside = 0.;
+            let mut behind = [0.; 2];
+            for c in n.compartments.iter().filter(|c| c.weather_deck) {
+                let p = c.center();
+                if p.x.abs() < 1. && p.y.abs() < 1. {
+                    inside += c.water;
+                }
+                if p.x < -1. {
+                    behind[usize::from(p.y > 0.)] += c.water;
+                }
+            }
+            assert!(behind.iter().all(|v| *v > 1e-5), "{behind:?}");
+            if open {
+                assert!(inside > 1e-5);
+            } else {
+                assert_eq!(inside, 0.);
+            }
+        }
     }
 
     #[test]

@@ -523,6 +523,8 @@ impl FloodingNetwork {
         }
         net.install_bilges(hull, &xs, &ys, &columns)?;
         net.weather_decks(hull)?;
+        net.weather_flow = net.compartments.iter().any(|c| c.weather_deck);
+        net.current_feedback |= net.weather_flow;
         // Сплошной плот без внутренних пустот не требует гидравлической сети.
         if !(hull.block_hull && net.compartments.is_empty()) {
             net.validate()?;
@@ -887,15 +889,17 @@ mod tests {
         h.parts
             .push(part(Tool::Window, [1., -2., 1.], [2., -2., 2.]));
         let mut net = FloodingNetwork::from_design(&h, 3.2).unwrap();
-        assert!(!net.openings.iter().any(|o| o.kind == Kind::Gunwale));
+        // Перелив только на наружный настил. Через вентиляцию
+        // в трюм поступает уже попавшая на палубу вода.
+        assert!(net.openings.iter().filter(|o| o.kind == Kind::Gunwale)
+            .all(|o| matches!(o.a, Port::Compartment(i) if net.compartments[i].weather_deck)));
         net.step(0.01);
+        assert!(net.openings.iter().any(|o| o.kind == Kind::Window && o.cracked));
+        net.run(0.5, 0.01);
         assert!(net
             .openings
             .iter()
             .any(|o| o.kind == Kind::Vent && o.moved > 0.));
-        assert!(net
-            .openings
-            .iter()
-            .any(|o| o.kind == Kind::Window && o.cracked));
+
     }
 }

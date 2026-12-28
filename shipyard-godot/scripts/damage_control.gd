@@ -1544,6 +1544,12 @@ func _update_hud() -> void:
 	var deck_water: float=ship.deck_water_m3()
 	if deck_water>0.005:
 		txt += "Вода на палубе: %.2f м³\n" % deck_water
+		var flow: PackedFloat64Array=ship.deck_water_report()
+		if flow.size()==9:
+			txt += "На палубе %.2f т · центр воды X %+.1f м, Y %+.1f м\n" % [
+				flow[0]/1000.0, flow[1], flow[2]]
+			txt += "Через борт +%.1f / −%.1f л/с · внутрь %+.1f л/с\n" % [
+				flow[6]*1000.0, flow[7]*1000.0, flow[8]*1000.0]
 		var drain: float=ship.deck_scupper_lps()
 		if drain>0.005:
 			txt += "Сток через шпигаты: %.2f л/с\n" % drain

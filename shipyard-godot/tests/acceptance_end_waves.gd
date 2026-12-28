@@ -20,9 +20,26 @@ func passage(design: String, low: bool) -> Dictionary:
 		return {}
 	if not low:
 		ship.set_controls(0.65*ship.trial_thrust_limit(),0.0)
-	ship.advance_ticks(600 if low else 3600)
+	if low:
+		var net := 0.
+		var speed := 0.
+		var error := 0.
+		for tick in 600:
+			ship.advance_ticks(1)
+			var flow: PackedFloat64Array = ship.deck_water_report()
+			if flow.size() == 9:
+				net += (flow[6] - flow[7] - flow[8]) / 120.
+				error = maxf(error, absf(net - ship.deck_water_m3()))
+				error = maxf(error, absf(flow[0] / 1025. - ship.deck_water_m3()))
+				speed = maxf(speed, Vector2(flow[4],flow[5]).length())
+		if ship.deck_water_report().size() == 9:
+			print("END WAVES: остаток баланса ",error," скорость ",speed)
+			check(speed > 0.01 and error < 1e-9, "течение и баланс палубы на каждом шаге")
+	else:
+		ship.advance_ticks(3600)
 	var report: Dictionary=JSON.parse_string(ship.slamming_report())
-	report.water=ship.flood_volume_m3()
+	report.deck=ship.deck_water_m3()
+	report.water=ship.flood_volume_m3()-report.deck
 	print("END WAVES: ",report)
 	check(not ship.is_storm_trial() and report.breach_count==0, "обычный рейс, обшивка цела")
 	return report
@@ -56,11 +73,12 @@ func exercise() -> void:
 	var closed:=passage(covered,true)
 	check(not open.is_empty() and not closed.is_empty() and open.bow.peak_m>0.1
 		and closed.bow.peak_m>0.1 and open.stern.wet_s>0 and closed.stern.wet_s>0
-		and open.water>0.1 and closed.water==0,"гребень накрывает оба корпуса, настил удерживает воду снаружи")
+		and open.water>0.1 and absf(closed.water)<1e-10 and closed.deck>0,"гребень накрывает оба корпуса, настил удерживает воду снаружи")
 	var saved: String=ship.trial_save()
 	var hash_on_water: String=ship.state_hash()
 	var report: String=ship.slamming_report()
+	var flow: PackedFloat64Array=ship.deck_water_report()
 	check(ship.load_trial(saved) and ship.state_hash()==hash_on_water and ship.slamming_report()==report
-		and JSON.parse_string(ship.replay_verify()).ok,"повтор сохраняет нагрузку и время накрытия")
+		and flow.size()==9 and ship.deck_water_report()==flow and JSON.parse_string(ship.replay_verify()).ok,"повтор сохраняет нагрузку и время накрытия")
 	print("ACCEPTANCE END WAVES: ","PASS" if ok else "FAIL")
 	get_tree().quit(0 if ok else 1)

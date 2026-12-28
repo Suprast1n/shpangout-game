@@ -206,19 +206,14 @@ pub(in crate::flooding) fn draw_weather(
     out: &mut Vec<WaterVertex>,
 ) -> bool {
     use super::{OpeningKind, Port, Tile, Water};
-    if net.profile_steps.is_empty() {
+    if !net.weather_flow && net.profile_steps.is_empty() {
         return false;
     }
-    let Some(deck) = net
-        .openings
-        .iter()
-        .filter(|o| matches!(o.a, Port::Compartment(i) if net.compartments[i].weather_deck))
-        .filter_map(|o| o.profile_hatch)
-        .filter_map(|k| hull.decks.get(k))
-        .find(|d| d.follow_hull)
-    else {
-        return false;
-    };
+    let deck = hull.decks.iter().find(|d| d.follow_hull
+        && d.x[0] <= hull.frames[0].station && d.x[1] >= hull.frames[hull.frames.len()-1].station
+        && hull.decks.iter().all(|other| other.edge_height(0.) <= d.edge_height(0.)));
+    let rim = hull.depth();
+    let on_rim = deck.is_some_and(|d| d.camber==0. && d.controls().all(|p| (p[1]-rim).abs()<1e-7));
     let mut tile_id = vec![WALL; net.compartments.len()];
     let mut surface = Floor::default();
     for (i, c) in net.compartments.iter().enumerate() {
@@ -227,7 +222,10 @@ pub(in crate::flooding) fn draw_weather(
         }
         tile_id[i] = surface.tiles.len();
         surface.tiles.push(Tile {
-            center: Vec3::new(c.center().x, c.y_center, 0.),
+            // На плоских верхних настилах сохраняем собственную отметку.
+            // Профиль восстанавливаем после сшивания общей поверхности.
+            center: Vec3::new(c.center().x, c.y_center,
+                if deck.is_some() && c.base_z < rim-1e-7 {0.} else {c.base_z}),
             size: [c.length, c.breadth],
             area: c.plan_area(),
             owner: i,
@@ -270,14 +268,18 @@ pub(in crate::flooding) fn draw_weather(
     let mut spans = std::collections::BTreeMap::new();
     for v in &mut out[start..] {
         let p = &mut v.position;
-        let span = spans
-            .entry(p.x.to_bits())
-            .or_insert_with(|| deck.span(Some(hull), p.x));
-        if let Some(span) = *span {
-            p.y = p.y.clamp(span.0, span.1);
-            p.z += deck.height_with_span(p.x, p.y, span);
-        } else {
-            p.z += deck.edge_height(p.x);
+        if let Some(deck) = deck {
+            let span = spans.entry(p.x.to_bits()).or_insert_with(|| deck.span(Some(hull), p.x));
+            if let Some(span) = *span {
+                if on_rim || p.z < rim {
+                    p.y = p.y.clamp(span.0, span.1);
+                }
+                if !on_rim && p.z < rim {
+                    p.z += deck.height_with_span(p.x, p.y, span);
+                }
+            } else if !on_rim && p.z < rim {
+                p.z += deck.edge_height(p.x);
+            }
         }
         v.uv[1] = if v.uv[1] > 0. { 5. } else { 4. };
     }

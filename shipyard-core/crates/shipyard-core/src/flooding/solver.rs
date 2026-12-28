@@ -265,6 +265,9 @@ impl FloodingNetwork {
     ) -> f64 {
         let OpeningTransfer { a, b, q, dv, sill, center } = plan;
         let moved = self.transfer(a, b, dv, sill, center);
+        if moved != 0. {
+            self.ship_water(k, moved, h);
+        }
         let mut landed = moved;
         if moved > 0. && !self.profile_steps.is_empty() && self.openings[k].profile_hatch.is_some()
         {
@@ -420,7 +423,7 @@ impl FloodingNetwork {
         let mut sub = 0;
         while remaining > 0 {
             // Пересматриваем режим при пересечении верхней кромки.
-            if sub > 0 && self.shallow_water {
+            if sub > 0 && (self.shallow_water || self.weather_flow) {
                 grid = super::shallow::Grid::new(self, h);
                 // После прихода фронта на сухую грань скорость может вырасти.
                 let refined = remaining.saturating_mul(grid.steps).min(MAX_SUBSTEPS - sub);

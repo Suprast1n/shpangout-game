@@ -42,6 +42,10 @@ impl FloodingNetwork {
     // Только смежные грани на одном полу, полностью открытые по ширине.
     // Щели, ступени и проёмы с затопленной притолокой сохраняют перепад.
     pub(super) fn channel(&self, o: &Opening) -> Option<Face> {
+        self.channel_at(o, false)
+    }
+
+    pub(super) fn channel_at(&self, o: &Opening, profile: bool) -> Option<Face> {
         if !self.spatial
             || self.up.z < 0.5
             || !o.open
@@ -61,8 +65,9 @@ impl FloodingNetwork {
         let s = [p.length, p.breadth];
         let t = [r.length, r.breadth];
         let width = s[1 - k];
-        if !close(p.base_z, r.base_z)
-            || !close(p.base_z, o.z - o.span * 0.5)
+        let sill = if profile { p.base_z.max(r.base_z) } else { p.base_z };
+        if (!profile && !close(p.base_z, r.base_z))
+            || !close(sill, o.z - o.span * 0.5)
             || !close(d[1 - k], 0.)
             || !close(width, t[1 - k])
             || !close(width, o.effective_area() / o.span)
