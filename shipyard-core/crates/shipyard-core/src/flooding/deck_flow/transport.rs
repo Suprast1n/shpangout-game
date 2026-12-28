@@ -65,7 +65,7 @@ impl Floor {
         let g = GRAVITY * net.up.z;
         let mut left = dt;
         let mut delta = vec![Water::default(); self.tiles.len()];
-        let mut live = Vec::new();
+        let mut live = Vec::with_capacity(self.tiles.len());
         // При очередном подшаге учитываем и только что намоченную область.
         let mut steps = 0;
         while left > 0. {
@@ -135,7 +135,10 @@ impl Floor {
                     if l + r <= 0. {
                         continue;
                     }
-                    let (q, p) = flux(l, r, wa.speed(), wb.speed(), axis, g);
+                    // Скорость текущего участка уже известна. У обратной
+                    // грани сосед сухой, его скорость по определению нулевая.
+                    let (ua, ub) = if dir < 2 { (u, wb.speed()) } else { ([0.; 2], u) };
+                    let (q, p) = flux(l, r, ua, ub, axis, g);
                     let dv = scale * q;
                     let (from, to) = if dv > 0. { (a, b) } else { (b, a) };
                     let falling = net.falling_streams
@@ -209,7 +212,7 @@ impl FloodingNetwork {
         f.impact = 0.;
         f.transport(self, h, dt);
         self.landing_n += f.impact * self.rho / dt;
-        f.collect();
+        f.collect(&self.compartments);
         if let Some(before) = before {
             let after = f.momentum();
             let scale = self.rho / dt;

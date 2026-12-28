@@ -176,7 +176,7 @@ fn tilted_deck_supports_a_level_lake_across_open_passages() {
     for (t, w) in f.tiles.iter().zip(&mut f.water) {
         w.v = t.area * (level - n.up.dot(&t.center)) / n.up.z;
     }
-    f.collect();
+    f.collect(&n.compartments);
     let initial = n.total_water();
     n.run(1., 1. / 120.);
     assert!(n.deck_flow.wet());
@@ -243,7 +243,7 @@ fn narrow_post_preserves_displaced_area_and_stops_a_direct_jet() {
         Vec3::zeros(),
         0.005,
     );
-    f.collect();
+    f.collect(&n.compartments);
     assert_eq!(f.water.iter().map(|w| w.v).sum::<f64>(), 0.005);
     assert_eq!(f.level(0, Vec3::new(1., 0., 0.), n.up), Some(0.));
 }
@@ -660,5 +660,69 @@ fn secondary_drops_can_clear_an_edge_but_cannot_cross_a_wall() {
         if !open {
             assert_eq!(n.compartments[1].water, 0.);
         }
+    }
+}
+
+#[test]
+fn sync_tracks_redistribution_at_constant_volume_and_graph_only_pumping() {
+    let mut n = lane(2);
+    let dt = 1. / 120.;
+    n.prepare_floor(dt);
+    let port = Port::Compartment(0);
+    let left = Vec3::new(0., -0.5, 0.);
+    let right = Vec3::new(2., 0.5, 0.);
+    let v = 0.01;
+    n.compartments[0].water = v;
+    n.deck_flow.add(port, left, Vec3::x(), v);
+    n.sync_floor(dt);
+    let initial = n.deck_flow.patch(0).unwrap().centroid;
+    assert!(initial.x < 0.32);
+    assert_eq!(n.deck_flow.current(0), Some([1., 0.]));
+
+    // Одинаковый объём с противоположным импульсом на другом конце.
+    n.deck_flow.remove(port, left, v, true);
+    n.deck_flow.add(port, right, -Vec3::x(), v);
+    n.sync_floor(dt);
+    let p = n.deck_flow.patch(0).unwrap();
+    assert_eq!(p.volume, v);
+    assert!((initial.x + p.centroid.x - 2.).abs() < 1e-12);
+    assert_eq!(n.deck_flow.current(0), Some([-1., 0.]));
+
+    // Откачка только через граф сохраняет скорость остатка.
+    n.compartments[0].water = v * 0.5;
+    n.sync_floor(dt);
+    assert_eq!(n.deck_flow.patch(0).unwrap().volume, v * 0.5);
+    assert_eq!(n.deck_flow.current(0), Some([-1., 0.]));
+    let unchanged = n.deck_flow.clone();
+    n.sync_floor(dt);
+    assert_eq!(n.deck_flow, unchanged);
+    n.compartments[0].water = 0.;
+    n.sync_floor(dt);
+    assert!(!n.deck_flow.wet());
+}
+
+#[test]
+fn sync_rechecks_local_overflow_after_concentrating_or_lowering_the_ceiling() {
+    for concentrate in [true, false] {
+        let mut n = lane(2);
+        let dt = 1. / 120.;
+        n.compartments[0].water = 0.5;
+        n.prepare_floor(dt);
+        n.sync_floor(dt);
+        let volume = n.deck_flow.patch(0).unwrap().volume;
+        n.compartments[0].water = volume;
+        if concentrate {
+            let f = &mut n.deck_flow;
+            let cells = f.patch(0).unwrap().range();
+            for k in cells {
+                f.remove(Port::Compartment(0), f.tiles[k].center, f.water[k].v, true);
+            }
+            f.add(Port::Compartment(0), Vec3::zeros(), Vec3::zeros(), volume);
+        } else {
+            n.compartments[0].height = 0.1;
+        }
+        n.sync_floor(dt);
+        assert!(n.deck_flow.stopped);
+        assert_eq!(n.total_water(), volume);
     }
 }

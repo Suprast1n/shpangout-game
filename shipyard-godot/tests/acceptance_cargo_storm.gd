@@ -144,12 +144,19 @@ func exercise() -> void:
 	# Общий объём в полёте включает каскады со ступеней. Отдельно
 	# проверяем исчезновение падающей струи именно из люка.
 	var closing_error := 0.
+	var stair_samples := 0
 	for i in 480:
 		ship.advance_ticks(1)
 		closing_error = maxf(closing_error, absf(ship.deck_water_report()[8]))
 		closing_error = maxf(closing_error, absf(ship.flood_volume_m3()-ship.deck_water_m3()-passed))
 		if i >= 240 and not ship.hatch_displacement_m().is_zero_approx():
 			closing_error = INF
+		# Через две секунды исходная струя уже долетела. Проверяем
+		# продолжающийся слив со ступеней отдельно от брызг и люка.
+		if i >= 240 and (i + 1) % 60 == 0 and stair_drain():
+			stair_samples += 1
+	print("STORM stair samples after closing ", stair_samples, "/4")
+	check(stair_samples > 0, "После закрытия люка вода продолжает стекать с трапа")
 	var after: float = ship.flood_volume_m3() - ship.deck_water_m3()
 	print("STORM closing error ", closing_error, " stair cascades ",ship.falling_water_sample()[0])
 	check(closing_error < 1e-8 and flying > 0.1,
@@ -191,6 +198,26 @@ func exercise() -> void:
 	print("ACCEPTANCE CARGO STORM ",expected," ",closed_hash," PASS" if ok else " FAIL")
 	tree.quit(0 if ok else 1)
 
+func on_stairs(p: Vector3) -> bool:
+	return p.x >= 24.39 and p.x <= 32.88 and p.z >= 1.76 and p.z <= 3.28
+
+func stair_drain() -> bool:
+	var air: PackedFloat64Array = ship.falling_water_sample()
+	if air[0] <= ship.spray_volume_m3() or air[1] <= 0.:
+		return false
+	var mesh = ship.flood_mesh()
+	if not mesh:
+		return false
+	var data: Array = mesh.surface_get_arrays(0)
+	var xyz: PackedVector3Array = data[Mesh.ARRAY_VERTEX]
+	var uv: PackedVector2Array = data[Mesh.ARRAY_TEX_UV]
+	# Короткая дуга перелива между уровнями. У струи из люка
+	# и разлетающихся капель другие значения UV.y.
+	for i in uv.size():
+		if uv[i].y >= 18. and uv[i].y <= 19. and xyz[i].y > 4.86 and on_stairs(xyz[i]):
+			return true
+	return false
+
 func sample_floor(treads: Dictionary) -> bool:
 	var mesh = ship.flood_mesh()
 	if not mesh:
@@ -211,7 +238,7 @@ func sample_floor(treads: Dictionary) -> bool:
 		var bed := roundi((xyz[i].y - uv[i].x) * 100.)
 		if bed == 486:
 			wet = true
-		elif xyz[i].x >= 24.39 and xyz[i].x <= 32.88 and xyz[i].z >= 1.76 and xyz[i].z <= 3.28:
+		elif on_stairs(xyz[i]):
 			treads[bed] = true
 	if ship.falling_water_sample()[0] > 0.1:
 		check(plume, "Есть поверхность свободно падающей воды")

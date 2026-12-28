@@ -51,6 +51,9 @@ struct Patch {
     volume: f64,
     p: [f64; 2],
     centroid: Vec3,
+    // Высота, при которой последнее сведение не выявило переполнения.
+    // После локального притока или отбора распределение нужно проверить снова.
+    checked_height: Option<f64>,
 }
 impl Patch {
     fn range(&self) -> std::ops::Range<usize> {
@@ -60,6 +63,31 @@ impl Patch {
         let [i, j] = [0, 1].map(|a| self.axes[a].index(x[a]));
         self.start + i + self.shape[0] * j
     }
+    fn measure(&mut self, tiles: &[Tile], water: &[Water], height: f64) {
+        self.volume = 0.;
+        self.p = [0.; 2];
+        self.centroid = Vec3::zeros();
+        self.checked_height = Some(height);
+        for k in self.range() {
+            let w = water[k];
+            if w.v <= 0. {
+                continue;
+            }
+            let t = &tiles[k];
+            if w.v > t.area * height {
+                self.checked_height = None;
+            }
+            self.volume += w.v;
+            for a in 0..2 {
+                self.p[a] += w.p[a];
+            }
+            self.centroid += (t.center + Vec3::z() * (0.5 * w.v / t.area)) * w.v;
+        }
+        if self.volume > 0. {
+            self.centroid /= self.volume;
+        }
+    }
+
     fn rim(&self, side: usize) -> Vec<usize> {
         let [nx, ny] = self.shape;
         let (start, n, step) = match side {
@@ -233,6 +261,7 @@ impl Floor {
                 volume: c.water,
                 p: [0.; 2],
                 centroid: c.center(),
+                checked_height: None,
             });
         }
         for (k, link) in links {
@@ -286,7 +315,7 @@ impl Floor {
             }
             f.tiles[i].near = [WALL; 4];
         }
-        f.collect();
+        f.collect(&net.compartments);
         f
     }
 
@@ -347,7 +376,7 @@ impl Floor {
     }
     pub(super) fn add(&mut self, p: Port, at: Vec3, u: Vec3, v: f64) {
         let Port::Compartment(i) = p else { return };
-        let Some(p) = self.patch(i) else { return };
+        let Some(Some(p)) = self.patches.get_mut(i) else { return };
         // Билинейный отпечаток точки падения внутри принимающего участка.
         // В том числе при попадании ровно между двумя центрами.
         let [x, y] = [0, 1].map(|a| p.axes[a].fractional(at[a]));
@@ -363,6 +392,7 @@ impl Floor {
         let Some(anchor) = p.free_index(&self.tiles, at) else {
             return;
         };
+        p.checked_height = None;
         let inside = self.tiles[p.index(at)].solid;
         for (index, weight) in stencil {
             if weight <= 0. {
@@ -384,36 +414,21 @@ impl Floor {
     }
     pub(super) fn remove(&mut self, p: Port, at: Vec3, v: f64, local: bool) {
         let Port::Compartment(i) = p else { return };
-        let Some(p) = self.patch(i) else { return };
+        let Some(Some(p)) = self.patches.get_mut(i) else { return };
         let k = p.index(at);
         if local && self.water[k].v > 0. {
             let scale = (1. - v / self.water[k].v).max(0.);
+            p.checked_height = None;
             self.water[k].scale(scale);
         }
         // Насос из общего запаса учтём при сведении баланса.
     }
-    fn collect(&mut self) {
+    fn collect(&mut self, compartments: &[super::Compartment]) {
         self.wet = !self.air.is_empty();
-        for p in self.patches.iter_mut().flatten() {
-            p.volume = 0.;
-            p.p = [0.; 2];
-            p.centroid = Vec3::zeros();
-            for k in p.range() {
-                let w = self.water[k];
-                if w.v <= 0. {
-                    continue;
-                }
-                let t = &self.tiles[k];
-                p.volume += w.v;
-                for a in 0..2 {
-                    p.p[a] += w.p[a];
-                }
-                p.centroid += (t.center + Vec3::z() * (0.5 * w.v / t.area)) * w.v;
-            }
-            if p.volume > 0. {
-                p.centroid /= p.volume;
-                self.wet = true;
-            }
+        for (patch, c) in self.patches.iter_mut().zip(compartments) {
+            let Some(p) = patch else { continue };
+            p.measure(&self.tiles, &self.water, c.height);
+            self.wet |= p.volume > 0.;
         }
     }
     pub(crate) fn hash_into(&self, mut mix: impl FnMut(u64)) {
@@ -476,30 +491,32 @@ impl FloodingNetwork {
             return;
         }
         // Сведение с графом после помп, перелива через верх и прочих источников.
-        for (i, p) in f.patches.iter().enumerate() {
-            let Some(p) = p else { continue };
-            let v = self.compartments[i].water;
-            let sum = p.range().map(|k| f.water[k].v).sum::<f64>();
-            if sum == v {
-                continue;
-            }
-            if sum > 0. {
-                for k in p.range() {
-                    f.water[k].scale(v / sum);
+        f.wet = !f.air.is_empty();
+        let mut overflow = false;
+        for (patch, c) in f.patches.iter_mut().zip(&self.compartments) {
+            let Some(p) = patch else { continue };
+            // Перенос уже свёл объём, импульс и центр воды. Помпа может
+            // менять только запас в графе, а локальный обмен — только
+            // распределение при том же запасе. Проверяем оба признака.
+            if p.volume != c.water || p.checked_height != Some(c.height) {
+                let sum = p.range().map(|k| f.water[k].v).sum::<f64>();
+                if sum != c.water {
+                    if sum > 0. {
+                        for k in p.range() {
+                            f.water[k].scale(c.water / sum);
+                        }
+                    } else if c.water > 0. {
+                        if let Some(k) = p.free_index(&f.tiles, c.center()) {
+                            f.water[k].v = c.water;
+                        }
+                    }
                 }
-            } else if v > 0. {
-                let Some(k) = p.free_index(&f.tiles, self.compartments[i].center()) else {
-                    continue;
-                };
-                f.water[k].v = v;
+                p.measure(&f.tiles, &f.water, c.height);
             }
+            f.wet |= p.volume > 0.;
+            overflow |= p.checked_height.is_none();
         }
-        f.collect();
-        if f.water
-            .iter()
-            .zip(&f.tiles)
-            .any(|(w, t)| w.v > t.area * self.compartments[t.owner].height)
-        {
+        if overflow {
             self.stop_floor(dt);
         }
     }

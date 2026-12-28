@@ -104,11 +104,18 @@ impl Flight {
                 if pinned[axis] || travel.abs() < 1e-14 {
                     continue;
                 }
-                let edge = b.center[axis] + 0.5 * b.size[axis] * travel.signum();
+                // Пока порция не дошла до границы, время пересечения
+                // вычислять незачем. Касание в конце шага остаётся в
+                // прежнем участке, как при строгом сравнении t < end.
+                let sign = if travel > 0. { 1. } else { -1. };
+                let edge = b.center[axis] + 0.5 * b.size[axis] * sign;
+                if (d.point[axis] - edge) * sign <= 0. {
+                    continue;
+                }
                 let t = (edge - old[axis]) / travel;
                 if t < end {
                     end = t.max(fraction);
-                    face = Some((axis, edge, travel.signum()));
+                    face = Some((axis, edge, sign));
                 }
             }
             let z_at = |s: f64| old.z + (u.z + 0.5 * a.z * s * dt) * s * dt;

@@ -44,7 +44,7 @@ impl Flight {
         !self.hatch && self.drop.is_some()
     }
 
-    #[inline]
+    #[inline(always)]
     pub(super) fn momentum(&self) -> (Vec3, Vec3) {
         if let Some(drop) = self.drop {
             let p = self.v * drop.velocity;
