@@ -292,6 +292,7 @@ impl ShipSim {
             breakup: false,
             hull_resistance,
             dynamic_resistance: hull_resistance,
+            distributed_resistance: hull_resistance,
             wave_drag: hull_resistance,
             wave_side: hull_resistance,
             maneuvering: hull_resistance,
@@ -706,6 +707,20 @@ impl ShipSim {
             drag,
             area,
         ][..])
+    }
+
+    /// Расширенные показания для панели. Четвёртый канал в новых
+    /// рейсах — момент сопротивления вокруг мировой вертикали, Н·м.
+    #[func]
+    fn resistance_detail(&self) -> PackedFloat64Array {
+        let Some(w) = self.world.as_ref().filter(|w| w.distributed_resistance()) else {
+            return self.resistance_report();
+        };
+        let Some((model, force, moment)) = w.resistance_load(w.last_hydro.volume) else {
+            return PackedFloat64Array::new();
+        };
+        let v = w.body.velocity;
+        PackedFloat64Array::from(&[v.x.hypot(v.y), force.norm(), model.wetted_area, moment.z][..])
     }
 
     /// Продольная скорость относительно воды без вертикальной качки.
@@ -3094,7 +3109,9 @@ impl ShipSim {
         world.damping.angular =
             shipyard_core::hydrostatics::Vec3::new(mass * 25.0, mass * 25.0, mass * 10.0);
         if r.hull_resistance {
-            if r.dynamic_resistance {
+            if r.dynamic_resistance && r.distributed_resistance {
+                world.enable_distributed_resistance()
+            } else if r.dynamic_resistance {
                 world.enable_dynamic_resistance()
             } else {
                 world.enable_hull_resistance()

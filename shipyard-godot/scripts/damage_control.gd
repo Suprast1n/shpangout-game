@@ -1430,6 +1430,7 @@ func _update_hud() -> void:
 	if typeof(h) != TYPE_DICTIONARY:
 		return
 	var gm: float = h.get("gm_fluid_m", 0.0)
+	var resistance: PackedFloat64Array=ship.resistance_detail()
 	var txt := "[color=#95D8ED][b]ИСПЫТАНИЕ СУДНА[/b][/color]\n"
 	if free_sail:
 		if cape_moorings:
@@ -1439,8 +1440,7 @@ func _update_hud() -> void:
 		if working_hold:
 			working_hold.refresh(slipway.phase==Slipway.Phase.AFLOAT)
 		var p := hull.global_position
-		var r: PackedFloat64Array=ship.resistance_report()
-		var knots := r[0]*1.943844 if r.size()==3 else 0.0
+		var knots := resistance[0]*1.943844 if resistance.size()>=3 else 0.0
 		free_sail.update_area(p,slipway.bounds.size.x,slipway.coast_x)
 		txt=free_sail.summary(knots,p,telegraph!=null and telegraph.active,ship.free_quay_report(),ship.coastal_depth_report(),ship.coastal_current_report())+"\n\n"
 		state_label.visible=free_sail.details.button_pressed
@@ -1497,11 +1497,19 @@ func _update_hud() -> void:
 	txt += "GM с водой: [color=%s]%.3f м[/color]\n" % [_gm_color(gm), gm]
 	txt += "Водоизмещение: %.1f т\n" % h.get("displacement_t", 0.0)
 	txt += "Запас плавучести: %.0f%%\n" % h.get("reserve_buoyancy_pct", 0.0)
-	var resistance: PackedFloat64Array=ship.resistance_report()
-	if resistance.size()==3:
+	if resistance.size()>=3:
 		txt += "Ход: %.2f уз  ·  Сопротивление: %.2f кН\n" % [resistance[0]*1.943844, resistance[1]*0.001]
 		var area_label := "Смоченная обшивка" if ship.dynamic_resistance() else "Смоченная обшивка при спуске"
 		txt += "%s: %.2f м²\n" % [area_label, resistance[2]]
+		if resistance.size()==4:
+			var moment := resistance[3]
+			var direction := "вправо" if moment>0.0 else "влево"
+			var turn := "≈ 0 Н·м"
+			if absf(moment)>=1000.0:
+				turn="%.2f кН·м %s" % [absf(moment)*0.001,direction]
+			elif absf(moment)>=0.05:
+				turn="%.1f Н·м %s" % [absf(moment),direction]
+			txt += "Момент рыскания от обшивки: %s\n" % turn
 		var extra: float=ship.wave_drag_n()
 		if extra>0.5:
 			txt += "Встречная волна: +%.2f кН\n" % (extra*0.001)

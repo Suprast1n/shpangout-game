@@ -48,15 +48,51 @@ func exercise() -> void:
 	print("MANEUVERING: coasting right turn ",starboard-course,"°, rudder force ",load_at_speed[1]," N")
 	check(starboard-course>0.15 and load_at_speed[1]>2.0 and load_at_speed[2]>0.0,
 		"water turns the coasting hull to starboard without engine thrust")
+	var right: PackedFloat64Array=ship.resistance_detail()
+	trial._update_hud()
+	check(right.size()==4 and ship.resistance_report().size()==3
+		and trial.report.text.contains("Момент рыскания от обшивки"),
+		"панель показывает момент, прежние три показания доступны отдельно")
 	var saved: String=ship.trial_save()
 	var tag: String=ship.state_hash()
 	check(ship.load_trial(saved) and ship.state_hash()==tag and ship.rudder_report()==load_at_speed
+		and ship.resistance_detail()==right
 		and JSON.parse_string(ship.replay_verify()).ok,"reload preserves actual rudder position and replay")
+	# Перо возвращается за 2,51 с. Сравниваем равные интервалы после
+	# его остановки, пока катер ещё идёт по инерции без тяги.
+	ship.set_controls(0.0,0.0)
+	ship.advance_ticks(600)
+	var at_5:=heading(ship)
+	check(absf(ship.rudder_report()[0])<0.001,"руль вернулся в нейтраль")
+	ship.advance_ticks(1200)
+	var first_rate:=(heading(ship)-at_5)/10.0
+	ship.advance_ticks(600)
+	var at_20:=heading(ship)
+	ship.advance_ticks(1200)
+	var last_rate:=(heading(ship)-at_20)/10.0
+	print("Средняя скорость поворота на выбеге, 5–15 и 20–30 с, °/с: ",first_rate," / ",last_rate)
+	check(first_rate>0.0 and absf(last_rate)<first_rate and ship.forward_water_speed()>0.1,
+		"с нейтральным рулём поворот катера затухает до остановки")
 	check(ship.load_trial(underway),"same speed and course for port turn")
 	ship.set_controls(0.0,-0.35)
 	ship.advance_ticks(960)
 	check(heading(ship)<course-0.15 and ship.rudder_report()[2]<0.0,
 		"the other rudder direction swings the bow to port")
+	var left: PackedFloat64Array=ship.resistance_detail()
+	print("Моменты обшивки при поворотах вправо и влево, Н·м: ",right[3]," / ",left[3])
+	check(right[3]*left[3]<0.0,"при противоположном повороте меняется знак момента")
+	# Старый рецепт с текущей посадкой и силой в ЦТ. Убираем только новый
+	# флаг до первого шага, сохраняя исходные 64-битные хеши.
+	var earlier_drag:=original.replace('"distributed_resistance":true,','')
+	check(ship.load_trial(earlier_drag) and ship.dynamic_resistance()
+		and ship.resistance_detail().size()==3,"старый рейс не получает новый момент")
+	ship.set_controls(ship.trial_thrust_limit(),0.0)
+	ship.advance_ticks(2100)
+	var old_course:=heading(ship)
+	ship.set_controls(0.0,0.35)
+	ship.advance_ticks(960)
+	print("Поворот за 8 с, прежний и новый режимы, °: ",heading(ship)-old_course," / ",starboard-course)
+	check(JSON.parse_string(ship.replay_verify()).ok,"повтор прежней модели сопротивления")
 	check(ship.load_trial(original),"same boat at rest for wind-only trial")
 	var before: Vector3=ship.position
 	trial._set_weather(12.0,90.0,42,true)

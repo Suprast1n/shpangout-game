@@ -54,5 +54,30 @@ func exercise() -> void:
 	var saved: String=trial.ship.trial_save()
 	check(not saved.is_empty() and trial.ship.load_trial(saved),"сохранение и повтор содержат поле течения")
 	check(trial.ship.water_current_at(x,z).is_equal_approx(peak),"после загрузки вектор не меняется")
+	# Та же форма, прежний и новый рецепты. Поперечная струя захватывает
+	# только одну оконечность. В ЦТ скорость течения равна нулю.
+	var sim: Node3D=ClassDB.instantiate("ShipSim")
+	add_child(sim)
+	sim.process_mode=Node.PROCESS_MODE_DISABLED
+	check(sim.load_trial_design(FileAccess.get_file_as_string("res://blueprints/cargo_steamer.json")),
+		"контрольный пароход 136 м")
+	var original: String=sim.trial_save()
+	var old:=original.replace('"distributed_resistance":true,','')
+	for end_x in [50.0,-50.0]:
+		var flow:=JSON.stringify({"center":[end_x,0.0],"reach":[35.0,100.0],"peak":[0.0,-1.0]})
+		check(sim.load_trial(old) and sim.set_coastal_current(flow),"старая проба с местным течением")
+		var fixed: PackedFloat64Array=sim.resistance_detail()
+		check(fixed.size()==3 and fixed[1]<0.001,"при замере потока в ЦТ нет суммарной силы")
+		check(sim.load_trial(original) and sim.set_coastal_current(flow),"повтор с распределённой нагрузкой")
+		var load_now: PackedFloat64Array=sim.resistance_detail()
+		check(sim.coastal_current_report().is_empty() and load_now.size()==4 and load_now[1]>100.
+			and load_now[3]*end_x>0.0,"течение у оконечности одновременно сносит и разворачивает")
+		var start: float=sim.position.z
+		sim.advance_ticks(600)
+		var heading:=rad_to_deg(atan2(-sim.basis.x.z,sim.basis.x.x))
+		print("Струя при x=",end_x," м, сила ",load_now[1]," Н, момент ",load_now[3],
+			" Н·м, за 5 с снос ",start-sim.position.z," м, курс ",heading,"°")
+		check(sim.position.z<start and heading*end_x>0.0,
+			"при переносе струи с носа на корму курс меняет знак, снос остаётся вправо")
 	print("ACCEPTANCE COASTAL CURRENT: ","PASS" if ok else "FAIL")
 	tree.quit(0 if ok else 1)

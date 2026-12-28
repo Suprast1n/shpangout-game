@@ -329,16 +329,29 @@ mod tests {
                 cargo.hull.clone(), cargo.mass, RHO_SEAWATER, 1./120., cargo.rule,
             ).unwrap();
             w.enable_dynamic_resistance().unwrap();
-            w.body.velocity = Vec3::x() * 5.;
+            // При одновременных крене и дифференте проекция продольной
+            // оси на горизонт отклоняется от мировой X. Буксируем по курсу.
+            let bow = w.body.orientation.transform_vector(&Vec3::x());
+            let course = Vec3::new(bow.x, bow.y, 0.).normalize();
+            w.body.velocity = course * 5.;
             let (force, area) = w.resistance_reading().unwrap();
             println!("{layout:?}: T={:.4} м, дифферент={:.4}°, S={area:.3} м², R={force:.2} Н",
                 w.draft(), w.attitude().1.to_degrees());
-            results.push((w.mass.mass, force, area));
+            w.enable_distributed_resistance().unwrap();
+            let (_, straight, _) = w.resistance_load(w.last_hydro.volume).unwrap();
+            assert!((straight.norm() - force).abs() < 1e-6);
+            w.body.velocity = Vec3::z().cross(&course);
+            let (_, f, moment) = w.resistance_load(w.last_hydro.volume).unwrap();
+            println!("Снос 1 м/с, сила {:.2} Н, кренящий момент {:.2} Н·м, рыскание {:.2} Н·м",
+                f.y, moment.x, moment.z);
+            assert!(f.y < 0.);
+            results.push((w.mass.mass, force, area, moment.z));
         }
         assert_eq!(results[1].0, results[2].0);
         assert_eq!(results[2].0, results[3].0);
         assert!(results[1].2 > results[0].2 && results[1].1 > results[0].1);
         assert!((results[2].1 - results[3].1).abs() > 1.);
+        assert!((results[2].3 - results[3].3).abs() > 1.);
     }
 
     #[test]

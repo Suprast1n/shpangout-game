@@ -1159,6 +1159,15 @@ impl ShipWorld {
         Ok(())
     }
 
+    pub fn enable_distributed_resistance(&mut self) -> Result<()> {
+        self.hull_resistance = Some(Resistance::Distributed(DragSkin::new(&self.hull)?.into()));
+        Ok(())
+    }
+
+    pub fn distributed_resistance(&self) -> bool {
+        matches!(self.hull_resistance, Some(Resistance::Distributed(_)))
+    }
+
     pub fn enable_maneuvering(&mut self) {
         self.rudder = Some(Rudder::from_hull(&self.hull, self.draft() - self.hull.min_y()));
         self.windage = Some(Windage::from_hull(&self.hull, self.plane_now()));
@@ -1502,34 +1511,40 @@ impl ShipWorld {
     /// Сопротивление в мировых осях. Действует против вектора
     /// скорости по курсу и поперёк курса, независимо от ориентации карты.
     pub fn hull_resistance_force(&self, displaced_volume: f64) -> Vec3 {
-        self.resistance_now().map_or_else(Vec3::zeros, |r| self.drag_force(r, displaced_volume))
+        self.resistance_load(displaced_volume).map_or_else(Vec3::zeros, |(_, f, _)| f)
     }
 
-    /// Для приборов и буксировочных проб, в положении на момент запроса.
-    pub fn resistance_now(&self) -> Option<HullResistance> {
-        match self.hull_resistance.as_ref()? {
-            Resistance::Fixed(r) => self.debris.is_none().then_some(*r),
-            Resistance::Live(_) => {
-                let (levels, slopes) = self.station_surface();
-                self.resistance_on(&levels, slopes.as_deref())
-            }
-        }
-    }
-
-    fn resistance_on(&self, levels: &[f64], slopes: Option<&[f64]>) -> Option<HullResistance> {
+    /// Площади, сила и момент обшивки в мировых осях относительно опорного ЦТ.
+    pub fn resistance_load(&self, volume: f64) -> Option<(HullResistance, Vec3, Vec3)> {
         if self.debris.is_some() {
             return None;
         }
-        match self.hull_resistance.as_ref()? {
-            Resistance::Fixed(r) => Some(*r),
-            Resistance::Live(skin) => Some(skin.sample(self.plane_now(), levels, slopes)),
-        }
+        let (levels, slopes) = self.station_surface();
+        self.resistance_on(&levels, slopes.as_deref(), volume)
+    }
+
+    fn resistance_on(
+        &self, levels: &[f64], slopes: Option<&[f64]>, volume: f64,
+    ) -> Option<(HullResistance, Vec3, Vec3)> {
+        let model = match self.hull_resistance.as_ref()? {
+            Resistance::Fixed(r) => *r,
+            Resistance::Distributed(skin) if volume > 1e-8 => {
+                return Some(skin.distributed(self, levels, slopes));
+            }
+            Resistance::Live(skin) | Resistance::Distributed(skin) => {
+                skin.sample(self.plane_now(), levels, slopes)
+            }
+        };
+        Some((model, self.drag_force(model, volume), Vec3::zeros()))
+    }
+
+    pub fn resistance_now(&self) -> Option<HullResistance> {
+        self.resistance_load(self.last_hydro.volume).map(|(model, _, _)| model)
     }
 
     /// Сила в Н и смоченная площадь в м² для приборов.
     pub fn resistance_reading(&self) -> Option<(f64, f64)> {
-        let model = self.resistance_now()?;
-        let force = self.drag_force(model, self.last_hydro.volume);
+        let (model, force, _) = self.resistance_load(self.last_hydro.volume)?;
         Some((force.norm(), model.wetted_area))
     }
 
@@ -1592,7 +1607,8 @@ impl ShipWorld {
         // Один и тот же срез волн для плавучести и сопротивления на этом тике.
         let (levels, slopes) = self.station_surface();
         let h = self.hydrostatics_on(&levels, slopes.as_deref());
-        let resistance = self.resistance_on(&levels, slopes.as_deref());
+        let resistance = self.resistance_on(&levels, slopes.as_deref(), h.volume);
+        let distributed = self.distributed_resistance();
         let (mut force, mut torque, h) = self.buoyancy_from(h);
 
         // Вес.
@@ -1611,8 +1627,11 @@ impl ShipWorld {
         }
 
         let v = self.body.velocity;
-        if let Some(model) = resistance {
-            force += self.drag_force(model, h.volume);
+        if let Some((_, drag, moment)) = resistance {
+            force += drag;
+            if distributed {
+                torque += moment;
+            }
             if self.wave_drag.is_some() {
                 force += self.wave_drag_force(h.volume);
             }
@@ -1645,7 +1664,10 @@ impl ShipWorld {
         let damp_body = Vec3::new(
             -self.damping.angular.x * w_body.x,
             -self.damping.angular.y * w_body.y,
-            if self.port_trial.is_some() {
+            if distributed {
+                // Торможение рыскания возникает из разности скоростей на обшивке.
+                0.
+            } else if self.port_trial.is_some() {
                 -0.08 * self.damping.angular.z * w_body.z
             } else {
                 -self.damping.angular.z * w_body.z
@@ -1715,12 +1737,16 @@ impl ShipWorld {
         if let Some(port) = &self.port_trial {
             let (f, m) = port.contact(&self.body, self.origin_world());
             force += f;
-            torque.z += m + port.crossflow_yaw(&self.body, self.mass.cg().x, self.draft(), self.rho);
+            torque.z += if distributed {
+                m
+            } else {
+                m + port.crossflow_yaw(&self.body, self.mass.cg().x, self.draft(), self.rho)
+            };
             let (f, m) = port.mooring_load(&self.body, self.origin_world(), self.water_level);
             force += f;
             torque += m;
         }
-        if let Some(current) = &self.coastal_current {
+        if let Some(current) = self.coastal_current.as_ref().filter(|_| !distributed) {
             torque.z += current.yaw_load(&self.hull, &self.body, self.mass.cg().x, self.draft(), self.rho);
         }
         if let Some(land) = &self.coastal_atlas {
