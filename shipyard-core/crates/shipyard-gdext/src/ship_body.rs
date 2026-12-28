@@ -2103,6 +2103,14 @@ impl ShipSim {
         PackedFloat64Array::from(&[net.airborne_volume(), net.landing_force(), reaction][..])
     }
 
+    /// Набег на стены, на подступенки и разгрузка при отходе воды, Н.
+    #[func]
+    fn wall_loads_n(&self) -> PackedFloat64Array {
+        let loads = self.world.as_ref().and_then(|w| w.flooding.as_ref())
+            .map_or([0.; 3], |net| net.wall_loads_n());
+        PackedFloat64Array::from(&loads[..])
+    }
+
     /// Уже включены в объём летящей воды.
     #[func]
     fn spray_volume_m3(&self) -> f64 {

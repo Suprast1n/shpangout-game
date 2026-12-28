@@ -726,3 +726,102 @@ fn sync_rechecks_local_overflow_after_concentrating_or_lowering_the_ceiling() {
         assert_eq!(n.total_water(), volume);
     }
 }
+
+#[test]
+fn reflected_jump_has_no_mass_flux_and_returns_momentum_only_once() {
+    let dt = 1. / 120.;
+    let h = 0.4;
+    let speed = (0.75 * crate::GRAVITY * h).sqrt();
+    for sign in [-1., 1.] {
+        let mut n = lane(3);
+        n.floor_reflection = true;
+        for c in &mut n.compartments {
+            c.water = h * c.plan_area();
+        }
+        n.prepare_floor(dt);
+        for w in &mut n.deck_flow.water {
+            w.p[0] = sign * speed * w.v;
+        }
+        let p = n.deck_flow.momentum();
+        n.step(dt);
+        let q = n.deck_flow.momentum();
+        let (f, m) = n.current_load_at(Vec3::zeros());
+        let [hit, step, relief] = n.wall_loads_n();
+        // По скачку h* = 2h, ширина торца 1 м.
+        let expected = 1.5 * n.rho * crate::GRAVITY * h * h;
+        assert!((hit - expected).abs() < 1e-8);
+        assert!(relief > 0. && step == 0.);
+        assert!(sign * f.x > 0.);
+        assert!((f * dt + (q.0 - p.0) * n.rho).norm() < 1e-9);
+        assert!((m * dt + (q.1 - p.1) * n.rho).norm() < 1e-9);
+        assert!((n.total_water() - 6. * h).abs() < 1e-12);
+        assert!(n.current(1)[1].abs() < 1e-12);
+    }
+}
+
+#[test]
+fn incoming_lower_layer_reflects_while_upper_layer_falls() {
+    let dt = 1. / 120.;
+    for upper in [0, 1] {
+        let lower = 1 - upper;
+        let mut n = lane(2);
+        n.floor_reflection = true;
+        n.falling_streams = true;
+        n.flow_levels.push(levels::FlowLevel { z: 0.18, posts: vec![] });
+        n.compartments[upper].base_z = 0.18;
+        n.compartments[lower].height = 2.18;
+        n.openings[0].z = 1.18;
+        n.compartments[upper].water = 0.2;
+        n.compartments[lower].water = 0.1;
+        n.prepare_floor(dt);
+        for (t, w) in n.deck_flow.tiles.iter().zip(&mut n.deck_flow.water) {
+            if t.owner == lower {
+                w.p[0] = if upper == 0 { -0.3 } else { 0.3 } * w.v;
+            }
+        }
+        // Обратный начальный профиль. Нижний слой уходит от ступени
+        // к торцу канала, за ним продолжает поступать вода сверху.
+        let mut out = n.clone();
+        for w in &mut out.deck_flow.water {
+            w.p[0] *= -1.;
+        }
+        out.step(dt);
+        let [end, riser, relief] = out.wall_loads_n();
+        assert!(end > 0. && riser == 0. && relief == 0.);
+        assert!(out.airborne_volume() > 0.);
+        assert!((out.total_water() - 0.3).abs() < 1e-12);
+
+        n.step(dt);
+        assert!(n.wall_loads_n()[1] > 0.);
+        assert!(n.airborne_volume() > 0.);
+        assert!((n.compartments[lower].water - 0.1).abs() < 1e-12);
+        assert!((n.total_water() - 0.3).abs() < 1e-12);
+        let mut landed = false;
+        for _ in 0..120 {
+            n.step(dt);
+            landed |= n.landing_force() > 0.;
+            assert!((n.total_water() - 0.3).abs() < 1e-10);
+        }
+        assert!(landed && n.compartments[lower].water > 0.1);
+    }
+}
+
+#[test]
+fn submerged_riser_uses_open_flux_and_a_flat_lake_has_no_wall_load() {
+    let mut n = lane(2);
+    n.floor_reflection = true;
+    n.flow_levels.push(levels::FlowLevel { z: 0.18, posts: vec![] });
+    n.compartments[0].base_z = 0.18;
+    n.compartments[1].height = 2.18;
+    n.openings[0].z = 1.18;
+    n.compartments[0].water = 0.4;
+    n.compartments[1].water = 0.76;
+    n.run(0.1, 1. / 120.);
+    assert!(n.wall_loads_n().iter().all(|v| v.abs() < 1e-9));
+    for w in &mut n.deck_flow.water {
+        w.p[0] = -0.2 * w.v;
+    }
+    n.step(1. / 120.);
+    assert!(n.compartments[0].water > 0.4);
+    assert_eq!(n.wall_loads_n()[1], 0.);
+}

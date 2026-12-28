@@ -105,7 +105,8 @@ func run_case() -> void:
 	# После изменения качки гребень проходит раньше. Проверяем весь
 	# интервал после сухого отверстия, включая обратный ток на спаде.
 	print("CARGO BREACH crest ",next_crest," volume ",volume)
-	check(absf(volume-0.147130)<0.000001 and next_crest>0.03,"Вторая волна перед заделкой")
+	check(absf(volume-0.147080)<0.000001 and next_crest>0.03,"Вторая волна перед заделкой")
+	check(ship.opening_sample(opening)[0] < 0., "На спаде второй волны вода выходит через пробоину")
 	if OS.get_environment("CARGO_SEAL_UI")=="1":
 		# Штатная задержка бригады. Пластыря не должно быть до исполнения.
 		trial._update_hud()
@@ -138,14 +139,18 @@ func run_case() -> void:
 			and is_equal_approx(ship.opening_sample(opening)[1],0.02*factor),"Просвет ×%s" % factor)
 	tree.quit(0 if ok else 1)
 
-func sample(tick: int) -> void:
+func advance_with_flow(tick: int) -> void:
 	# Вплоть до ремонта интегрируем именно расход пробоины по каждому тику.
-	for _step in range(ship.tick(), mini(1215, tick)):
+	for _step in range(ship.tick(), tick):
 		ship.advance_ticks(1)
 		var q: float = ship.opening_sample(opening)[0]
 		admitted += q / 120.
 		if ship.tick() > 465:
 			next_crest = maxf(next_crest, q)
+
+
+func sample(tick: int) -> void:
+	advance_with_flow(mini(1215, tick))
 	if tick > ship.tick():
 		ship.advance_ticks(tick-ship.tick())
 	var before: String = ship.state_hash()

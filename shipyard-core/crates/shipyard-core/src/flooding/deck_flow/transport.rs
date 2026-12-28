@@ -104,7 +104,9 @@ impl Floor {
                     if j == WALL {
                         // Непроницаемая грань. Учитываем отражение набегающего потока.
                         let un = sign * u[axis];
-                        if un > 0. {
+                        if net.floor_reflection {
+                            delta[i].p[axis] -= sign * net.reflect(h, un, g, scale, full_dt, false);
+                        } else if un > 0. {
                             delta[i].p[axis] -= sign * scale * h * un * (un + (g * h).sqrt());
                         }
                         continue;
@@ -132,6 +134,20 @@ impl Floor {
                     }
                     let l = (wa.v / ta.area - dz.max(0.)).max(0.);
                     let r = (wb.v / tb.area + dz.min(0.)).max(0.);
+                    // О подступенок ударяется только встречный нижний слой.
+                    // Отходящий поток питается сверху, разгрузка как у глухой стены тормозит сток.
+                    // При подпоре выше порога эту грань обслуживает поток HLL.
+                    if net.floor_reflection && bed * dz > 0. {
+                        if bed > 0. && l == 0. && wa.v > 0. && wa.p[axis] > 0. {
+                            delta[a].p[axis] -= net.reflect(
+                                wa.v / ta.area, wa.speed()[axis], g, scale, full_dt, true,
+                            );
+                        } else if bed < 0. && r == 0. && wb.v > 0. && wb.p[axis] < 0. {
+                            delta[b].p[axis] += net.reflect(
+                                wb.v / tb.area, -wb.speed()[axis], g, scale, full_dt, true,
+                            );
+                        }
+                    }
                     if l + r <= 0. {
                         continue;
                     }

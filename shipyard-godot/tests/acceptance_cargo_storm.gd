@@ -47,6 +47,7 @@ func exercise() -> void:
 	var first_contact := 0
 	var first_sheet := 0
 	var peak := 0.
+	var wall_peaks := PackedFloat64Array([0., 0., 0.])
 	var drift_max := 0.
 	var spray_peak := 0.
 	var spray_tick := 0
@@ -65,6 +66,9 @@ func exercise() -> void:
 		var deck: float = ship.deck_water_m3()
 		var air: PackedFloat64Array = ship.falling_water_sample()
 		var total: float = ship.flood_volume_m3()
+		var loads: PackedFloat64Array = ship.wall_loads_n()
+		for i in 3:
+			wall_peaks[i] = maxf(wall_peaks[i], loads[i])
 		var q := 0.
 		for gate in hold.hatches:
 			q += ship.opening_sample(gate.index)[0]
@@ -115,6 +119,8 @@ func exercise() -> void:
 			elif not close_up and tick % 24 == 0:
 				await capture(trial, tick / 24)
 	var expected: String = ship.state_hash()
+	print("STORM wall peaks N ", wall_peaks)
+	check(wall_peaks[0] > 0. and wall_peaks[1] > 0. and wall_peaks[2] > 0., "Набег на стены и подступенки, разгрузка")
 	print("STORM spray first ",first_spray," peak ",spray_peak," tick ",spray_tick)
 	check(first_spray >= first_contact and spray_peak > 0.001, "Разлёт начинается после удара")
 	print("STORM drift max m ",drift_max)

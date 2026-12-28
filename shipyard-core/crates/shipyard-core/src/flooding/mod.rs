@@ -20,6 +20,7 @@ mod build;
 mod doors;
 mod deck_flow;
 pub use deck_flow::levels::FlowLevel;
+pub use deck_flow::reflection::wall_depth;
 mod weather_deck;
 mod deck_bands;
 pub use doors::DoorSeal;
@@ -546,6 +547,11 @@ pub struct FloodingNetwork {
     /// Согласованные поперечные пульсации при отрыве от кромки.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stream_breakup: bool,
+    /// Двусторонняя реакция непроницаемых граней внутреннего настила.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub floor_reflection: bool,
+    #[serde(skip)]
+    wall_loads: [f64; 3],
     #[serde(skip)]
     landing_n: f64,
     /// Следы пиллерсов [x0, y0, x1, y1] в метрах. None сохраняет прежний
@@ -682,6 +688,8 @@ impl FloodingNetwork {
             ballistic_hatch: false,
             impact_spray: false,
             stream_breakup: false,
+            floor_reflection: false,
+            wall_loads: [0.; 3],
             landing_n: 0.,
             floor_posts: None,
             deck_flow: Default::default(),

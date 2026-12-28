@@ -347,6 +347,7 @@ impl FloodingNetwork {
         self.balance = Default::default();
         self.current_load = Default::default();
         self.landing_n = 0.;
+        self.wall_loads = [0.; 3];
         let mut events = Vec::new();
         if self.compartments.is_empty() {
             self.time += dt;

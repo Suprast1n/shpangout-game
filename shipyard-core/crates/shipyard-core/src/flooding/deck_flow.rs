@@ -4,6 +4,7 @@ use super::{hold, FloodingNetwork, OpeningKind, Port, Vec3, WaterSurface};
 pub(super) mod layout;
 pub(crate) mod levels;
 mod flight;
+pub(super) mod reflection;
 mod plume;
 pub(super) mod mesh;
 pub(super) mod transport;

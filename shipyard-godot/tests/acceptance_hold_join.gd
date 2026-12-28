@@ -11,7 +11,11 @@ func run_case() -> void:
 	for tick in range(315,586,5):
 		if directory.is_empty() and tick not in [315,385,465,545,585]:
 			continue
+		advance_with_flow(tick)
 		await capture(tick,5.,2.5)
+		check(absf(ship.flood_volume_m3()-admitted)<1e-9, "Баланс пробоины на тике %d" % tick)
+		if tick == 315:
+			check(ship.flood_volume_m3()>0.027 and ship.flood_volume_m3()<0.028,"Вода на первом кадре")
 		var report: Dictionary = JSON.parse_string(ship.flooding_report())
 		check(report.compartments[332].water_m3<1e-8,"На удалённом стыке ещё сухо")
 		var a: Array = trial.inside.mesh.surface_get_arrays(0)
@@ -39,5 +43,5 @@ func run_case() -> void:
 		print("JOIN ",tick," ",depths)
 	print("JOIN MAX ",worst," WET ",wet," WALL ",wall," HASH ",ship.state_hash())
 	check(not wall and worst<0.00001 and wet>0,"Общая кромка в открытом трюме")
-	check(ship.flood_volume_m3()>0.027 and ship.flood_volume_m3()<0.028,"Вода в рейсе")
+	check(absf(ship.flood_volume_m3()-0.030657)<0.00001,"Вода после первой волны")
 	get_tree().quit(0 if ok else 1)

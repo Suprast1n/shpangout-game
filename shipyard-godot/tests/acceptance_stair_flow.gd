@@ -41,6 +41,8 @@ func run() -> void:
 	var sheets:=0
 	var peak_air:=0.
 	var peak_hit:=0.
+	var wall_peaks := PackedFloat64Array([0., 0., 0.])
+	var record_walls: bool = ship.has_method("wall_loads_n")
 	var first_air:=0
 	var first_hit:=0
 	var reaction:=0.
@@ -58,6 +60,13 @@ func run() -> void:
 			first_hit=tick
 		peak_air=maxf(peak_air,sample[0])
 		peak_hit=maxf(peak_hit,sample[1])
+		if record_walls:
+			var loads: PackedFloat64Array = ship.wall_loads_n()
+			for i in 3:
+				check(is_finite(loads[i]) and loads[i] >= 0., "Нагрузка на преграды")
+				wall_peaks[i] = maxf(wall_peaks[i], loads[i])
+			if OS.get_environment("STAIR_TRACE") == "1":
+				print("WALL ", tick, " ", loads[0], " ", loads[1], " ", loads[2])
 		low=minf(low,sample[2])
 		high=maxf(high,sample[2])
 		reaction+=sample[2]/120.
@@ -93,6 +102,13 @@ func run() -> void:
 				if first[i]==0 and v[i]>=0.002:
 					first[i]=tick
 	var expected:String=ship.state_hash()
+	if record_walls and not legacy:
+		print("STAIR wall peaks N ", wall_peaks)
+		check(wall_peaks[0] > 0. and wall_peaks[2] > 0., "Удар о стены и разгрузка")
+		lab.controls.show()
+		lab.refresh()
+		check(lab.report.text.contains("Набег на стены") and ship.state_hash() == expected, "Отчёт о нагрузках без изменения рейса")
+		lab.controls.hide()
 	print("STAIR first ",first," sheets ",sheets," residual ",residual," hash ",expected)
 	var export_path:=OS.get_environment("STAIR_EXPORT")
 	if not export_path.is_empty():
@@ -126,6 +142,11 @@ func run() -> void:
 		var pos:Vector3=lab.camera.position
 		lab._switch_view()
 		check(pos!=lab.camera.position,"Смена ракурса")
+		var prior_walls := OS.get_environment("STAIR_BEFORE_REFLECTION")
+		if not prior_walls.is_empty():
+			check(ship.load_trial(FileAccess.get_file_as_string(prior_walls)), "Загрузка 5f94ad8")
+			var prior_replay: Dictionary = JSON.parse_string(ship.replay_verify())
+			check(prior_replay.ok and prior_replay.ticks_compared == 840 and ship.state_hash() == "33c02bd7894b523a", "Повтор до отражения от стен")
 		var old:=OS.get_environment("STAIR_PREVIOUS")
 		if not old.is_empty():
 			check(ship.load_trial(FileAccess.get_file_as_string(old)),"Загрузка aadad12")

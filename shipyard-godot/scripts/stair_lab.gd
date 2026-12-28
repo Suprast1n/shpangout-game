@@ -105,6 +105,11 @@ func refresh() -> void:
 		var sample:=flight_sample()
 		report.text="%.2f с     Наверху %.1f л     На трапе %.1f л     Внизу %.1f л"%[ship.simulation_time()-1.,v[0],v[1],v[2]]
 		report.text+="\nВ полёте %.1f л     Удар %.2f кН     Реакция по Z %+.2f кН"%[sample[0]*1000.,sample[1]*0.001,sample[2]*0.001]
+		if ship.has_method("wall_loads_n"):
+			var loads: PackedFloat64Array = ship.wall_loads_n()
+			report.text += "\nНабег на стены %.1f Н     На ступени %.1f Н     Разгрузка %.1f Н" % [
+				loads[0], loads[1], loads[2]]
+			report.tooltip_text = "Суммы изменений нагрузки от движения воды по всем граням. Разгрузка показывает спад давления при оттоке."
 
 func flight_sample() -> PackedFloat64Array:
 	# Этот же стенд запускается с архивным мостом для сравнения версий.
