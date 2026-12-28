@@ -31,6 +31,9 @@ func exercise() -> void:
 		"equal lateral push and turning moment accelerate the same liner less")
 	print("ADDED INERTIA: side ",info[2]," → ",info[3]," m/s²; yaw ",
 		rad_to_deg(info[4])," → ",rad_to_deg(info[5])," deg/s²")
+	var motion: PackedFloat64Array=ship.seakeeping_report()
+	check(motion.size()==4 and motion[0]>0 and motion[1]>0 and motion[2]>0 and motion[3]>0,
+		"liner has three stable modes and vertical added mass")
 	var initial_hash: String=ship.state_hash()
 	var before_tick: int=ship.tick()
 	var initial_hydro: String=ship.hydro_report()
@@ -39,7 +42,8 @@ func exercise() -> void:
 	if button:
 		button.pressed.emit()
 		var dialog: AcceptDialog=trial.find_child("AddedInertiaDialog",true,false)
-		check(dialog!=null and dialog.visible and dialog.dialog_text.contains("Боковой толчок"),
+		check(dialog!=null and dialog.visible and dialog.dialog_text.contains("Боковой толчок")
+			and dialog.dialog_text.contains("Бортовая   %.2f с" % motion[1]),
 			"comparison presents two responses in the game UI")
 		if dialog:
 			dialog.hide()
@@ -51,11 +55,13 @@ func exercise() -> void:
 	var saved: String=ship.trial_save()
 	var tag: String=ship.state_hash()
 	check(ship.load_trial(saved) and ship.state_hash()==tag
-		and ship.added_inertia_report()==info and JSON.parse_string(ship.replay_verify()).ok,
+		and ship.added_inertia_report()==info and ship.seakeeping_report()==motion
+		and JSON.parse_string(ship.replay_verify()).ok,
 		"inertia trial survives save and replay with the same coefficients")
 	var old_recipe: Dictionary=JSON.parse_string(saved).recipe
 	check(ship.load_blueprint(old_recipe.blueprint_json,old_recipe.mass_kg,old_recipe.kg)
-		and ship.added_inertia_report().is_empty() and ship.load_trial(ship.trial_save()),
+		and ship.added_inertia_report().is_empty() and ship.seakeeping_report().is_empty()
+		and ship.load_trial(ship.trial_save()),
 		"legacy trial remains available without the new effect")
 	print("ACCEPTANCE ADDED INERTIA: ","PASS" if ok else "FAIL")
 	tree.quit(0 if ok else 1)

@@ -22,6 +22,8 @@ mod replay;
 mod resistance;
 mod rudder;
 mod session;
+mod seakeeping;
+pub use seakeeping::Seakeeping;
 pub mod steam;
 mod slam_loads;
 mod slamming;

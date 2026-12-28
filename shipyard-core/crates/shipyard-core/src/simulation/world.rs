@@ -161,6 +161,7 @@ pub struct ShipWorld {
     pub slam_monitor: Option<super::SlamMonitor>,
     pub slam_loads: Option<super::SlamLoads>,
     pub added_inertia: Option<AddedInertia>,
+    pub seakeeping: Option<super::Seakeeping>,
     pub wind_world: Vec3,
     pub windage: Option<Windage>,
     pub passing: Option<PassingVessel>,
@@ -305,6 +306,7 @@ impl ShipWorld {
             slam_monitor: None,
             slam_loads: None,
             added_inertia: None,
+            seakeeping: None,
             wind_world: Vec3::zeros(),
             windage: None,
             passing: None,
@@ -418,6 +420,7 @@ impl ShipWorld {
             slam_monitor: None,
             slam_loads: None,
             added_inertia: None,
+            seakeeping: None,
             wind_world: Vec3::zeros(),
             windage: None,
             passing: None,
@@ -820,6 +823,9 @@ impl ShipWorld {
             let (f, m) = added.map_or((force, torque), |a| {
                 a.equivalent_wrench(&self.body, self.mass.cg().x, force, torque)
             });
+            let (f, m) = self.seakeeping.map_or((f, m), |water| {
+                water.equivalent_wrench(&self.body, self.mass.cg(), displaced, dt, f, m)
+            });
             self.body.integrate(dt, f, m);
             return;
         };
@@ -852,6 +858,9 @@ impl ShipWorld {
         let total_torque = torque - arm.cross(&force);
         let (f, m) = added.map_or((force, total_torque), |a| {
             a.equivalent_wrench(&loaded, dry.x + offset.x, force, total_torque)
+        });
+        let (f, m) = self.seakeeping.map_or((f, m), |water| {
+            water.equivalent_wrench(&loaded, dry + offset, displaced, dt, f, m)
         });
         loaded.integrate(dt, f, m);
         let arm = loaded.orientation.transform_vector(&offset);
@@ -1626,6 +1635,14 @@ impl ShipWorld {
             torque += self.body.orientation.transform_vector(&m);
         }
 
+        // Новая модель демпфирует три моды в общем ЦТ после учёта
+        // принятой воды. Старые коэффициенты сохраняются для обломков.
+        let mut damping = self.damping;
+        if self.seakeeping.is_some() {
+            damping.linear.z = 0.;
+            damping.angular.x = 0.;
+            damping.angular.y = 0.;
+        }
         let v = self.body.velocity;
         if let Some((_, drag, moment)) = resistance {
             force += drag;
@@ -1635,13 +1652,13 @@ impl ShipWorld {
             if self.wave_drag.is_some() {
                 force += self.wave_drag_force(h.volume);
             }
-            force.z -= self.damping.linear.z * v.z + self.damping.quadratic.z * v.z.abs() * v.z;
+            force.z -= damping.linear.z * v.z + damping.quadratic.z * v.z.abs() * v.z;
         } else {
             // Старый рецепт: не переставляем операции, чтобы старые повторы совпадали.
             force -= Vec3::new(
-                self.damping.linear.x * v.x + self.damping.quadratic.x * v.x.abs() * v.x,
-                self.damping.linear.y * v.y + self.damping.quadratic.y * v.y.abs() * v.y,
-                self.damping.linear.z * v.z + self.damping.quadratic.z * v.z.abs() * v.z,
+                damping.linear.x * v.x + damping.quadratic.x * v.x.abs() * v.x,
+                damping.linear.y * v.y + damping.quadratic.y * v.y.abs() * v.y,
+                damping.linear.z * v.z + damping.quadratic.z * v.z.abs() * v.z,
             );
         }
         if self.wave_side.is_some() {
@@ -1662,15 +1679,15 @@ impl ShipWorld {
             .orientation
             .inverse_transform_vector(&self.body.angular_velocity);
         let damp_body = Vec3::new(
-            -self.damping.angular.x * w_body.x,
-            -self.damping.angular.y * w_body.y,
+            -damping.angular.x * w_body.x,
+            -damping.angular.y * w_body.y,
             if distributed {
                 // Торможение рыскания возникает из разности скоростей на обшивке.
                 0.
             } else if self.port_trial.is_some() {
-                -0.08 * self.damping.angular.z * w_body.z
+                -0.08 * damping.angular.z * w_body.z
             } else {
-                -self.damping.angular.z * w_body.z
+                -damping.angular.z * w_body.z
             },
         );
         torque += self.body.orientation.transform_vector(&damp_body);
@@ -1946,6 +1963,12 @@ impl ShipWorld {
         for b in self.clock.tick.to_le_bytes() {
             h ^= b as u64;
             h = h.wrapping_mul(0x100000001b3);
+        }
+        if let Some(water) = self.seakeeping {
+            water.hash_into(|v| {
+                h ^= v;
+                h = h.wrapping_mul(0x100000001b3);
+            });
         }
         if let Some(a) = self.added_inertia {
             for v in [a.sway_kg, a.center_x, a.yaw_center_kg_m2] {

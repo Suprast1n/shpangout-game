@@ -298,6 +298,7 @@ impl ShipSim {
             maneuvering: hull_resistance,
             propeller: hull_resistance,
             added_inertia: hull_resistance,
+            seakeeping: hull_resistance,
             editable_drives: hull_resistance,
             steam_plant: hull_resistance,
             port_trial: scenario == "port",
@@ -800,6 +801,17 @@ impl ShipSim {
             (load.thrust.abs() / p.max_thrust).clamp(0.0, 1.0),
             origin.x, -origin.y, heading.x, -heading.y,
         ][..])
+    }
+
+    /// Оценки периодов при спуске в секундах, затем масса по вертикали в кг.
+    #[func]
+    fn seakeeping_report(&self) -> PackedFloat64Array {
+        let Some(w) = self.world.as_ref().filter(|w| w.debris.is_none()) else {
+            return PackedFloat64Array::new();
+        };
+        let Some(water) = w.seakeeping else { return PackedFloat64Array::new(); };
+        let t = water.periods();
+        PackedFloat64Array::from(&[t.x, t.y, t.z, water.at_cg(w.mass.cg())[(0, 0)]][..])
     }
 
     #[func]
@@ -3133,6 +3145,9 @@ impl ShipSim {
         }
         if r.added_inertia {
             world.enable_added_inertia();
+        }
+        if r.seakeeping {
+            world.enable_seakeeping().map_err(|e| format!("Качка: {e}"))?;
         }
         if r.editable_drives && r.propeller {
             world.enable_installed_drives();

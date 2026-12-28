@@ -695,6 +695,44 @@ fn main() {
     }
 
     {
+        // Прямоугольная ватерлиния. Интегралы по длине для константы и x².
+        use shipyard_core::hydrostatics::Vec3;
+        use std::f64::consts::{PI, TAU};
+        let dt = 1. / 120.;
+        let mut w = ShipWorld::at_equilibrium(
+            barge(), MassProperties::new(mass(), KG), RHO_SEAWATER, dt, RULE,
+        ).unwrap();
+        w.enable_seakeeping().unwrap();
+        let water = w.seakeeping.unwrap();
+        let a = water.at_cg(w.mass.cg());
+        let mu = PI * RHO_SEAWATER * L * B * B / 8.;
+        add("Качка", "Вертикальная масса", "кг", a[(0, 0)], mu, 1e-6);
+        add("Качка", "Инерция крена", "кг·м²", a[(1, 1)], mu * B * B / 48., 1e-6);
+        add("Качка", "Инерция дифферента", "кг·м²", a[(2, 2)], mu * L * L / 12., 1e-6);
+        let moved = water.at_cg(w.mass.cg() + Vec3::new(2., 1., 0.));
+        add("Качка", "Сдвиг ЦТ на 2 м вперёд", "кг·м", moved[(0, 2)], 2. * mu, 1e-6);
+        add("Качка", "Связь крена и дифферента", "кг·м²", moved[(1, 2)], -2. * mu, 1e-6);
+        add("Качка", "Перенос инерции", "кг·м²", moved[(2, 2)], mu * (L * L / 12. + 4.), 1e-6);
+        let k = RHO_SEAWATER * GRAVITY * L * B;
+        let t = water.periods();
+        add("Качка", "Вертикальный период", "с", t.x, TAU * ((mass() + mu) / k).sqrt(), 1e-6);
+        let angular = |span: f64, factor: f64| {
+            let inertia = mass() * (span * span + D * D) / 12. + mu * span * span / factor;
+            let gm = T * 0.5 + span * span / (12. * T) - KG;
+            TAU * (inertia / (mass() * GRAVITY * gm)).sqrt()
+        };
+        add("Качка", "Бортовой период", "с", t.y, angular(B, 48.), 1e-6);
+        add("Качка", "Килевой период", "с", t.z, angular(L, 12.), 1e-6);
+        w.body.position.z += 0.05;
+        w.step();
+        // При подъёме из воды остаётся 95% исходного водоизмещения.
+        let m = mass() + 0.95 * mu;
+        let loss = 0.95 * 0.44 * (k * m).sqrt();
+        add("Качка", "Возврат с высоты 5 см", "м/с²", w.body.velocity.z / dt,
+            -0.05 * k / (m + dt * loss), 1e-6);
+    }
+
+    {
         // Прорыв плотины на сухой горизонтальный настил. В сечении затвора
         // h*=4h/9, u*=2sqrt(gh)/3 по Риттеру. На первом шаге фронт ещё
         // не влияет на соседние границы. Измеряем по фактической прибавке.

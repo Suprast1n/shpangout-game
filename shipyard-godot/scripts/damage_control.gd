@@ -1084,6 +1084,18 @@ func _show_inertia_comparison() -> void:
 		"\n\nСлева без инерции воды, справа с ней." +
 		"\nМасса судна и осадка не меняются."
 	) % [a[2],a[3],lateral,rad_to_deg(a[4]),rad_to_deg(a[5]),yaw]
+	var motion: PackedFloat64Array=ship.seakeeping_report()
+	if motion.size()==4:
+		var periods: Array[String]=[]
+		for i in 3:
+			periods.append("%.2f с" % motion[i] if motion[i]>0.0 else "—")
+		_inertia_dialog.dialog_text+=(
+			"\n\nПериоды малой качки при спуске" +
+			"\nБортовая   %s       Килевая   %s" +
+			"\nВертикальная   %s" +
+			"\nПрисоединённая масса по вертикали   %.1f т" +
+			"\nОценка по каждой оси отдельно."
+		) % [periods[1],periods[2],periods[0],motion[3]/1000.0]
 	_inertia_dialog.popup_centered()
 
 
