@@ -53,16 +53,7 @@ impl Compartment {
             // Отсечение полупространством. При заполнении > 1/2 считаем
             // меньший воздушный клин и вычитаем его первый момент.
             let clip = Clip::new(span);
-            let (mut lo, mut hi) = (0., half);
-            for _ in 0..38 {
-                let h = (lo + hi) * 0.5;
-                if clip.volume(h) < f {
-                    lo = h;
-                } else {
-                    hi = h;
-                }
-            }
-            let h = (lo + hi) * 0.5;
+            let h = clip.height(half, f);
             let (v, m) = clip.moments(h);
             elevation = mid + if fill > 0.5 { half - h } else { h - half };
             if v > 0. {
@@ -140,6 +131,40 @@ impl Clip {
         clip
     }
 
+    fn height(&self, half: f64, fraction: f64) -> f64 {
+        // При умеренном крене все четыре верхние вершины выше границы
+        // поиска. У нижних вершин сохраняем порядок и деление каждого
+        // слагаемого на знаменатель, как в общем расчёте объёма.
+        if self.n == 3 && self.span.z >= half {
+            let lower = &self.terms[..4];
+            Self::bisect(half, fraction, |h| {
+                let mut v = 0.;
+                for &(_, offset, sign) in lower {
+                    let r = h - offset;
+                    if r > 0. {
+                        v += sign * r.powi(3) / self.denom;
+                    }
+                }
+                v.clamp(0., 1.)
+            })
+        } else {
+            Self::bisect(half, fraction, |h| self.volume(h))
+        }
+    }
+
+    fn bisect(mut hi: f64, fraction: f64, volume: impl Fn(f64) -> f64) -> f64 {
+        let mut lo = 0.;
+        for _ in 0..38 {
+            let h = (lo + hi) * 0.5;
+            if volume(h) < fraction {
+                lo = h;
+            } else {
+                hi = h;
+            }
+        }
+        (lo + hi) * 0.5
+    }
+
     fn volume(&self, h: f64) -> f64 {
         // Поиск уровня использует только объём. Сохраняем тот же порядок
         // операций, а первый момент считаем один раз после двоичного поиска.
@@ -195,6 +220,26 @@ impl Clip {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wedge_height_matches_full_search_bit_for_bit() {
+        for span in [
+            Vec3::new(0.17, 0.03, 2.8),
+            Vec3::new(0.05, 0.7, 0.75),
+            Vec3::new(0.7, 0.05, 0.74999),
+            Vec3::new(1e-10, 0.3, 5.),
+            Vec3::new(1., 1., 1.),
+            Vec3::new(4., 0.05, 0.01),
+        ] {
+            let clip = Clip::new(span);
+            let half = span.sum() * 0.5;
+            for k in 0..=500 {
+                let fraction = k as f64 / 1000.;
+                let full = Clip::bisect(half, fraction, |h| clip.volume(h));
+                assert_eq!(clip.height(half, fraction).to_bits(), full.to_bits());
+            }
+        }
+    }
+
     #[test]
     fn clip_volume_matches_unspecialized_calculation_bit_for_bit() {
         for span in [

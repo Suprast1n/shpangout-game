@@ -497,6 +497,40 @@ fn released(open: bool) -> FloodingNetwork {
 }
 
 #[test]
+fn airborne_sum_matches_full_scan_through_release_spray_and_landing() {
+    let mut n = released(true);
+    n.impact_spray = true;
+    let h = 1. / 120.;
+    let check = |n: &FloodingNetwork| {
+        let volume: f64 = n.falling_water().map(|(_, v)| v).sum();
+        assert_eq!(n.airborne_volume().to_bits(), volume.to_bits());
+    };
+    let mut spray = false;
+    let mut total = 0.002;
+    check(&n);
+    for tick in 0..200 {
+        if matches!(tick, 5 | 40 | 68) {
+            total += n.deck_flow.hatch_drop(
+                Port::Compartment(0),
+                Vec3::new(1.9, 0., 1.5),
+                [0.08, 0.2],
+                0.00137,
+                h,
+                crate::GRAVITY,
+                None,
+            );
+            check(&n);
+        }
+        n.step(h);
+        check(&n);
+        spray |= n.spray_volume() > 0.;
+        assert!((n.total_water() - total).abs() < 1e-12);
+    }
+    assert!(spray);
+    assert_eq!(n.airborne_volume(), 0.);
+}
+
+#[test]
 fn drifting_water_crosses_an_open_passage_but_stops_at_a_wall() {
     for open in [true, false] {
         let mut n = released(open);

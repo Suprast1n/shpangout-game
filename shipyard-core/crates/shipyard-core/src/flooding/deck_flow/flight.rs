@@ -44,6 +44,7 @@ impl Flight {
         !self.hatch && self.drop.is_some()
     }
 
+    #[inline]
     pub(super) fn momentum(&self) -> (Vec3, Vec3) {
         if let Some(drop) = self.drop {
             let p = self.v * drop.velocity;
@@ -195,9 +196,10 @@ impl Floor {
         // Вторичные порции попадают в общий список после текущего
         // подшага. Не даём им пройти один и тот же интервал дважды.
         let mut spray = spray::Batch::new(self.air.len());
+        let mut volume = 0.;
         self.air.retain_mut(|f| {
             if f.drop.is_some() {
-                return f.fly(
+                let flying = f.fly(
                     dt,
                     net,
                     &self.tiles,
@@ -206,12 +208,17 @@ impl Floor {
                     &mut self.impact,
                     &mut spray,
                 );
+                if flying {
+                    volume += f.v;
+                }
+                return flying;
             }
-            let b = self.tiles[f.target];
+            let b = &self.tiles[f.target];
             let bottom = b.center.z + self.water[f.target].v / b.area;
             let hit = (2. * (f.lip.z - bottom).max(0.) / f.g).sqrt();
             f.age += dt;
             if f.age < hit {
+                volume += f.v;
                 return true;
             }
             // Изменение импульса уже учтено в momentum() до/после.
@@ -222,11 +229,21 @@ impl Floor {
             d.p[f.axis] += f.v * f.speed;
             false
         });
+        self.air_prefix = (self.air.len(), volume);
         self.air.extend(spray.drops);
     }
 
     pub(super) fn air_volume(&self) -> f64 {
-        self.air.iter().map(|f| f.v).sum()
+        // Продолжаем сложение в исходном порядке, чтобы повтор совпадал
+        // побитно даже при частичном приземлении и новом выпуске из люка.
+        let (count, volume) = self.air_prefix;
+        let tail = self.air[count..].iter().map(|f| f.v);
+        if count == 0 {
+            // Включая знак нуля при пустой струе, как в полном обходе.
+            tail.sum()
+        } else {
+            tail.fold(volume, |v, dv| v + dv)
+        }
     }
 
     pub(super) fn cloud_sample(

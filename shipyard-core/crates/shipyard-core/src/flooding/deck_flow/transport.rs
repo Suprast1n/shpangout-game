@@ -205,12 +205,12 @@ impl FloodingNetwork {
             return;
         }
         let mut f = std::mem::take(&mut self.deck_flow);
-        let before = f.momentum();
+        let before = self.current_feedback.then(|| f.momentum());
         f.impact = 0.;
         f.transport(self, h, dt);
         self.landing_n += f.impact * self.rho / dt;
         f.collect();
-        if self.current_feedback {
+        if let Some(before) = before {
             let after = f.momentum();
             let scale = self.rho / dt;
             self.current_load.0 += (before.0 - after.0) * scale;

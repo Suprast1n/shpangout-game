@@ -83,6 +83,9 @@ pub(crate) struct Floor {
     // Подписанный расход на гранях со скачком дна за текущий тик.
     falls: std::collections::BTreeMap<(usize, usize), f64>,
     air: Vec<flight::Flight>,
+    // После переноса известны число и суммарный объём оставшихся порций.
+    // Брызги и новые выпуски дописываются за этой границей.
+    air_prefix: (usize, f64),
     ballistic: bool,
     sequence: u64,
     impact: f64,
