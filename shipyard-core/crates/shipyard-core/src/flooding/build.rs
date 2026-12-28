@@ -525,6 +525,7 @@ impl FloodingNetwork {
         net.weather_decks(hull)?;
         net.weather_flow = net.compartments.iter().any(|c| c.weather_deck);
         net.current_feedback |= net.weather_flow;
+        net.weather_front = net.weather_flow;
         // Сплошной плот без внутренних пустот не требует гидравлической сети.
         if !(hull.block_hull && net.compartments.is_empty()) {
             net.validate()?;
@@ -636,7 +637,11 @@ impl FloodingNetwork {
             }
             let raised =
                 kind == Kind::Passage && other.is_some_and(|p| z[0] > cell.bottom.min(p.bottom));
-            self.sample_edge(o, xy, 1 - axis, raised);
+            // Участки единого настила на седловатости имеют общую грань.
+            // Разбиение её на короткие проёмы отключило бы перенос импульса.
+            let weather = [o.a, o.b].into_iter().all(|p|
+                matches!(p, Port::Compartment(i) if self.compartments[i].weather_deck));
+            self.sample_edge(o, xy, 1 - axis, raised && !weather);
         }
     }
 }

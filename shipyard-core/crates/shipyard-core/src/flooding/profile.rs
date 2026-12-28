@@ -70,6 +70,37 @@ impl FloodingNetwork {
 mod tests {
     use super::*;
     #[test]
+    fn raised_deck_keeps_a_wide_unobstructed_face() {
+        let hull = Hull::from_json(include_str!(
+            "../../../../../shipyard-godot/blueprints/cargo_steamer.json"
+        ))
+        .unwrap();
+        let net = FloodingNetwork::from_design(&hull, 4.5).unwrap();
+        let mut wide = 0;
+        for o in net
+            .openings
+            .iter()
+            .filter(|o| o.open && o.kind == Kind::Passage)
+        {
+            let (Port::Compartment(a), Port::Compartment(b)) = (o.a, o.b) else {
+                continue;
+            };
+            let (l, r) = (&net.compartments[a], &net.compartments[b]);
+            if l.weather_deck
+                && r.weather_deck
+                && l.base_z != r.base_z
+                && l.breadth > 2.
+                && l.y_center == r.y_center
+            {
+                let f = net.wave_face(o).expect("единая грань над седловатостью");
+                assert!((f.width - l.breadth).abs() < 1e-8);
+                wide += 1;
+            }
+        }
+        assert!(wide > 0);
+    }
+
+    #[test]
     fn steamer_takes_water_at_deck_edges_only() {
         let hull = Hull::from_json(include_str!(
             "../../../../../shipyard-godot/blueprints/cargo_steamer.json"

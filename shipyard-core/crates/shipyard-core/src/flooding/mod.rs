@@ -521,6 +521,9 @@ pub struct FloodingNetwork {
     /// прежний расчёт через перепад давления.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub weather_flow: bool,
+    /// Новые рейсы восстанавливают профиль у грани и учитывают сухой фронт.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub weather_front: bool,
     /// Отметка открытого настила новых рейсов. Отсутствует у прежних лент.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow_floor: Option<f64>,
@@ -670,6 +673,7 @@ impl FloodingNetwork {
             edge_inertia: true,
             shallow_water: false,
             weather_flow: false,
+            weather_front: false,
             flow_floor: None,
             flow_levels: vec![],
             falling_streams: false,

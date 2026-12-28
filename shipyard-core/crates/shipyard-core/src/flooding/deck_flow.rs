@@ -6,7 +6,7 @@ pub(crate) mod levels;
 mod flight;
 mod plume;
 pub(super) mod mesh;
-mod transport;
+pub(super) mod transport;
 
 const SPACING: f64 = 0.32;
 const MAX_TILES: usize = 65536;

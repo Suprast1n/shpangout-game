@@ -1,7 +1,9 @@
 //! Двумерные уравнения мелкой воды на смежных прямоугольниках.
 //! Объём хранится в самом трюме, горизонтальный импульс / ρ — в momentum.
+mod front;
 use super::{sheet::Face, FloodingNetwork, Opening, OpeningKind, Port, Vec3};
 use crate::GRAVITY;
+use front::Stencil;
 
 #[derive(Clone, Copy, Default)]
 struct Flux {
@@ -158,7 +160,10 @@ impl FloodingNetwork {
         (positive(h) - positive(h - c.height)).clamp(0., c.height)
     }
 
-    fn flux(&self, o: &Opening, f: Face) -> Flux {
+    fn flux(&self, o: &Opening, f: Face, stencil: &[Stencil]) -> Flux {
+        if self.weather_front && self.compartments[f.left].weather_deck {
+            return self.front_flux(o, f, stencil);
+        }
         let [l, r] = [f.left, f.right].map(|i| self.face_depth(i, o, f));
         if l + r == 0. {
             return Flux::default();
@@ -183,7 +188,13 @@ impl FloodingNetwork {
 
     pub(super) fn channel_flow(&self, o: &Opening) -> Option<f64> {
         let f = self.wave_face(o)?;
-        Some(self.flux(o, f).volume * f.width * f.sign)
+        let faces = self
+            .openings
+            .iter()
+            .enumerate()
+            .filter_map(|(i, opening)| self.wave_face(opening).map(|face| (i, face)));
+        let stencil = Stencil::collect(self, faces);
+        Some(self.flux(o, f, &stencil).volume * f.width * f.sign)
     }
 }
 
@@ -196,16 +207,19 @@ impl Grid {
             selected.resize(net.openings.len(), false);
             for (index, o) in net.openings.iter().enumerate() {
                 if let Some(face) = net.wave_face(o) {
-                    // Условие Куранта по фактической скорости сигнала с обеих
-                    // сторон. Сухая палуба не требует дробить шаг всего судна.
-                    let flux = net.flux(o, face);
-                    for i in [face.left, face.right] {
-                        let c = &net.compartments[i];
-                        let dx = [c.length, c.breadth][face.axis];
-                        steps = steps.max((dt * flux.speed / (0.45 * dx)).ceil() as usize);
-                    }
                     selected[index] = true;
-                    faces.push((index, face, flux));
+                    faces.push((index, face, Flux::default()));
+                }
+            }
+            let stencil = Stencil::collect(net, faces.iter().map(|&(i, f, _)| (i, f)));
+            for (index, face, flux) in &mut faces {
+                // Условие Куранта по фактической скорости сигнала с обеих
+                // сторон. Сухая палуба не требует дробить шаг всего судна.
+                *flux = net.flux(&net.openings[*index], *face, &stencil);
+                for i in [face.left, face.right] {
+                    let c = &net.compartments[i];
+                    let dx = [c.length, c.breadth][face.axis];
+                    steps = steps.max((dt * flux.speed / (0.45 * dx)).ceil() as usize);
                 }
             }
         }
@@ -353,10 +367,64 @@ mod tests {
     }
 
     #[test]
+    fn deck_front_is_symmetric_and_does_not_read_through_a_closed_door() {
+        let mut n = lane();
+        n.shallow_water = false;
+        n.weather_flow = true;
+        n.weather_front = true;
+        for (i, c) in n.compartments.iter_mut().enumerate() {
+            c.weather_deck = true;
+            c.water = if (8..12).contains(&i) { 0.2 } else { 0. };
+        }
+        let rate = (8. / 27.) * 0.4 * (GRAVITY * 0.4).sqrt();
+        assert!((n.opening_flow(&n.openings[11]) - rate).abs() < 1e-12);
+        assert!((n.opening_flow(&n.openings[7]) + rate).abs() < 1e-12);
+        for k in [3, 15] {
+            n.openings[k].open = false;
+        }
+        for _ in 0..180 {
+            n.step(1. / 120.);
+            for i in 0..10 {
+                assert!((n.compartments[i].water - n.compartments[19 - i].water).abs() < 1e-10);
+                assert!((n.current(i)[1] + n.current(19 - i)[1]).abs() < 1e-10);
+            }
+            assert!((n.total_water() - 0.8).abs() < 1e-11);
+            assert_eq!(n.compartments[3].water, 0.);
+            assert_eq!(n.compartments[16].water, 0.);
+        }
+        assert!(n.compartments[4].water > 0.);
+    }
+
+    #[test]
+    fn deck_front_rest_on_steps_and_across_heel() {
+        let mut n = lane();
+        n.shallow_water = false;
+        n.weather_flow = true;
+        n.weather_front = true;
+        n.sample_sea(Vec3::new(0., -0.03, 1.).normalize(), |_| 0.);
+        for (i, c) in n.compartments.iter_mut().enumerate() {
+            c.weather_deck = true;
+            c.base_z = if i < 10 { 0. } else { 0.1 };
+            c.water = c.plan_area() * (0.6 + 0.03 * c.y_center - c.base_z);
+        }
+        for o in &mut n.openings[9..] {
+            o.z += 0.1;
+        }
+        assert!(n.wave_face(&n.openings[9]).is_some());
+        let initial = n.total_water();
+        n.run(1., 1. / 120.);
+        for i in 0..20 {
+            assert!(n.current(i)[1].abs() < 1e-10);
+        }
+        assert!((n.total_water() - initial).abs() < 1e-10);
+    }
+
+    #[test]
     fn water_on_deck_keeps_moving_between_equal_levels() {
         let mut n = lane();
         n.shallow_water = false;
         n.weather_flow = true;
+        n.weather_front = true;
         n.current_feedback = true;
         for c in &mut n.compartments {
             c.weather_deck = true;
@@ -384,6 +452,7 @@ mod tests {
         let mut n = lane();
         n.shallow_water = false;
         n.weather_flow = true;
+        n.weather_front = true;
         n.sea_level = 0.2;
         for c in &mut n.compartments {
             c.weather_deck = true;

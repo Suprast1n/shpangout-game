@@ -22,7 +22,7 @@ fn dry(h: f64, u: [f64; 2], axis: usize, sign: f64, g: f64) -> (f64, [f64; 2]) {
     (q, p)
 }
 
-fn flux(l: f64, r: f64, u: [f64; 2], v: [f64; 2], axis: usize, g: f64) -> (f64, [f64; 2]) {
+pub(in crate::flooding) fn flux(l: f64, r: f64, u: [f64; 2], v: [f64; 2], axis: usize, g: f64) -> (f64, [f64; 2]) {
     if r == 0. {
         return dry(l, u, axis, 1., g);
     }

@@ -6,6 +6,8 @@
 //!
 //! Запуск: `cargo run -p shipyard-harness`
 
+mod deck_front;
+
 use shipyard_core::flooding::{
     Bulkhead, Compartment, DoorSeal, FloodingNetwork, HullStatus, ImpactEvent, ImpactField,
     ImpactMaterials, ImpactShape, Opening, OpeningKind, Port, Pump,
@@ -71,6 +73,10 @@ fn main() {
             tol,
         });
     };
+    deck_front::check(&mut add);
+    if std::env::args().any(|a| a == "--deck-front") {
+        return report(&cases);
+    }
 
     {
         use shipyard_core::geometry::DeckHatch;
@@ -3171,7 +3177,10 @@ fn main() {
         );
     }
 
-    // ---------- ОТЧЁТ ----------
+    report(&cases);
+}
+
+fn report(cases: &[Case]) {
     println!("DIFFERENTIAL HARNESS «Шпангоут»: ядро против аналитических эталонов");
     println!(
         "{:<14} {:<42} {:>14} {:>14} {:>11} {:>10}  статус",
@@ -3180,7 +3189,7 @@ fn main() {
     println!("{}", "-".repeat(122));
     let mut failed = 0;
     let mut group = "";
-    for c in &cases {
+    for c in cases {
         if c.group != group {
             group = c.group;
         }

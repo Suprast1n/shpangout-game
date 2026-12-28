@@ -2159,6 +2159,9 @@ impl ShipWorld {
             if net.weather_flow {
                 mix(0x6465636b666c6f77);
             }
+            if net.weather_front {
+                mix(0x66726f6e743031);
+            }
             net.deck_flow.hash_into(&mut mix);
             for q in &net.momentum {
                 mix(q[0].to_bits());

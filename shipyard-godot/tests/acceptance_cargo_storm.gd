@@ -58,6 +58,8 @@ func exercise() -> void:
 	var treads := {}
 	var floor_wet := false
 	var crossed := 0.
+	var ten_liters := 0
+	var cubic_meter := 0
 	for tick in range(1,721):
 		ship.advance_ticks(1)
 		var deck: float = ship.deck_water_m3()
@@ -67,6 +69,12 @@ func exercise() -> void:
 		for gate in hold.hatches:
 			q += ship.opening_sample(gate.index)[0]
 		crossed += q / 120.
+		# Первые следы влаги чувствительны к численному размытию.
+		# Отдельно измеряем прохождение конечных объёмов через весь люк.
+		if ten_liters == 0 and crossed >= 0.01:
+			ten_liters = tick
+		if cubic_meter == 0 and crossed >= 1.0:
+			cubic_meter = tick
 		max_error = maxf(max_error, maxf(absf(ship.flood_balance()[5]), absf(crossed - (total-deck))))
 		if first_deck == 0 and deck > 1e-8:
 			first_deck = tick
@@ -113,6 +121,8 @@ func exercise() -> void:
 	check(drift_max > 0.01, "Вода смещается относительно люка")
 	print("STORM wet elevations cm ",treads.keys())
 	print("STORM first ",[first_deck, first_sheet, first_air, first_contact]," peak ",peak," residual ",max_error," hash ",expected)
+	print("STORM crossed ticks 10 L ", ten_liters, " 1 m3 ", cubic_meter, " total ", crossed)
+	check(ten_liters >= first_sheet and cubic_meter > ten_liters, "Через люк прошли 10 л, затем 1 м³")
 	check(first_deck > 0 and first_sheet > first_deck and absi(first_air - first_sheet) <= 1 and first_contact > first_air, "Палуба, перелив, удар")
 	check(floor_wet and treads.size() >= 2, "Намокли и проступи, и настил")
 	check(max_error < 1e-8 and crossed > 0.1, "Расход через люк и баланс всей воды")
