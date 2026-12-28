@@ -160,6 +160,8 @@ pub struct ShipWorld {
     pub bar_trial: Option<super::BarTrial>,
     pub slam_monitor: Option<super::SlamMonitor>,
     pub slam_loads: Option<super::SlamLoads>,
+    pub stern_monitor: Option<super::SlamMonitor>,
+    pub stern_loads: Option<super::SlamLoads>,
     pub added_inertia: Option<AddedInertia>,
     pub seakeeping: Option<super::Seakeeping>,
     pub wind_world: Vec3,
@@ -305,6 +307,8 @@ impl ShipWorld {
             bar_trial: None,
             slam_monitor: None,
             slam_loads: None,
+            stern_monitor: None,
+            stern_loads: None,
             added_inertia: None,
             seakeeping: None,
             wind_world: Vec3::zeros(),
@@ -419,6 +423,8 @@ impl ShipWorld {
             bar_trial: None,
             slam_monitor: None,
             slam_loads: None,
+            stern_monitor: None,
+            stern_loads: None,
             added_inertia: None,
             seakeeping: None,
             wind_world: Vec3::zeros(),
@@ -1121,7 +1127,7 @@ impl ShipWorld {
     }
 
     pub fn set_wave_field(&mut self, field: WaveField) {
-        if let Some(monitor) = &mut self.slam_monitor {
+        for monitor in self.slam_monitor.iter_mut().chain(&mut self.stern_monitor) {
             monitor.reset_contact();
         }
         self.wind_world = Vec3::zeros();
@@ -1134,7 +1140,7 @@ impl ShipWorld {
 
     /// Вернуться к упрощённой поверхности `sea` (Calm/Sine).
     pub fn clear_wave_field(&mut self) {
-        if let Some(monitor) = &mut self.slam_monitor {
+        for monitor in self.slam_monitor.iter_mut().chain(&mut self.stern_monitor) {
             monitor.reset_contact();
         }
         self.wind_world = Vec3::zeros();
@@ -1815,7 +1821,7 @@ impl ShipWorld {
             force += f;
             torque += m;
         }
-        if let Some(loads) = &mut self.slam_loads {
+        for loads in self.slam_loads.iter_mut().chain(&mut self.stern_loads) {
             let (point, vertical) = loads.advance_pulse(dt);
             if vertical > 0.0 {
                 let f = Vec3::new(0.0, 0.0, vertical);
@@ -1869,14 +1875,20 @@ impl ShipWorld {
             }
         }
         self.finish_water_tick();
-        if self.slam_monitor.is_some() {
+        if self.slam_monitor.is_some() && (self.wave_field.is_some() || self.local_water.is_some()) {
             let origin = self.origin_world();
             let time = self.clock.time() + dt;
             let orientation = self.body.orientation;
             let grid=&self.local_water;
             let surface = |p: Vec3, t: f64| super::water::surface(
                 &self.sea, self.wave_field.as_ref(), grid.as_ref(), p.x, p.y, t);
-            if let Some(monitor) = self.slam_monitor.as_mut().filter(|_| self.wave_field.is_some() || grid.is_some()) {
+            let shape = self.stern_monitor.is_some().then_some(&self.hull);
+            // Каждый конец имеет свою группу ударов и свою огибающую силы.
+            for (monitor, loads) in [
+                (&mut self.slam_monitor, &mut self.slam_loads),
+                (&mut self.stern_monitor, &mut self.stern_loads),
+            ] {
+                let Some(monitor) = monitor else { continue };
                 let groups = monitor.count;
                 let hit = monitor.sample(time, dt, self.rho, |p| {
                     let p = origin + orientation.transform_vector(&p);
@@ -1892,8 +1904,8 @@ impl ShipWorld {
                             orientation.transform_vector(&Vec3::x()),
                         );
                     }
-                    if let Some(loads) = &mut self.slam_loads {
-                        loads.receive(hit, monitor.count, self.mass.mass, self.flooding.as_mut());
+                    if let Some(loads) = loads {
+                        loads.receive(hit, monitor.count, self.mass.mass, self.flooding.as_mut(), shape);
                     }
                 }
             }
@@ -1982,7 +1994,11 @@ impl ShipWorld {
                 h = h.wrapping_mul(0x100000001b3);
             });
         }
-        if let Some(loads) = &self.slam_loads {
+        if self.stern_monitor.is_some() {
+            h ^= 0x656e645f77617665;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        for loads in self.slam_loads.iter().chain(&self.stern_loads) {
             loads.hash_into(|v| {
                 h ^= v;
                 h = h.wrapping_mul(0x100000001b3);
@@ -2274,7 +2290,7 @@ mod tests {
             point: Vec3::new(4.0, 0.0, 0.0),
             probe: 0,
         };
-        loads.receive(hit, 1, trial.mass.mass, None);
+        loads.receive(hit, 1, trial.mass.mass, None, None);
         trial.slam_loads = Some(loads);
         assert!(trial.step().force_z > reference.step().force_z);
         assert!(trial.body.velocity.z > reference.body.velocity.z);

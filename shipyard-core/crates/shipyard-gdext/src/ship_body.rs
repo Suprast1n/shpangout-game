@@ -164,13 +164,16 @@ impl ShipSim {
     #[func]
     fn storm_comparison_metrics(&self) -> GString {
         let (Some(m),Some(w)) = (&self.comparison,&self.world) else { return "{}".into(); };
-        let strongest = serde_json::json!(w.slam_monitor.as_ref().and_then(|s| s.strongest));
+        let report = self.impact_summary();
+        let strongest = &report["strongest"];
         let stamp = format!("{:016x}",w.state_hash());
         let data = serde_json::json!({
             "heel":m.heel, "trim":m.trim, "water_peak":m.water_peak,"water":m.water_now,
             "stop":m.stop, "seconds":w.clock.time(), "hash":stamp,
-            "hits":w.slam_monitor.as_ref().map_or(0, |s| s.count),
-            "breaches":w.slam_loads.as_ref().map_or(0, |s| s.breach_count),
+            "hits":report["count"], "breaches":report["breach_count"],
+            "bow_force":report["bow_force_kn"], "stern_force":report["stern_force_kn"],
+            "bow_over":report["bow"]["peak_m"], "stern_over":report["stern"]["peak_m"],
+            "bow_wet":report["bow"]["wet_s"], "stern_wet":report["stern"]["wet_s"],
             "head":strongest["velocity_head_kpa"].as_f64().unwrap_or(0.0),
             "contact_speed":strongest["closing_m_s"].as_f64().unwrap_or(0.0),
         });
@@ -303,7 +306,8 @@ impl ShipSim {
             steam_plant: hull_resistance,
             port_trial: scenario == "port",
             storm_trial: matches!(scenario, "storm" | "storm_bar"),
-            slam_loads: matches!(scenario, "storm" | "storm_bar"),
+            slam_loads: hull_resistance,
+            end_waves: hull_resistance,
             bar_trial: matches!(scenario, "bar" | "storm_bar"),
         };
         match Self::build_world(&recipe) {
@@ -383,8 +387,11 @@ impl ShipSim {
     #[func]
     fn slam_visual_events(&self) -> PackedFloat64Array {
         let mut events = PackedFloat64Array::new();
-        if let Some(m) = self.world.as_ref().and_then(|w| w.slam_monitor.as_ref()) {
-            for event in m.visuals.iter().flatten() {
+        if let Some(w) = &self.world {
+            let mut recent: Vec<_> = w.slam_monitor.iter().chain(&w.stern_monitor)
+                .flat_map(|m| m.visuals.iter().flatten()).collect();
+            recent.sort_by(|a,b| b.time_s.total_cmp(&a.time_s));
+            for event in recent.into_iter().take(3) {
                 let p = event.point_world;
                 let d = event.forward_world;
                 for v in [event.time_s, p.x, p.z, -p.y, d.x, -d.y, event.half_beam, event.closing_m_s] {
@@ -396,19 +403,43 @@ impl ShipSim {
     }
 
     #[func]
+    fn is_storm_trial(&self) -> bool {
+        self.recipe.as_ref().is_some_and(|r| r.storm_trial)
+    }
+
+    #[func]
     fn slamming_report(&self) -> GString {
-        let Some(m) = self.world.as_ref().and_then(|w| w.slam_monitor.as_ref()) else {
-            return "{}".into();
-        };
-        let loads = self.world.as_ref().and_then(|w| w.slam_loads.as_ref());
-        serde_json::json!({
-            "count": m.count, "latest": m.latest, "strongest": m.strongest,
-            "loads_enabled": loads.is_some(),
-            "load": loads.and_then(|l| l.last),
-            "breach_count": loads.map_or(0, |l| l.breach_count),
-            "last_breach": loads.and_then(|l| l.last_breach.as_ref())
-        })
-            .to_string().as_str().into()
+        self.impact_summary().to_string().as_str().into()
+    }
+
+    fn impact_summary(&self) -> serde_json::Value {
+        let Some(w) = &self.world else { return serde_json::json!({}); };
+        let Some(m) = &w.slam_monitor else { return serde_json::json!({}); };
+        let monitors = w.slam_monitor.iter().chain(&w.stern_monitor);
+        let latest = monitors.clone().filter_map(|s| s.latest)
+            .max_by(|a,b| a.time_s.total_cmp(&b.time_s));
+        let strongest = monitors.clone().filter_map(|s| s.strongest)
+            .max_by(|a,b| a.closing_m_s.total_cmp(&b.closing_m_s));
+        let loads = w.slam_loads.iter().chain(&w.stern_loads);
+        let last = loads.clone().filter(|l| l.last.is_some())
+            .max_by(|a,b| a.last_time.total_cmp(&b.last_time));
+        let mut data = serde_json::json!({
+            "count": monitors.map(|s| s.count).sum::<u64>(), "latest": latest, "strongest": strongest,
+            "loads_enabled": w.slam_loads.is_some(),
+            "load": last.and_then(|l| l.last),
+            "breach_count": loads.clone().map(|l| l.breach_count).sum::<u32>(),
+            "last_breach": loads.filter_map(|l| l.last_breach.as_ref())
+                .max_by(|a,b| a.time_s.total_cmp(&b.time_s))
+        });
+        if let Some(stern) = &w.stern_monitor {
+            data["bow"] = serde_json::json!(m.exposure);
+            data["stern"] = serde_json::json!(stern.exposure);
+            data["bow_hits"] = m.count.into();
+            data["stern_hits"] = stern.count.into();
+            data["bow_force_kn"] = w.slam_loads.as_ref().map_or(0., |l| l.peak_kn).into();
+            data["stern_force_kn"] = w.stern_loads.as_ref().map_or(0., |l| l.peak_kn).into();
+        }
+        data
     }
 
     fn start_design(&mut self, json: GString, hull_resistance: bool, scenario: &str) -> bool {
@@ -3161,7 +3192,15 @@ impl ShipSim {
                 &world.hull, &world.body, world.origin_world(), world.water_level,
             ));
         }
-        if r.storm_trial {
+        if r.end_waves {
+            use shipyard_core::simulation::{SlamLoads, SlamMonitor};
+            world.slam_monitor = Some(SlamMonitor::at_end(&world.hull, false));
+            world.stern_monitor = Some(SlamMonitor::at_end(&world.hull, true));
+            if r.slam_loads && !world.hull.block_hull && world.hull.lofted_shell != Some(false) {
+                world.slam_loads = Some(SlamLoads::at_end(&world.hull, false));
+                world.stern_loads = Some(SlamLoads::at_end(&world.hull, true));
+            }
+        } else if r.storm_trial {
             world.slam_monitor = Some(shipyard_core::simulation::SlamMonitor::new(&world.hull));
             if r.slam_loads && !world.hull.block_hull && world.hull.lofted_shell != Some(false) {
                 world.slam_loads = Some(shipyard_core::simulation::SlamLoads::new(&world.hull));

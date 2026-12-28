@@ -79,15 +79,20 @@ func exercise() -> void:
 		check(false,"no observed water contact")
 		tree.quit(1)
 		return
-	ship.advance_ticks(44)
+	ship.advance_ticks(10)
+	spray.sync(ship.slam_visual_events(),ship.simulation_time(),false)
+	check(packet.size()==8 and spray.visible_drops>12 and spray.active_foam==2,
+		"один удар даёт всплеск с двух бортов")
+	ship.advance_ticks(34)
+	var both: PackedFloat64Array=ship.slam_visual_events()
 	var t:float=ship.simulation_time()
 	trial.set_process(false)
 	trial.ocean.mesh.material.set_shader_parameter("sim_time",t)
 	spray.sync(ship.slam_visual_events(),t,false)
 	var live: int=spray.visible_drops
-	check(packet.size()==8 and live>12 and spray.active_foam==2
-		and absf(packet[0]-JSON.parse_string(ship.slamming_report()).latest.time_s)<0.55,
-		"one actual re-entry gives a bounded two-sided burst and foam")
+	check(both.size()==16 and live>24 and spray.active_foam==4 and both[8]==packet[0]
+		and both[1]*both[9]<0.0 and both[0]>packet[0],
+		"оба удара видны одновременно и привязаны к разным концам корпуса")
 	var verify_hash: String=ship.state_hash()
 	var later:=Vector3(packet[1],packet[2]+0.8,packet[3])
 	if DisplayServer.get_name()!="headless":
@@ -124,12 +129,16 @@ func exercise() -> void:
 	spray.sync(ship.slam_visual_events(),t,false)
 	check(ship.state_hash()==verify_hash,"render update does not touch physics")
 	var saved: String=ship.trial_save()
-	check(ship.load_trial(saved) and ship.slam_visual_events().size()==8
-		and ship.slam_visual_events()[0]==packet[0],"save/replay rebuilds the exact contact timestamp")
+	check(ship.load_trial(saved) and ship.slam_visual_events()==both and ship.state_hash()==verify_hash,
+		"повтор сохраняет все координаты и времена контактов")
 	ship.clear_wave_field()
 	ship.set_calm()
 	ship.advance_ticks(380)
-	spray.sync(ship.slam_visual_events(),ship.simulation_time(),false)
+	spray.sync(both,ship.simulation_time(),false)
 	check(spray.visible_drops==0 and spray.active_foam==0,"old foam and particles expire in simulation time")
+	# После снятия волн возможен ещё один реальный удар из-за остаточной качки.
+	ship.advance_ticks(600)
+	spray.sync(ship.slam_visual_events(),ship.simulation_time(),false)
+	check(spray.visible_drops==0 and spray.active_foam==0,"после затухания качки всплесков нет")
 	print("ACCEPTANCE SLAM SPRAY: ","PASS" if ok else "FAIL")
 	tree.quit(0 if ok else 1)

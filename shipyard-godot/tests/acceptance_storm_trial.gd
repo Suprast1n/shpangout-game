@@ -44,7 +44,12 @@ func exercise() -> void:
 		and hit.loads_enabled and hit.load.peak_force_kn>0 and hit.breach_count==0,
 		"normal plating takes a real load but does not open a leak")
 	trial._update_hud()
-	check(trial.report.text.contains("Самый сильный"),"visible report includes the strongest hit")
+	check(hit.bow_hits==2 and hit.stern_hits==2 and hit.count==4
+		and hit.stern_force_kn>hit.bow_force_kn and hit.bow_force_kn>0
+		and strongest.station_m<0 and hit.bow.wet_s==0 and hit.stern.wet_s==0,
+		"два независимых удара каждой оконечностью, самый сильный в корме")
+	check(trial.report.text.contains("Самый сильный") and trial.report.text.contains("Корма · ударов 2"),
+		"отчёт показывает обе оконечности")
 	var saved: String=ship.trial_save()
 	var hash_on_water: String=ship.state_hash()
 	check(ship.load_trial(saved) and ship.state_hash()==hash_on_water and report(ship)==hit
@@ -82,8 +87,11 @@ func exercise() -> void:
 	print("STORM TRIAL: thin report ",JSON.stringify(torn)," ; ",ship.last_error()," ; ",TrialSession.notice)
 	var flood: Dictionary=JSON.parse_string(ship.flooding_report())
 	var leak: Dictionary=torn.last_breach if torn.get("last_breach") is Dictionary else {}
-	check(torn.get("breach_count",0)==1 and leak.get("area_m2",0.0)>0.0 and ship.causal_chain().contains("Слемминг пробил днище"),
-		"thinner plating fails locally and enters the causal report")
+	var breaches: Array=flood.openings.filter(func(o): return o.kind=="breach" and o.name.begins_with("Слемминг"))
+	check(torn.breach_count==2 and breaches.size()==2 and leak.area_m2>0.0
+		and breaches[0].name.contains("X +") and breaches[1].name.contains("X -")
+		and breaches[0].b!=breaches[1].b and ship.causal_chain().contains("Слемминг пробил днище"),
+		"у тонкой обшивки отдельные пробоины в носу и корме")
 	print("STORM TRIAL: water after 10 s %.4f m³" % flood.get("total_water_m3",0.0))
 	check(flood.get("total_water_m3",0.0)>0.0,"flooding solver takes in water through the slam breach")
 	var torn_save: String=ship.trial_save()

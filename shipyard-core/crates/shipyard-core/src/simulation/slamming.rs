@@ -1,16 +1,17 @@
-//! Observational bottom re-entry test. Velocity head is not a plating design load.
+//! Повторный вход днища в воду и накрытие гребнем кромок борта.
 use crate::{geometry::Hull, hydrostatics::Vec3};
 use serde::Serialize;
 
 pub(super) const STATIONS: [f64; 5] = [0.62, 0.70, 0.78, 0.86, 0.94];
+pub(super) const AFT: [f64; 5] = [0.38, 0.30, 0.22, 0.14, 0.06];
 const MERGE_SECONDS: f64 = 0.55;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Slam {
-    pub(super) time_s: f64,
+    pub time_s: f64,
     pub(super) station_m: f64,
-    pub(super) closing_m_s: f64,
-    pub(super) velocity_head_kpa: f64,
+    pub closing_m_s: f64,
+    pub velocity_head_kpa: f64,
     #[serde(skip)]
     pub(super) point: Vec3,
     #[serde(skip)]
@@ -27,8 +28,42 @@ pub struct SlamVisual {
     pub closing_m_s: f64,
 }
 
+/// Глубина над кромкой — местное превышение гребня, не объём в трюме.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize)]
+pub struct Exposure {
+    pub peak_m: f64,
+    pub wet_s: f64,
+    pub station_m: f64,
+    pub side_m: f64,
+    pub time_s: f64,
+}
+
+fn edge(hull: &Hull, x: f64, right: bool) -> Vec3 {
+    let i = hull.frames.partition_point(|p| p.station < x);
+    let (a, b) = (&hull.frames[i - 1], &hull.frames[i]);
+    let corner = |frame: &crate::geometry::Frame| {
+        let ring = &frame.section;
+        let split = ring.len() / 11;
+        if hull.lofted_shell.is_some() && split > 0 && ring.len() == 11 * split {
+            return ring[if right { 5 } else { 6 } * split];
+        }
+        let sign = if right { 1. } else { -1. };
+        ring.iter()
+            .copied()
+            .max_by(|a, b| {
+                a.y.total_cmp(&b.y)
+                    .then_with(|| (sign * a.x).total_cmp(&(sign * b.x)))
+            })
+            .unwrap_or(ring[0])
+    };
+    let p = corner(a).lerp(corner(b), (x - a.station) / (b.station - a.station));
+    Vec3::new(x, p.x, p.y)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SlamMonitor {
+    edges: Option<[[Vec3; 2]; STATIONS.len()]>,
+    pub exposure: Exposure,
     probes: [Vec3; STATIONS.len()],
     half_beams: [f64; STATIONS.len()],
     pub visuals: [Option<SlamVisual>; 3],
@@ -44,8 +79,16 @@ pub struct SlamMonitor {
 
 impl SlamMonitor {
     pub fn new(hull: &Hull) -> Self {
+        Self::at(hull, STATIONS, false)
+    }
+
+    pub fn at_end(hull: &Hull, stern: bool) -> Self {
+        Self::at(hull, if stern { AFT } else { STATIONS }, true)
+    }
+
+    fn at(hull: &Hull, stations: [f64; 5], shaped: bool) -> Self {
         let start = hull.frames[0].station;
-        let nodes = STATIONS.map(|f| {
+        let nodes = stations.map(|f| {
             let x = start + f * hull.length();
             let i = hull.frames.partition_point(|p| p.station < x);
             let (a, b) = (&hull.frames[i - 1], &hull.frames[i]);
@@ -62,6 +105,9 @@ impl SlamMonitor {
             (Vec3::new(x, 0.0, z), beam)
         });
         Self {
+            edges: shaped
+                .then(|| nodes.map(|(p, _)| [edge(hull, p.x, false), edge(hull, p.x, true)])),
+            exposure: Exposure::default(),
             probes: nodes.map(|(p, _)| p),
             half_beams: nodes.map(|(_, half)| half),
             visuals: [None; 3],
@@ -99,6 +145,22 @@ impl SlamMonitor {
         rho: f64,
         clearance: impl Fn(Vec3) -> f64,
     ) -> Option<Slam> {
+        if let Some(edges) = &self.edges {
+            let mut wet = false;
+            for &p in edges.iter().flatten() {
+                let depth = -clearance(p);
+                wet |= depth > 0.;
+                if depth > self.exposure.peak_m {
+                    self.exposure.peak_m = depth;
+                    self.exposure.station_m = p.x;
+                    self.exposure.side_m = p.y;
+                    self.exposure.time_s = time;
+                }
+            }
+            if wet {
+                self.exposure.wet_s += dt;
+            }
+        }
         let mut best: Option<Slam> = None;
         for (i, probe) in self.probes.iter().enumerate() {
             let gap = clearance(*probe);
@@ -150,6 +212,36 @@ impl SlamMonitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_ends_track_their_own_contacts_and_wet_time() {
+        let hull = Hull::barge("Баржа", 20., 6., 3., 11);
+        let mut bow = SlamMonitor::at_end(&hull, false);
+        let mut stern = SlamMonitor::at_end(&hull, true);
+        for m in [&mut bow, &mut stern] {
+            m.sample(0., 0.02, 1025., |p| p.z + 0.1);
+            // У кормы удар днищем, в носу гребень над правым бортом.
+            m.sample(0.02, 0.02, 1025., |p| {
+                if p.x < 0. {
+                    p.z - 0.1
+                } else if p.y > 0. {
+                    p.z - 3.5
+                } else {
+                    p.z + 0.1
+                }
+            });
+        }
+        assert_eq!((bow.count, stern.count), (0, 1));
+        assert!(stern.latest.unwrap().station_m < 0.);
+        assert_eq!(stern.exposure.wet_s, 0.);
+        assert_eq!(bow.exposure.wet_s, 0.02);
+        assert_eq!(bow.exposure.side_m, 3.);
+        assert_eq!(bow.exposure.peak_m, 0.5);
+        // Пять станций одной оконечности дают один интервал.
+        bow.sample(0.04, 0.02, 1025., |p| p.z - 3.25);
+        assert_eq!(bow.exposure.wet_s, 0.04);
+        assert_eq!(bow.exposure.peak_m, 0.5);
+    }
 
     #[test]
     fn reentry_not_continuous_contact_or_gentle_wetting() {

@@ -41,6 +41,8 @@ pub struct WorldRecipe {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub slam_loads: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub end_waves: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bar_trial: bool,
 }
 

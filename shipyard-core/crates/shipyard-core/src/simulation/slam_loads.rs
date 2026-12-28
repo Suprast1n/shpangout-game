@@ -1,11 +1,7 @@
 //! Limited gameplay model for bottom panel loading. Not a scantling calculation.
-use super::slamming::{Slam, STATIONS};
+use super::slamming::{Slam, AFT, STATIONS};
 use crate::{
-    flooding::FloodingNetwork,
-    geometry::Hull,
-    hydrostatics::Vec3,
-    materials::Material,
-    GRAVITY,
+    flooding::FloodingNetwork, geometry::Hull, hydrostatics::Vec3, materials::Material, GRAVITY,
 };
 use serde::Serialize;
 
@@ -46,14 +42,21 @@ pub struct SlamLoads {
     peak_n: f64,
     point: Vec3,
     pub last: Option<SlamAssessment>,
+    pub last_time: f64,
+    pub peak_kn: f64,
     pub breach_count: u32,
     pub last_breach: Option<SlamBreach>,
 }
 
 impl SlamLoads {
     pub fn new(hull: &Hull) -> Self {
+        Self::at_end(hull, false)
+    }
+
+    pub fn at_end(hull: &Hull, stern: bool) -> Self {
+        let stations = if stern { AFT } else { STATIONS };
         let start = hull.frames[0].station;
-        let panels = STATIONS.map(|f| {
+        let panels = stations.map(|f| {
             let x = start + f * hull.length();
             let i = hull.frames.partition_point(|p| p.station < x);
             let (a, b) = (&hull.frames[i - 1], &hull.frames[i]);
@@ -92,9 +95,24 @@ impl SlamLoads {
             peak_n: 0.0,
             point: Vec3::zeros(),
             last: None,
+            last_time: 0.,
+            peak_kn: 0.,
             breach_count: 0,
             last_breach: None,
         }
+    }
+
+    /// Доля ширины контрольной полосы, вошедшая в воду к середине
+    /// импульса. Пересекаем именно обводы данной станции.
+    pub fn contact_fraction(hull: &Hull, point: Vec3, closing: f64) -> f64 {
+        let width = (0.18 * hull.breadth()).clamp(0.35, 2.4);
+        let z = point.z + (0.5 * PULSE_S * closing).min(0.5 * width);
+        hull.deck_horizontal_span(point.x, z)
+            .map_or(0., |(left, right)| {
+                let lo = left.max(point.y - 0.5 * width);
+                let hi = right.min(point.y + 0.5 * width);
+                ((hi - lo) / width).clamp(0., 1.)
+            })
     }
 
     pub(super) fn receive(
@@ -103,12 +121,17 @@ impl SlamLoads {
         group: u64,
         dry_mass: f64,
         net: Option<&mut FloodingNetwork>,
+        shape: Option<&Hull>,
     ) {
         let Some(panel) = self.panels[hit.probe] else {
             return;
         };
         // Three times velocity head is a game pressure coefficient, not a class rule.
-        let pressure_pa = 3000.0 * hit.velocity_head_kpa;
+        let fraction = shape.map_or(1., |h| {
+            Self::contact_fraction(h, hit.point, hit.closing_m_s)
+        });
+        // Усредняем давление по ширине панели один раз, до расчёта напряжений.
+        let pressure_pa = 3000.0 * hit.velocity_head_kpa * fraction;
         let stress = pressure_pa * panel.stress_per_pa;
         let force = (pressure_pa * panel.area).min(0.18 * dry_mass * GRAVITY);
         if force >= self.peak_n * (self.pulse_left / PULSE_S) {
@@ -117,6 +140,8 @@ impl SlamLoads {
             self.point = hit.point;
         }
         let utilization = stress / panel.yield_pa;
+        self.last_time = hit.time_s;
+        self.peak_kn = self.peak_kn.max(force * 0.001);
         self.last = Some(SlamAssessment {
             pressure_kpa: pressure_pa * 0.001,
             stress_mpa: stress * 1.0e-6,
@@ -204,6 +229,42 @@ mod tests {
     use crate::flooding::Compartment;
 
     #[test]
+    fn v_bottom_spreads_contact_in_time_and_can_save_the_plate() {
+        use crate::geometry::Point2D;
+        let flat = Hull::barge("Плоское днище", 20., 6., 3., 11);
+        let mut v = flat.clone();
+        for f in &mut v.frames {
+            f.section = vec![
+                Point2D::new(0., 0.),
+                Point2D::new(3., 3.),
+                Point2D::new(-3., 3.),
+            ];
+        }
+        let hit = Slam {
+            time_s: 1.,
+            station_m: -2.4,
+            closing_m_s: 2.5,
+            velocity_head_kpa: 3.2,
+            point: Vec3::new(-2.4, 0., 0.),
+            probe: 0,
+        };
+        let mut forces = vec![];
+        for (mut hull, leaks) in [(flat, 1), (v, 0)] {
+            for frame in &mut hull.frames {
+                frame.plate_thickness = 0.003;
+            }
+            let mut net = FloodingNetwork::new(1.);
+            net.add_compartment(Compartment::new("Корма", 10., 6., 0., 1.).at_x(-10.));
+            let mut loads = SlamLoads::at_end(&hull, true);
+            loads.receive(hit, 1, 100000., Some(&mut net), Some(&hull));
+            assert_eq!(net.openings.len(), leaks);
+            forces.push(loads.peak_kn);
+        }
+        // При V 45° и погружении 0.1 м ширина 0.2 м вместо полной 1.08 м.
+        assert!((forces[1] / forces[0] - 0.2 / 1.08).abs() < 1e-10);
+    }
+
+    #[test]
     fn same_contact_can_leave_thick_plate_intact_or_flood_thin_plate() {
         let mut hull = Hull::barge("test", 20., 6., 3., 9);
         let thick = SlamLoads::new(&hull);
@@ -223,14 +284,14 @@ mod tests {
                 point: Vec3::new(2.4, 0., 0.),
                 probe: 0,
             };
-            loads.receive(hit, 1, 50_000., Some(&mut net));
+            loads.receive(hit, 1, 50_000., Some(&mut net), None);
             let first = loads.advance_pulse(1.0 / 120.0).1;
             let second = loads.advance_pulse(1.0 / 120.0).1;
             assert!(first > second && second > 0.0);
             assert_eq!(net.openings.len(), usize::from(expected));
-            loads.receive(hit, 1, 50_000., Some(&mut net));
+            loads.receive(hit, 1, 50_000., Some(&mut net), None);
             let next_probe = Slam { probe: 1, ..hit };
-            loads.receive(next_probe, 1, 50_000., Some(&mut net));
+            loads.receive(next_probe, 1, 50_000., Some(&mut net), None);
             assert_eq!(net.openings.len(), usize::from(expected));
             net.step(0.1);
             assert_eq!(net.total_water() > 0.0, expected);

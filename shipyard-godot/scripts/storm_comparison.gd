@@ -13,6 +13,14 @@ const FIELDS := [
 	["water_peak","Вода на судне (пик)"," м³",0.05],
 	["water","Вода на судне (к концу)"," м³",0.05],
 ]
+const END_FIELDS := [
+	["bow_force","Удар в носу (пик)"," кН",0.5],
+	["stern_force","Удар в корме (пик)"," кН",0.5],
+	["bow_over","Гребень над бортом в носу"," м",0.05],
+	["stern_over","Гребень над бортом в корме"," м",0.05],
+	["bow_wet","Накрытие носа"," с",0.5],
+	["stern_wet","Накрытие кормы"," с",0.5],
+]
 signal reference_changed(data: Dictionary)
 var baseline := {}
 var result := {}
@@ -39,7 +47,8 @@ static func valid_reference(data: Variant) -> bool:
 	for k in ["length","breadth","draft","mass","seconds"]:
 		if typeof(data.get(k)) not in [TYPE_FLOAT,TYPE_INT] or not is_finite(float(data[k])):
 			return false
-	for row in FIELDS:
+	var fields := FIELDS + END_FIELDS if data.has("bow_force") else FIELDS
+	for row in fields:
 		var v: Variant=data.get(row[0])
 		if typeof(v) not in [TYPE_FLOAT,TYPE_INT] or not is_finite(float(v)) or v<0:
 			return false
@@ -207,6 +216,8 @@ func _cell(s: String, tint := Color("#e8f0f3")) -> void:
 static func conclusion(a: Dictionary,b: Dictionary) -> String:
 	if a.is_empty() or b.is_empty():
 		return ""
+	if a.has("bow_force")!=b.has("bow_force"):
+		return "Эталон записан в другой версии физики. Повтори исходный прогон для сравнения."
 	if a.seconds!=b.seconds or a.stop!=b.stop:
 		return "Прогоны закончились по-разному. Пики и объёмы измерены за разное время или при разных исходах."
 	var statements: PackedStringArray=[]
@@ -231,6 +242,11 @@ static func conclusion(a: Dictionary,b: Dictionary) -> String:
 	if statements.size()<3 and statements.is_empty() and absf(float(b.water)-float(a.water))>=maxf(
 			float(FIELDS[6][3]),0.05*maxf(a.water,b.water)):
 		statements.append("в конце прогона удерживал меньше воды" if b.water<a.water else "в конце прогона удерживал больше воды")
+	if a.has("bow_force"):
+		for row in END_FIELDS:
+			var change := float(b[row[0]]) - float(a[row[0]])
+			if statements.size()<3 and absf(change)>=float(row[3]):
+				statements.append("%s %+.2f%s" % [row[1],change,row[2]])
 	return "Без заметной разницы по выбранным порогам." if statements.is_empty() else "Текущий корпус: "+", ".join(statements)+"."
 
 func _caption(r: Dictionary) -> String:
@@ -250,16 +266,17 @@ func _refresh() -> void:
 	_cell("Эталон\n"+_caption(a))
 	_cell("Текущий чертёж\n"+_caption(b))
 	_cell("Разница\nтекущий − эталон")
-	for entry in FIELDS:
+	var comparable := a.has("bow_force")==b.has("bow_force")
+	for entry in FIELDS + END_FIELDS:
 		var key: String=entry[0]
 		var unit: String=entry[2]
 		var integral: bool=unit.is_empty()
 		var value := "%d" if integral else "%.2f"
 		var delta := "%+d" if integral else "%+.2f"
 		_cell(entry[1])
-		_cell("—" if a.is_empty() else (value%a[key])+unit)
-		_cell("—" if b.is_empty() else (value%b[key])+unit)
-		_cell("—" if a.is_empty() or b.is_empty() else (delta%(float(b[key])-float(a[key])))+unit)
+		_cell("—" if not a.has(key) else (value%a[key])+unit)
+		_cell("—" if not b.has(key) else (value%b[key])+unit)
+		_cell("—" if not comparable or not a.has(key) or not b.has(key) else (delta%(float(b[key])-float(a[key])))+unit)
 	run.disabled=active
 	pin.disabled=active or b.is_empty()
 	review_a.disabled=a.is_empty()
@@ -269,7 +286,7 @@ func _refresh() -> void:
 		readout.text+=" Эталон от предыдущей версии чертежа."
 	note.text="Первый прогон можно закрепить как эталон. Сохрани проект, чтобы вернуться к нему позже." if a.is_empty() else (
 		"Эталон запишется в файл при сохранении проекта." if b.is_empty() else conclusion(a,b))
-	note.text+="\nСкоростной напор служит для сравнения ударов, а не для расчёта нагрузки на обшивку."
+	note.text+="\nНакрытие показывает время с гребнем выше кромки борта. Объём внутри учитывается отдельно."
 
 func _unhandled_key_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_F8:

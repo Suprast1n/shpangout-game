@@ -733,6 +733,37 @@ fn main() {
     }
 
     {
+        use shipyard_core::hydrostatics::Vec3;
+        use shipyard_core::simulation::{SlamLoads, SlamMonitor};
+        let mut hull = barge();
+        let p = Vec3::new(-2.4, 0., 0.);
+        add("Вход в волну", "Плоское днище", "доля",
+            SlamLoads::contact_fraction(&hull, p, 2.), 1., 1e-10);
+        // Симметричный клин с подъёмом днища 1:1, z=0.08 м через 40 мс.
+        for f in &mut hull.frames {
+            f.section = vec![Point2D::new(0.,0.), Point2D::new(3.,3.), Point2D::new(-3.,3.)];
+        }
+        add("Вход в волну", "Клин 45°", "доля",
+            SlamLoads::contact_fraction(&hull, p, 2.), 0.16 / 1.08, 1e-10);
+        add("Вход в волну", "Полностью смоченная полоса", "доля",
+            SlamLoads::contact_fraction(&hull, p, 18.), 1., 1e-10);
+        let mut stern = SlamMonitor::at_end(&hull, true);
+        let mut bow = SlamMonitor::at_end(&hull, false);
+        for m in [&mut stern, &mut bow] {
+            m.sample(0., 0.02, RHO_SEAWATER, |p| p.z + 0.04);
+            m.sample(0.02, 0.02, RHO_SEAWATER, |p| p.z - 0.04);
+            // Плоскость воды Z=2.5−0.1X−0.1Y, на корме X=−8.8, Y=−3.
+            m.sample(0.04, 0.02, RHO_SEAWATER, |p| p.z - 2.5 + 0.1*(p.x+p.y));
+        }
+        let hit = stern.latest.expect("удар кормой");
+        add("Вход в волну", "Время контакта", "с", hit.time_s, 0.01, 1e-10);
+        add("Вход в волну", "Скоростной напор", "кПа", hit.velocity_head_kpa, 8.2, 1e-10);
+        add("Вход в волну", "Превышение над кормой", "м", stern.exposure.peak_m, 0.68, 1e-10);
+        add("Вход в волну", "Длительность накрытия", "с", stern.exposure.wet_s, 0.02, 1e-10);
+        add("Вход в волну", "Сухой нос", "м", bow.exposure.peak_m, 0., 1e-10);
+    }
+
+    {
         // Прорыв плотины на сухой горизонтальный настил. В сечении затвора
         // h*=4h/9, u*=2sqrt(gh)/3 по Риттеру. На первом шаге фронт ещё
         // не влияет на соседние границы. Измеряем по фактической прибавке.

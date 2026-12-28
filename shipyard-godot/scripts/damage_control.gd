@@ -219,7 +219,7 @@ func _ready() -> void:
 		add_child(bar_trial)
 		bar_trial.build(shallow,_trial_column)
 		bar_trial.follow_sea(ship)
-		_storm_bar=ship.slamming_report()!="{}"
+		_storm_bar=ship.is_storm_trial()
 		if _storm_bar:
 			bar_trial.add_review(_trial_column,_open_storm_bar_review)
 		passing.menu.hide()
@@ -1477,12 +1477,25 @@ func _update_hud() -> void:
 		if not shallow.is_empty():
 			txt+=bar_trial.summary_for(shallow)+"\n"
 	var storm: Dictionary=JSON.parse_string(ship.slamming_report())
-	if not storm.is_empty():
-		txt += "[b]Штормовая проба · удары днища о воду[/b]\n"
+	if not storm.is_empty() and (ship.is_storm_trial() or storm.count>0 or
+			(storm.has("bow") and (storm.bow.wet_s>0 or storm.stern.wet_s>0))):
+		txt += "[b]Удары днища и накрытие борта[/b]\n"
+		if storm.has("bow"):
+			for end in ["bow","stern"]:
+				var exposure: Dictionary=storm[end]
+				txt += "%s · ударов %d" % ["Нос" if end=="bow" else "Корма", storm[end+"_hits"]]
+				if storm.loads_enabled and storm[end+"_hits"]>0:
+					txt += " · пик %.1f кН" % storm[end+"_force_kn"]
+				if exposure.wet_s>0:
+					txt += " · над бортом до %.2f м (%s), всего %.2f с" % [
+						exposure.peak_m, "ПБ" if exposure.side_m>=0 else "ЛБ", exposure.wet_s]
+				else:
+					txt += " · кромка сухая"
+				txt += "\n"
 		if _storm_bar and int(storm.breach_count)>0:
 			txt += "[color=#ffc47d]F4: пластырь на «Слемминг» и управление установленными насосами.[/color]\n"
 		if int(storm.count)==0:
-			txt += "Ударов: 0 · держите курс носом к волне\n\n"
+			txt += "Ударов о воду пока нет\n\n"
 		else:
 			var last: Dictionary=storm.latest
 			var peak: Dictionary=storm.strongest
@@ -1789,7 +1802,7 @@ func _build_strength_panel() -> void:
 	var restart := Button.new()
 	restart.text = "Начать заново"
 	restart.pressed.connect(func():
-		TrialSession.start_storm=ship.slamming_report()!="{}"
+		TrialSession.start_storm=ship.is_storm_trial()
 		TrialSession.start_bar=ship.bar_trial_report()!="{}"
 		get_tree().reload_current_scene())
 	actions.add_child(restart)

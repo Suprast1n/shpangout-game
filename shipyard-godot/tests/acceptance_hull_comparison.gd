@@ -39,6 +39,12 @@ func exercise() -> void:
 	if a.is_empty():
 		tree.quit(1)
 		return
+	var old:=a.duplicate(true)
+	for row in Comparison.END_FIELDS:
+		old.erase(row[0])
+	check(Comparison.valid_reference(old) and a.has("stern_force") and a.has("bow_wet")
+		and Comparison.conclusion(old,a).contains("другой версии"),
+		"старый эталон доступен для разбора, разница между версиями отключена")
 	cmp.pin_result()
 	var b:=finish(cmp)
 	check(a==b and a.hash==b.hash and Comparison.conclusion(a,b).begins_with("Без заметной"),
