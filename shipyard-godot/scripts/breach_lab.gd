@@ -126,7 +126,7 @@ func _controls() -> void:
 	panel.add_theme_stylebox_override("panel",bg)
 	var layout := VBoxContainer.new()
 	panel.add_child(layout)
-	var row := HBoxContainer.new()
+	var row := HFlowContainer.new()
 	layout.add_child(row)
 	for title in ["Открыто","Закрыто","Подпор из трюма"]:
 		cases.add_item(title)
@@ -147,7 +147,10 @@ func _controls() -> void:
 	var stairs := Button.new()
 	stairs.text = "Вода на трапе"
 	stairs.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/stair_lab.tscn"))
-	for button in [view,seal,pause,reset,stairs,back]:
+	var wide := Button.new()
+	wide.text = "Широкий трюм"
+	wide.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/wide_hold.tscn"))
+	for button in [view,seal,pause,reset,stairs,wide,back]:
 		button.focus_mode = Control.FOCUS_NONE
 		row.add_child(button)
 	readout.add_theme_color_override("font_color",Color("d6edf0"))

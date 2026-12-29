@@ -1529,6 +1529,27 @@ impl ShipSim {
     }
 
     #[func]
+    fn set_beam_wave(&mut self, period: f64, amplitude: f64) -> bool {
+        if !self.world.as_mut().is_some_and(|w| w.set_beam_wave(period, amplitude)) {
+            return false;
+        }
+        self.record_input(ReplayInput::BeamWave { period, amplitude });
+        true
+    }
+
+    /// Крен (рад), объёмы ЛБ / ПБ (м³), Y центра воды (м), поправка
+    /// к моменту веса из-за плескания (Н·м), момент течений по X (Н·м).
+    #[func]
+    fn transverse_water(&self) -> PackedFloat64Array {
+        let Some(w) = self.world.as_ref() else { return PackedFloat64Array::new() };
+        let Some(n) = w.flooding.as_ref() else { return PackedFloat64Array::new() };
+        let [port, starboard] = n.water_by_side();
+        let y = n.water_center().map_or(0., |p| p.y);
+        let m = n.current_load_at(w.mass.cg()).1.x;
+        PackedFloat64Array::from(&[w.attitude().0, port, starboard, y, n.slosh_roll_nm(), m][..])
+    }
+
+    #[func]
     fn set_calm(&mut self) {
         let Some(w) = self.world.as_mut() else {
             return;

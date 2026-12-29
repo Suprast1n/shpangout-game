@@ -50,6 +50,8 @@ pub enum ReplayInput {
     Sea(SeaSurface),
     /// Задать волновое поле из спектра (`world.set_wave_field`, ПАКЕТ 010).
     WaveSpectrum(Spectrum),
+    /// Период в секундах, амплитуда в метрах.
+    BeamWave { period: f64, amplitude: f64 },
     /// Отключить волновое поле (`world.clear_wave_field`, ПАКЕТ 010).
     ClearWaveField,
     Passing(PassingMode),
@@ -143,6 +145,9 @@ impl ReplayInput {
             }
             ReplayInput::Sea(s) => world.sea = *s,
             ReplayInput::WaveSpectrum(spec) => world.set_spectrum(spec),
+            ReplayInput::BeamWave { period, amplitude } => {
+                return world.set_beam_wave(*period, *amplitude)
+            }
             ReplayInput::ClearWaveField => world.clear_wave_field(),
             ReplayInput::Passing(mode) => return world.set_passing(*mode),
             ReplayInput::Pipe { boiler, engine, action } => return world.pipe_order(*boiler,*engine,*action),

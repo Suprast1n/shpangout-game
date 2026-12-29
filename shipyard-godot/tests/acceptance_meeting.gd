@@ -111,6 +111,9 @@ func compare_roll(angles: PackedFloat64Array) -> void:
 		# Сохраняем целые номера портов при замене одного параметра.
 		var net: String = recipe.flooding_json.replace('"%s":true' % flag, '"%s":false' % flag)
 		check(net != recipe.flooding_json, "Флаг контроля " + flag)
+		# В ae38c8d ещё не было распределённой инерции настила.
+		if flag == "floor_meeting":
+			net = net.replace('"distributed_inertia":true', '"distributed_inertia":false')
 		check(ship.load_blueprint(recipe.blueprint_json, recipe.mass_kg, recipe.kg) and ship.attach_flooding(net), "Сборка контроля")
 		ship.advance_ticks(120)
 		ship.order_opening(lab.gate, true, 0.)

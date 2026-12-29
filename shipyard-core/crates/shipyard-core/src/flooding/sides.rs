@@ -3,8 +3,8 @@
 use super::{FloodingNetwork, OpeningKind, Port};
 
 impl FloodingNetwork {
-    /// Слева (Y < 0), справа (Y > 0), м³. Ячейки, пересекающие ДП,
-    /// разрезаем той же наклонной плоскостью воды, что и при расчёте ЦТ.
+    /// Слева (Y < 0), справа (Y > 0), м³. На детальном настиле
+    /// суммируем реальные столбы, в остальных помещениях разрезаем клин.
     pub fn water_by_side(&self) -> [f64; 2] {
         let mut result = [0.; 2];
         for (i, c) in self.compartments.iter().enumerate() {
@@ -12,7 +12,9 @@ impl FloodingNetwork {
                 continue;
             }
             let edge = c.y_center - c.breadth * 0.5;
-            let port = if edge >= 0. {
+            let port = if let Some(v) = self.deck_flow.port_volume(i) {
+                v.clamp(0., c.water)
+            } else if edge >= 0. {
                 0.
             } else if edge + c.breadth <= 0. {
                 c.water

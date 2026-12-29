@@ -14,6 +14,31 @@ struct Corner {
 // Углы от нижнего левого против часовой стрелки.
 const EDGE: [(usize, usize); 4] = [(1, 2), (2, 3), (3, 0), (0, 1)];
 impl Floor {
+    // Градиент глубины для отрисовки. Сравниваем уклоны свободной
+    // поверхности в мировой вертикали, чтобы сохранить покой при крене.
+    // Крутой фронт не продолжаем сквозь стену или на соседнюю ступень.
+    fn draw_slope(&self, i: usize, h: f64, up: Vec3) -> [f64; 2] {
+        let t = &self.tiles[i];
+        [0, 1].map(|axis| {
+            let rest = -up[axis] / up.z;
+            let slope = |dir: usize| {
+                let j = t.near[dir];
+                if j == WALL || (self.tiles[j].center.z - t.center.z).abs() > 1e-7 {
+                    return None;
+                }
+                let other = &self.tiles[j];
+                let d = self.water[j].v / other.area;
+                Some((d - h) / (other.center[axis] - t.center[axis]) - rest)
+            };
+            let change = match (slope(axis), slope(axis + 2)) {
+                (Some(a), Some(b)) if a * b > 0. => a.signum() * a.abs().min(b.abs()),
+                (Some(a), None) | (None, Some(a)) => a,
+                _ => 0.,
+            };
+            rest + change
+        })
+    }
+
     pub(in crate::flooding) fn draw(&self, out: &mut Vec<WaterVertex>, up: Vec3) {
         if !self.wet {
             return;
@@ -49,10 +74,12 @@ impl Floor {
                 continue;
             }
             let h = self.water[i].v / t.area;
+            let slope = if h > 0. { self.draw_slope(i, h, up) } else { [0.; 2] };
             for k in 0..4 {
                 let a = &mut corner[root(&mut parent, 4 * i + k)];
-                let tilt = (up.dot(&offset(k, t.size)) / up.z).clamp(-h, h);
-                a.water += (h - tilt) * t.area;
+                let r = offset(k, t.size);
+                let rise = (slope[0] * r.x + slope[1] * r.y).clamp(-h, h);
+                a.water += (h + rise) * t.area;
                 a.area += t.area;
             }
         }

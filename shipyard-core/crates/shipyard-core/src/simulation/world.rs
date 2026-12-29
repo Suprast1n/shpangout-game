@@ -850,6 +850,12 @@ impl ShipWorld {
         loaded.inertia_body += parallel(offset, self.body.mass);
         for (i, c) in net.compartments.iter().enumerate() {
             if c.water > 0. {
+                if net.distributed_inertia {
+                    if let Some(inertia) = net.floor_inertia_at(i, dry + offset) {
+                        loaded.inertia_body += inertia;
+                        continue;
+                    }
+                }
                 let m = c.water * net.rho;
                 loaded.inertia_body += parallel(net.surface(i).centroid - dry - offset, m)
                     + box_inertia(m, c.length, c.breadth, c.water / c.plan_area());
@@ -1136,6 +1142,27 @@ impl ShipWorld {
             super::water::offshore(field)
         } else {field});
         self.last_hydro = self.hydrostatics_now();
+    }
+
+    /// Регулярная поперечная волна для частотных испытаний.
+    /// Фаза задана от начала симуляции, часы при смене волны не сбрасываются.
+    pub fn set_beam_wave(&mut self, period: f64, amplitude: f64) -> bool {
+        if !(period.is_finite() && period > 0. && amplitude.is_finite() && amplitude >= 0.) {
+            return false;
+        }
+        let length = GRAVITY * period * period / std::f64::consts::TAU;
+        let k = std::f64::consts::TAU / length;
+        if !length.is_finite() || !(GRAVITY * k).is_finite() || k * amplitude > 1. {
+            return false;
+        }
+        self.set_wave_field(WaveField::monochromatic(
+            length,
+            std::f64::consts::FRAC_PI_2,
+            amplitude,
+            0.,
+            0.,
+        ));
+        true
     }
 
     /// Вернуться к упрощённой поверхности `sea` (Calm/Sine).
@@ -2167,6 +2194,9 @@ impl ShipWorld {
             }
             if net.floor_meeting {
                 mix(0x6d6565743031);
+            }
+            if net.distributed_inertia {
+                mix(0x646973743031);
             }
             net.deck_flow.hash_into(&mut mix);
             for q in &net.momentum {

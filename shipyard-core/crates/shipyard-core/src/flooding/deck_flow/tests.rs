@@ -852,3 +852,44 @@ fn head_on_front_gives_no_net_kick_and_keeps_all_water() {
         assert!((n.compartments[0].water - 0.8).abs() < 1e-10);
     }
 }
+
+#[test]
+fn wet_half_has_its_own_inertia_and_does_not_jump_when_roll_stops() {
+    let mut n = lane(1);
+    n.compartments[0].breadth = 3.;
+    n.compartments[0].water = 1.5;
+    n.prepare_floor(1. / 120.);
+    for (t, w) in n.deck_flow.tiles.iter().zip(&mut n.deck_flow.water) {
+        let span = (t.center.y + 0.5 * t.size[1]).clamp(0., t.size[1]);
+        w.v = 0.5 * span * t.size[0];
+    }
+    n.deck_flow.collect(&n.compartments);
+    let pivot = Vec3::new(1., 0.75, 0.25);
+    let m = 1.5 * n.rho;
+    let inertia = n.floor_inertia_at(0, pivot).unwrap();
+    assert!((inertia.x - m * (2.25 + 0.25) / 12.).abs() < 1e-8);
+    assert!((inertia.y - m * (4. + 0.25) / 12.).abs() < 1e-8);
+    let sides = n.water_by_side();
+    assert!(sides[0] < 1e-12 && (sides[1] - 1.5).abs() < 1e-12);
+    n.up = Vec3::new(0., 0.2, 1.).normalize();
+    assert_eq!(n.water_by_side(), sides);
+    assert!(n.floor_inertia_at(1, pivot).is_none());
+}
+
+#[test]
+fn dynamic_linear_surface_reaches_walls_without_center_spikes() {
+    let mut n = lane(1);
+    n.compartments[0].water = 0.8;
+    n.prepare_floor(1. / 120.);
+    for (t, w) in n.deck_flow.tiles.iter().zip(&mut n.deck_flow.water) {
+        w.v = t.area * (0.4 + 0.12 * t.center.y);
+    }
+    n.deck_flow.collect(&n.compartments);
+    let mesh = n.water_triangles();
+    let mut count = 0;
+    for v in mesh.iter().filter(|v| v.uv[1] == 1.25) {
+        assert!((v.position.z - 0.4 - 0.12 * v.position.y).abs() < 1e-10);
+        count += 1;
+    }
+    assert!(count > 0);
+}

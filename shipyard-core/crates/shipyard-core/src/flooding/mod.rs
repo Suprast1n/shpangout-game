@@ -554,6 +554,9 @@ pub struct FloodingNetwork {
     /// Встречные скачки на детальном настиле новых рейсов.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub floor_meeting: bool,
+    /// Инерция по реальному распределению воды вместо полного габарита помещения.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub distributed_inertia: bool,
     #[serde(skip)]
     meeting_peak: [f64; 4],
     #[serde(skip)]
@@ -696,6 +699,7 @@ impl FloodingNetwork {
             stream_breakup: false,
             floor_reflection: false,
             floor_meeting: false,
+            distributed_inertia: false,
             meeting_peak: [0.; 4],
             wall_loads: [0.; 3],
             landing_n: 0.,
