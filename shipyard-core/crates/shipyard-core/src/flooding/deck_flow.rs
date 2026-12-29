@@ -5,6 +5,7 @@ pub(super) mod layout;
 pub(crate) mod levels;
 mod flight;
 pub(super) mod reflection;
+pub(super) mod meeting;
 mod plume;
 pub(super) mod mesh;
 pub(super) mod transport;

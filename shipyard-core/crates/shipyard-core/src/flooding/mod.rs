@@ -21,6 +21,7 @@ mod doors;
 mod deck_flow;
 pub use deck_flow::levels::FlowLevel;
 pub use deck_flow::reflection::wall_depth;
+pub use deck_flow::meeting::meeting_state;
 mod weather_deck;
 mod deck_bands;
 pub use doors::DoorSeal;
@@ -550,6 +551,11 @@ pub struct FloodingNetwork {
     /// Двусторонняя реакция непроницаемых граней внутреннего настила.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub floor_reflection: bool,
+    /// Встречные скачки на детальном настиле новых рейсов.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub floor_meeting: bool,
+    #[serde(skip)]
+    meeting_peak: [f64; 4],
     #[serde(skip)]
     wall_loads: [f64; 3],
     #[serde(skip)]
@@ -689,6 +695,8 @@ impl FloodingNetwork {
             impact_spray: false,
             stream_breakup: false,
             floor_reflection: false,
+            floor_meeting: false,
+            meeting_peak: [0.; 4],
             wall_loads: [0.; 3],
             landing_n: 0.,
             floor_posts: None,

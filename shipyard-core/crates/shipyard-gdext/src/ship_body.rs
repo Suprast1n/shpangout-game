@@ -2103,6 +2103,17 @@ impl ShipSim {
         PackedFloat64Array::from(&[net.airborne_volume(), net.landing_force(), reaction][..])
     }
 
+    /// Подпор, координаты грани (м), крен (рад), момент реакции
+    /// внутренних течений вокруг продольной оси через сухой ЦТ (Н·м).
+    #[func]
+    fn meeting_sample(&self) -> PackedFloat64Array {
+        let Some(w) = self.world.as_ref() else { return PackedFloat64Array::new() };
+        let Some(net) = w.flooding.as_ref() else { return PackedFloat64Array::new() };
+        let [rise, x, y, z] = net.meeting_peak();
+        let torque = net.current_load_at(w.mass.cg()).1.x;
+        PackedFloat64Array::from(&[rise, x, y, z, w.attitude().0, torque][..])
+    }
+
     /// Набег на стены, на подступенки и разгрузка при отходе воды, Н.
     #[func]
     fn wall_loads_n(&self) -> PackedFloat64Array {

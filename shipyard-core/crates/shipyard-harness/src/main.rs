@@ -8,6 +8,7 @@
 
 mod deck_front;
 mod reflection;
+mod meeting;
 
 use shipyard_core::flooding::{
     Bulkhead, Compartment, DoorSeal, FloodingNetwork, HullStatus, ImpactEvent, ImpactField,
@@ -76,6 +77,7 @@ fn main() {
     };
     deck_front::check(&mut add);
     reflection::check(&mut add);
+    meeting::check(&mut add);
     if std::env::args().any(|a| a == "--deck-front") {
         return report(&cases);
     }

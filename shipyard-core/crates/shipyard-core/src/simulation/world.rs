@@ -2165,6 +2165,9 @@ impl ShipWorld {
             if net.floor_reflection {
                 mix(0x77616c6c3031);
             }
+            if net.floor_meeting {
+                mix(0x6d6565743031);
+            }
             net.deck_flow.hash_into(&mut mix);
             for q in &net.momentum {
                 mix(q[0].to_bits());

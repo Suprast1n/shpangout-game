@@ -154,7 +154,19 @@ impl Floor {
                     // Скорость текущего участка уже известна. У обратной
                     // грани сосед сухой, его скорость по определению нулевая.
                     let (ua, ub) = if dir < 2 { (u, wb.speed()) } else { ([0.; 2], u) };
-                    let (q, p) = flux(l, r, ua, ub, axis, g);
+                    let meeting = if net.floor_meeting && ua[axis] > 0. && ub[axis] < 0. {
+                        super::meeting::sample(l, r, ua, ub, axis, g)
+                    } else {
+                        None
+                    };
+                    let (q, p) = if let Some((q, p, rise)) = meeting {
+                        if rise > net.meeting_peak[0] {
+                            net.meeting_peak = [rise, mid.x, mid.y, mid.z];
+                        }
+                        (q, p)
+                    } else {
+                        flux(l, r, ua, ub, axis, g)
+                    };
                     let dv = scale * q;
                     let (from, to) = if dv > 0. { (a, b) } else { (b, a) };
                     let falling = net.falling_streams

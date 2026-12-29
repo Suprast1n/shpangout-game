@@ -825,3 +825,30 @@ fn submerged_riser_uses_open_flux_and_a_flat_lake_has_no_wall_load() {
     assert!(n.compartments[0].water > 0.4);
     assert_eq!(n.wall_loads_n()[1], 0.);
 }
+
+#[test]
+fn head_on_front_gives_no_net_kick_and_keeps_all_water() {
+    let mut n = lane(2);
+    n.floor_reflection = true;
+    n.floor_meeting = true;
+    let dt = 1. / 120.;
+    for c in &mut n.compartments {
+        c.water = 0.4 * c.plan_area();
+    }
+    n.prepare_floor(dt);
+    for (t, w) in n.deck_flow.tiles.iter().zip(&mut n.deck_flow.water) {
+        let speed = (0.75 * crate::GRAVITY * 0.4).sqrt();
+        w.p[0] = if t.owner == 0 { speed } else { -speed } * w.v;
+    }
+    for tick in 0..120 {
+        n.step(dt);
+        if tick == 0 {
+            let [rise, x, _, _] = n.meeting_peak();
+            assert!((rise - 0.4).abs() < 1e-11 && (x - 2.).abs() < 1e-10);
+        }
+        let (f, m) = n.current_load_at(Vec3::zeros());
+        assert!(f.norm() < 1e-7 && m.norm() < 1e-7);
+        assert!((n.total_water() - 1.6).abs() < 1e-10);
+        assert!((n.compartments[0].water - 0.8).abs() < 1e-10);
+    }
+}
