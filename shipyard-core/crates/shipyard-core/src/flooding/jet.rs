@@ -160,18 +160,13 @@ impl FloodingNetwork {
     /// Расход a→b (м³/с), открытая площадь (м²), напоры a и b над порогом (м).
     pub fn opening_sample(&self, k: usize) -> Option<[f64; 4]> {
         let o = self.openings.get(k)?;
-        let p = self.opening_center(o);
-        let sill = self.sill(o);
         let area = if o.open || o.cracked || o.has_door_seal() {
             o.effective_area()
         } else {
             0.
         };
-        let head = |side| {
-            let (d, a) = self.heads(side, sill, o.wave, p);
-            d + a
-        };
-        Some([o.moved, area, head(o.a), head(o.b)])
+        let [a, b] = self.opening_heads(o).map(|(depth, air)| depth + air);
+        Some([o.moved, area, a, b])
     }
 
     /// У щелей одной двери разные отметки. Не направляем суммарный дебит
@@ -239,8 +234,7 @@ impl FloodingNetwork {
         direction[axis] = offset[axis].signum() * if outside { 1. } else { -1. };
         let mut area = o.effective_area();
         if !hatch && o.span > 1e-6 {
-            let donor = if o.moved > 0. { o.a } else { o.b };
-            let depth = self.heads(donor, self.sill(o), o.wave, lip).0;
+            let depth = self.opening_heads(o)[usize::from(o.moved < 0.)].0;
             let wet = (depth / self.up.z).min(o.span);
             lip.z -= (o.span - wet) * 0.5;
             area *= wet / o.span;

@@ -155,6 +155,7 @@ impl FloodingNetwork {
         net.floor_reflection = net.flow_floor.is_some();
         net.floor_meeting = net.flow_floor.is_some();
         net.distributed_inertia = net.flow_floor.is_some();
+        net.local_heads = net.flow_floor.is_some();
         net.stream_breakup = net.ballistic_hatch;
         net.falling_streams = !net.flow_levels.is_empty() || !net.profile_steps.is_empty();
         let exposed = hull.decks.iter().position(|d| {

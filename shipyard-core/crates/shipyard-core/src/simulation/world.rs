@@ -2198,6 +2198,9 @@ impl ShipWorld {
             if net.distributed_inertia {
                 mix(0x646973743031);
             }
+            if net.local_heads {
+                mix(0x706f72743031);
+            }
             net.deck_flow.hash_into(&mut mix);
             for q in &net.momentum {
                 mix(q[0].to_bits());

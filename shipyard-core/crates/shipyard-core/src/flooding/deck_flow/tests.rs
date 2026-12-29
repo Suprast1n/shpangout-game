@@ -893,3 +893,60 @@ fn dynamic_linear_surface_reaches_walls_without_center_spikes() {
     }
     assert!(count > 0);
 }
+
+#[test]
+fn tilted_bulkhead_with_a_submerged_port_keeps_still_water_at_rest() {
+    let mut n = lane(2);
+    n.local_heads = true;
+    n.up = Vec3::new(0.03, -0.05, 1.).normalize();
+    let o = &mut n.openings[0];
+    o.kind = OpeningKind::Door;
+    o.area = 0.02;
+    o.z = 0.2;
+    o.span = 0.1;
+    o.xy = Some([2., 0.1]);
+    let level = 0.5;
+    for c in &mut n.compartments {
+        c.water = c.plan_area() * (level - n.up.x * c.center().x) / n.up.z;
+    }
+    n.prepare_floor(1. / 120.);
+    let f = &mut n.deck_flow;
+    for (t, w) in f.tiles.iter().zip(&mut f.water) {
+        w.v = t.area * (level - n.up.dot(&t.center)) / n.up.z;
+    }
+    f.collect(&n.compartments);
+    let initial = n.water_by_side();
+    for _ in 0..240 {
+        n.step(1. / 120.);
+        let [q, _, left, right] = n.opening_sample(0).unwrap();
+        assert!((left - right).abs() < 1e-12 && q == 0.);
+    }
+    assert!(n
+        .water_by_side()
+        .iter()
+        .zip(initial)
+        .all(|(a, b)| (a - b).abs() < 1e-10));
+}
+
+#[test]
+fn bulkhead_port_uses_local_water_and_stays_dry_above_the_crest() {
+    let mut n = lane(2);
+    n.local_heads = true;
+    n.compartments[0].water = 0.4;
+    let o = &mut n.openings[0];
+    o.kind = OpeningKind::Door;
+    o.area = 0.02;
+    o.z = 0.4;
+    o.span = 0.1;
+    n.step(1. / 120.);
+    assert_eq!(n.openings[0].moved, 0.);
+    n.openings[0].z = 0.1;
+    n.step(1. / 120.);
+    let q = n.openings[0].moved;
+    assert!(q > 0. && (n.compartments[1].water - q / 120.).abs() < 1e-12);
+    n.openings[0].open = false;
+    n.run(1., 1. / 120.);
+    assert_eq!(n.openings[0].moved, 0.);
+    assert!((n.compartments[1].water - q / 120.).abs() < 1e-12);
+    assert!((n.total_water() - 0.4).abs() < 1e-12);
+}

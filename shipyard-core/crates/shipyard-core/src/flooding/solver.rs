@@ -246,12 +246,25 @@ impl FloodingNetwork {
             return None;
         }
         let center = self.opening_center(o);
-        let dv = if self.spatial {
+        let mut sill = if self.spatial { self.sill(o) } else { o.z };
+        let dv = if let Some([a, b]) = self.wall_columns(o) {
+            // Перенос снимает воду в центре участка. Приводим порог к той же
+            // точке, сохраняя физическую высоту в расчёте давления.
+            sill -= if q > 0. { a.offset } else { b.offset };
+            // При затопленном пороге два местных уровня не должны перескочить
+            // друг через друга за шаг. При свободном изливе действует порог донора.
+            if a.depth.min(b.depth) > 0. {
+                let capacity =
+                    (a.depth - b.depth).abs() / (self.up.z * (1. / a.area + 1. / b.area));
+                q.signum() * (q.abs() * h).min(capacity)
+            } else {
+                q * h
+            }
+        } else if self.spatial {
             self.equalization_limit(o.a, o.b, q * h, center)
         } else {
             q * h
         };
-        let sill = if self.spatial { self.sill(o) } else { o.z };
         Some(OpeningTransfer { a: o.a, b: o.b, q, dv, sill, center })
     }
 

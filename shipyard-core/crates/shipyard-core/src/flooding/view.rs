@@ -1,5 +1,6 @@
 //! Геометрия для режима осмотра. Считываем готовый шаг решателя.
 //! На открытых гранях восстанавливаем общий профиль из объёмов и наклонов.
+mod crest;
 use super::{Compartment, FloodingNetwork, Opening, Port, Vec3};
 
 #[derive(Debug, Clone, Copy)]
@@ -13,7 +14,7 @@ pub struct WaterVertex {
     /// 8..9 — сток за борт, UV.x — относительный путь струи 0..1.
     /// 10..11 и 12..13 — свободная струя внутрь и наружу, UV.x — время полёта.
     /// 14..15 и 16..17 — место падения внутри и снаружи.
-    /// 18..19 — поперёк перелива со ступени, UV.x — время от кромки, с.
+    /// 18..19 — перелив через ступень или верх переборки, UV.x — время от кромки, с.
     /// 20 — общая поверхность летящей воды, UV.x — среднее время полёта.
     /// 21..29 — брызги. |UV.x| — радиус, 4(|UV.y−25|−1) — скорость.
     /// Знаки UV.x и UV.y−25 задают угол, normal задаёт направление полёта.
@@ -93,6 +94,7 @@ impl FloodingNetwork {
                 }
             }
         }
+        let mut crests = Vec::new();
         self.indexed_streams(|index, o, jet| {
             if self.deck_flow.handles(index) || pool.as_ref().is_some_and(|p| p.joined(index)) {
                 return;
@@ -108,8 +110,13 @@ impl FloodingNetwork {
                 if let Some(distance) = sea.as_ref().filter(|_| j.outside) {
                     j.meet_sea(distance);
                 }
-                j.draw(&mut out);
-            } else {
+                if let Some(strip) = crest::Strip::new(self, o, j) {
+                    crests.push(strip);
+                } else {
+                    j.draw(&mut out);
+                }
+            } else if self.wall_columns(o).is_none() {
+                // У погружённого выреза вся струя уже под поверхностью.
                 if ![o.a, o.b]
                     .iter()
                     .any(|p| matches!(p, Port::Compartment(i) if cut[*i]))
@@ -118,6 +125,7 @@ impl FloodingNetwork {
                 }
             }
         });
+        crest::draw(&mut crests, &mut out);
         out
     }
 

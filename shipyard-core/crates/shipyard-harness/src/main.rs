@@ -7,8 +7,9 @@
 //! Запуск: `cargo run -p shipyard-harness`
 
 mod deck_front;
-mod reflection;
 mod meeting;
+mod ports;
+mod reflection;
 mod wide;
 
 use shipyard_core::flooding::{
@@ -80,6 +81,7 @@ fn main() {
     reflection::check(&mut add);
     meeting::check(&mut add);
     wide::check(&mut add);
+    ports::check(&mut add);
     if std::env::args().any(|a| a == "--deck-front") {
         return report(&cases);
     }

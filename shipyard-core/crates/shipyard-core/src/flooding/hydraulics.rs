@@ -90,10 +90,21 @@ impl FloodingNetwork {
         }
     }
 
-    pub(super) fn local_flow(&self, o: &Opening) -> f64 {
+    pub(super) fn opening_heads(&self, o: &Opening) -> [(f64, f64); 2] {
+        // Детальный настил строится только в вентилируемых помещениях.
+        if let Some(pair) = self.wall_columns(o) {
+            return pair.map(|c| (c.depth, 0.));
+        }
         let sill = self.sill(o);
-        let (a, pa) = self.heads(o.a, sill, o.wave, self.opening_center(o));
-        let (b, pb) = self.heads(o.b, sill, o.wave, self.opening_center(o));
+        let at = self.opening_center(o);
+        [o.a, o.b].map(|port| self.heads(port, sill, o.wave, at))
+    }
+
+    pub(super) fn local_flow(&self, o: &Opening) -> f64 {
+        let [(a, pa), (b, pb)] = self.opening_heads(o);
+        if self.local_heads && (a - b).abs() < 1e-12 && self.wall_columns(o).is_some() {
+            return 0.;
+        }
         let dz = self.up.z.abs() * o.span;
         let area = o.effective_area();
         let scale = o.cd * area * (2. * GRAVITY).sqrt();

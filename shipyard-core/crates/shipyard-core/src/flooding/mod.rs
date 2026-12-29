@@ -557,6 +557,9 @@ pub struct FloodingNetwork {
     /// Инерция по реальному распределению воды вместо полного габарита помещения.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub distributed_inertia: bool,
+    /// Напоры у общей переборки по фактической отметке воды с обеих сторон.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_heads: bool,
     #[serde(skip)]
     meeting_peak: [f64; 4],
     #[serde(skip)]
@@ -700,6 +703,7 @@ impl FloodingNetwork {
             floor_reflection: false,
             floor_meeting: false,
             distributed_inertia: false,
+            local_heads: false,
             meeting_peak: [0.; 4],
             wall_loads: [0.; 3],
             landing_n: 0.,
