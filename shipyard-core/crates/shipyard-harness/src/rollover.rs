@@ -11,6 +11,7 @@ fn tank(up: Vec3) -> FloodingNetwork {
     net.current_feedback = true;
     net.flow_floor = Some(0.);
     net.large_angles = true;
+    net.wall_contact = true;
     net.up = up;
     net.add_compartment(
         Compartment::new("Трюм", 4., 2., 0., 3.)
@@ -22,6 +23,7 @@ fn tank(up: Vec3) -> FloodingNetwork {
 }
 
 pub(super) fn check(add: &mut impl FnMut(&'static str, &str, &'static str, f64, f64, f64)) {
+    check_contact(add);
     let mut net = tank(Vec3::y());
     let mass = 6. * RHO_SEAWATER;
     // Ширина слоя у левого борта 6/(4*3) = 0,5 м.
@@ -107,4 +109,75 @@ pub(super) fn check(add: &mut impl FnMut(&'static str, &str, &'static str, f64, 
         0.,
         1e-4,
     );
+}
+
+/// Ранний контакт слоя при внезапном отклонении вектора тяжести.
+/// При h → 0 скорость g sin(α) h и добавка к давлению ρ (g sin(α) h)².
+fn check_contact(add: &mut impl FnMut(&'static str, &str, &'static str, f64, f64, f64)) {
+    let a = 0.25_f64;
+    let h = 1e-5;
+    let pressure = RHO_SEAWATER * (GRAVITY * a.sin() * h).powi(2);
+    for (name, up, toward, face, area, point) in [
+        (
+            "Подволок",
+            Vec3::y(),
+            Vec3::z(),
+            5,
+            2.,
+            Vec3::new(0., -0.75, 3.),
+        ),
+        (
+            "Настил",
+            Vec3::y(),
+            -Vec3::z(),
+            4,
+            2.,
+            Vec3::new(0., -0.75, 0.),
+        ),
+        (
+            "Правая стенка",
+            -Vec3::z(),
+            Vec3::y(),
+            3,
+            3.,
+            Vec3::new(0., 1., 2.625),
+        ),
+        (
+            "Левая стенка",
+            -Vec3::z(),
+            -Vec3::y(),
+            2,
+            3.,
+            Vec3::new(0., -1., 2.625),
+        ),
+    ] {
+        let mut net = tank(up);
+        net.up = up * a.cos() - toward * a.sin();
+        net.step(h);
+        let x = net.turning_contacts().iter().find(|x| x.face == face);
+        add(
+            "Набег",
+            &format!("{name}, площадь"),
+            "м²",
+            x.map_or(f64::NAN, |x| x.area),
+            area,
+            1e-10,
+        );
+        add(
+            "Набег",
+            &format!("{name}, центр"),
+            "м",
+            x.map_or(f64::NAN, |x| (x.point - point).norm()),
+            0.,
+            1e-10,
+        );
+        add(
+            "Набег",
+            &format!("{name}, p/(ρu²)"),
+            "1",
+            x.map_or(f64::NAN, |x| x.pressure / pressure),
+            1.,
+            2e-5,
+        );
+    }
 }

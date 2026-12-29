@@ -1560,6 +1560,33 @@ impl ShipSim {
         )
     }
 
+    /// Контакты слоя при перевороте. По 8 чисел на грань — помещение, грань,
+    /// координаты в осях корпуса, площадь, добавочное давление и сила в СИ.
+    #[func]
+    fn turning_contacts(&self) -> PackedFloat64Array {
+        let Some(w) = self.world.as_ref() else {
+            return PackedFloat64Array::new();
+        };
+        let Some(n) = w.flooding.as_ref() else {
+            return PackedFloat64Array::new();
+        };
+        let hits = n.turning_contacts();
+        let mut data = Vec::with_capacity(hits.len() * 8);
+        for x in hits {
+            data.extend_from_slice(&[
+                x.room as f64,
+                x.face as f64,
+                x.point.x,
+                x.point.y,
+                x.point.z,
+                x.area,
+                x.pressure,
+                x.impulse / w.clock.dt,
+            ]);
+        }
+        PackedFloat64Array::from(data.as_slice())
+    }
+
     #[func]
     fn set_calm(&mut self) {
         let Some(w) = self.world.as_mut() else {

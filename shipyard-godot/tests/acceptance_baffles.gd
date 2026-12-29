@@ -21,6 +21,7 @@ func start(layout: int) -> void:
 	check(lab.room.upper.visible==(layout!=Trial.Layout.LOW),"Высота переборки")
 	check(lab.room.frame.visible==(layout==Trial.Layout.ACCIDENT),"Бортовое окно")
 	check(not lab.room.shutters.visible and not lab.gates.disabled,"Вырезы открыты")
+	check(not lab.contact.row.visible and lab.contact.peak_n==0.,"Сброс показаний нагрузки")
 
 func run() -> void:
 	if DisplayServer.get_name()=="headless":
@@ -69,6 +70,12 @@ func run() -> void:
 		check(ship.state_hash()=="5e370cfa668d5a68","Хеш исходного состояния на 87 с")
 		ship.advance_ticks(840)
 		check(ship.state_hash()=="6c7dea2e274b4e26","Продолжение прежней записи до 94 с")
+	var prior := OS.get_environment("BEFORE_CONTACT")
+	if not prior.is_empty():
+		check(ship.load_trial(FileAccess.get_file_as_string(prior)),"Загрузка аварии 9ca8631")
+		check(ship.state_hash()=="ba451ce12e26c48a","Импульсы на 87 с до изменения контакта")
+		ship.advance_ticks(840)
+		check(ship.state_hash()=="f94f5d31bb55f09a" and ship.turning_contacts().is_empty(),"Движение по прежней модели до 94 с")
 	print("BAFFLES PASS ",ok)
 	get_tree().quit(0 if ok else 1)
 
@@ -147,6 +154,8 @@ func accident(close_gates: bool, delay_s := -1) -> void:
 	var snapshot := ""
 	var tilted_save := ""
 	var peak_moment := 0.
+	var ceiling_n := 0.
+	var wall_n := 0.
 	var wet_ceiling := false
 	var before_closing := -1.
 	var t60 := -1.
@@ -173,6 +182,17 @@ func accident(close_gates: bool, delay_s := -1) -> void:
 		if tick%1200==0:
 			print("TIME ",tick/HZ," roll ",rad_to_deg(d[0])," water ",water," q ",q)
 		if duration==94:
+			if tick>=87*HZ:
+				var contacts: PackedFloat64Array = ship.turning_contacts()
+				for j in range(0,contacts.size(),8):
+					var face := int(contacts[j+1])
+					var f := contacts[j+7]
+					check(is_finite(f) and absf(contacts[j+5]*contacts[j+6]-f)<1e-6,"Площадь × давление = сила")
+					if face==5:
+						check(absf(contacts[j+4]-3.)<0.00001,"Центр контакта на подволоке")
+						ceiling_n = maxf(ceiling_n,f)
+					if face in [2,3] and absf(absf(contacts[j+3])-1.)<0.00001:
+						wall_n = maxf(wall_n,f)
 			if tick==87*HZ:
 				tilted_save = ship.trial_save()
 				# Необязательный вход для проверки чувствительности к шагу в Rust.
@@ -207,10 +227,23 @@ func accident(close_gates: bool, delay_s := -1) -> void:
 	else:
 		check(first>0 and first/120.<t60 and t60<lab.capsize_time and peak>110.,"Вода вошла до опрокидывания")
 		check(peak_moment>100. and wet_ceiling,"Движение воды при перевороте и сток из окна")
+		print("CONTACT peak ",lab.contact.peak_n," at ",lab.contact.peak_time," face ",lab.contact.peak_face," wall ",wall_n," ceiling ",ceiling_n," moment ",peak_moment)
+		check(ceiling_n>1000. and wall_n>100. and peak_moment<15000.,"Набег на подволок и переборку без выброса момента")
+		check(lab.contact.row.visible and absf(lab.contact.peak_n-ceiling_n)<0.001,"Пик по всем шагам совпал с показанием в разрезе")
 		var hash_at_end: String = ship.state_hash()
+		lab.contact.toggle.button_pressed = false
+		lab.refresh()
+		check(not lab.contact.readout.visible and ship.state_hash()==hash_at_end,"Скрытие нагрузок не меняет физику")
+		lab.contact.toggle.button_pressed = true
 		check(ship.load_trial(tilted_save),"Загрузка после касания подволока")
-		ship.advance_ticks(7*HZ)
+		lab.contact.reset()
+		lab.speed.pressed.emit()
+		for _frame in 17:
+			lab._process(0.1)
+		lab._process(0.05)
+		lab.speed.pressed.emit()
 		check(ship.state_hash()==hash_at_end,"После загрузки на 87 с совпали вода, импульс и крен")
+		check(absf(lab.contact.peak_n-ceiling_n)<0.001 and lab.contact.peak_time>91.,"При ×4 сохранился пик между кадрами")
 		check(ship.load_trial(snapshot),"Загрузка в ходе аварии")
 		ship.advance_ticks((duration-60)*HZ)
 		check(ship.state_hash()==hash_at_end,"После загрузки крен и вода совпадают")

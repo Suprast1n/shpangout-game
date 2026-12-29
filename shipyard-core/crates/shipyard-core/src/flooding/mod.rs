@@ -34,6 +34,7 @@ mod layout;
 mod overflow;
 mod profile;
 mod rollover;
+pub use rollover::Contact;
 mod shallow;
 mod sheet;
 mod sides;
@@ -564,6 +565,11 @@ pub struct FloodingNetwork {
     /// Движение свободной поверхности после выхода за пределы мелкой воды.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub large_angles: bool,
+    /// Движущийся слой и перенос импульса на смоченные грани при перевороте.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wall_contact: bool,
+    #[serde(skip)]
+    contacts: Vec<Contact>,
     #[serde(skip)]
     pub(crate) turning: rollover::Turning,
     #[serde(skip)]
@@ -711,6 +717,8 @@ impl FloodingNetwork {
             distributed_inertia: false,
             local_heads: false,
             large_angles: false,
+            wall_contact: false,
+            contacts: Vec::new(),
             turning: Default::default(),
             meeting_peak: [0.; 4],
             wall_loads: [0.; 3],

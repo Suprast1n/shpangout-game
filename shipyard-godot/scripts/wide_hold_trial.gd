@@ -72,6 +72,7 @@ static func start(ship, layout: int) -> bool:
 	if has_ports(layout):
 		net.local_heads = true
 		net.large_angles = true
+		net.wall_contact = true
 		net.openings = _openings(layout)
 	var count := 3 if layout == Layout.DIVIDED or has_ports(layout) else 1
 	var span := WIDTH / count

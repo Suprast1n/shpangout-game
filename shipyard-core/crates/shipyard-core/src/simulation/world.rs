@@ -2203,6 +2203,9 @@ impl ShipWorld {
             }
             if net.large_angles {
                 mix(0x7475726e3031);
+                if net.wall_contact {
+                    mix(0x77616c6c3031);
+                }
                 net.turning.hash_into(&mut mix);
             }
             net.deck_flow.hash_into(&mut mix);

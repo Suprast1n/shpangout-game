@@ -1,6 +1,8 @@
 //! Плескание после касания подволока и при больших углах крена.
 //! Нормаль к свободной поверхности движется на единичной сфере.
 //! Переменная движения — относительный импульс воды в осях корпуса.
+mod contact;
+pub use contact::Contact;
 mod geometry;
 use super::{deck_flow::Floor, Compartment, FloodingNetwork, Vec3};
 use crate::GRAVITY;
@@ -150,10 +152,27 @@ impl FloodingNetwork {
     }
 
     pub(super) fn advance_turning(&mut self, dt: f64) {
-        for (c, pool) in self.compartments.iter().zip(&mut self.turning.0) {
+        self.contacts.clear();
+        for (i, (c, pool)) in self
+            .compartments
+            .iter()
+            .zip(&mut self.turning.0)
+            .enumerate()
+        {
             let Some(x) = pool else { continue };
             let (p, l) = (x.p, x.l);
-            x.advance(c, self.up, &self.slosh, dt);
+            if self.wall_contact {
+                let openings = if c.water > 1e-9 && c.free_volume() > 1e-9 {
+                    self.openings.as_slice()
+                } else {
+                    &[]
+                };
+                let mut walls = contact::Walls::new(i, c, openings);
+                x.advance_with_contact(c, self.up, &self.slosh, dt, &mut walls);
+                walls.report(self.rho, dt, &mut self.contacts);
+            } else {
+                x.advance(c, self.up, &self.slosh, dt);
+            }
             if self.current_feedback {
                 self.current_load.0 += (p - x.p) * (self.rho / dt);
                 self.current_load.1 += (l - x.l) * (self.rho / dt);

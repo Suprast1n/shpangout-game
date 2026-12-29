@@ -133,3 +133,51 @@ fn a_window_near_the_ceiling_drains_only_when_submerged() {
         assert_eq!(n.openings[0].moved, 0.);
     }
 }
+
+#[test]
+fn closing_the_last_gap_keeps_the_reaction_finite_and_the_impulse_balanced() {
+    // Поступление задано с нулевым относительным импульсом.
+    let mut net = room(Vec3::y(), 22.);
+    net.wall_contact = true;
+    let h = 1. / 120.;
+    let mut sum = Vec3::zeros();
+    let mut angular = Vec3::zeros();
+    let pivot = Vec3::new(0.1, -0.5, 2.);
+    let mut hit = false;
+    for i in 0..=240 {
+        net.compartments[0].water = 22. + i as f64 / 120.;
+        let phi = i as f64 / 180.;
+        net.up = Vec3::new(0., phi.cos(), -phi.sin());
+        net.step(h);
+        let (p, l) = net.turning_momentum(0).unwrap();
+        let (f, m) = net.current_load_at(pivot);
+        sum += f * h;
+        angular += m * h;
+        assert!((sum + p).norm() < 1e-8);
+        assert!((angular + l - pivot.cross(&p)).norm() < 1e-8);
+        for x in net.turning_contacts() {
+            assert!(x.area > 0. && x.pressure.is_finite() && x.pressure >= 0.);
+            assert!((x.pressure * x.area * h - x.impulse).abs() < 1e-9);
+            hit |= x.face == 5 && x.impulse > 0.;
+        }
+    }
+    assert!(hit && net.turning_contacts().is_empty());
+    assert_eq!(
+        net.turning_momentum(0),
+        Some((Vec3::zeros(), Vec3::zeros()))
+    );
+}
+
+#[test]
+fn contact_at_rest_has_no_dynamic_pressure_or_extra_weight() {
+    for v in [0.01, 6., 12., 23.999, 24.] {
+        let mut net = room(-Vec3::z(), v);
+        net.wall_contact = true;
+        net.step(1. / 120.);
+        assert!(net.turning_contacts().is_empty());
+        assert_eq!(
+            net.current_load_at(Vec3::zeros()),
+            (Vec3::zeros(), Vec3::zeros())
+        );
+    }
+}

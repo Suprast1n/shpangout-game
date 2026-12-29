@@ -20,12 +20,15 @@ impl Compartment {
 
     /// Объём и центр воды при заданной ориентации судна.
     pub fn water_surface(&self, up: Vec3) -> WaterSurface {
+        self.surface_for(up, self.fill_fraction())
+    }
+
+    pub(super) fn surface_for(&self, up: Vec3, fill: f64) -> WaterSurface {
         let center = self.center();
         let size = Vec3::new(self.length, self.breadth, self.height);
         let span = size.component_mul(&up).abs();
         let mid = up.dot(&center);
         let half = span.sum() * 0.5;
-        let fill = self.fill_fraction();
         let f = fill.min(1.0 - fill);
         if f <= 0.0 {
             return WaterSurface {

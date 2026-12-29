@@ -9,6 +9,7 @@ var camera := Camera3D.new()
 var pool := MeshInstance3D.new()
 var paint := ShaderMaterial.new()
 var hud := CanvasLayer.new()
+var contact := preload("res://scripts/wide_hold_contact.gd").new()
 var cases := OptionButton.new()
 var period := OptionButton.new()
 var pause := Button.new()
@@ -63,6 +64,7 @@ func _ready() -> void:
 	restart()
 
 func restart() -> void:
+	contact.reset()
 	running = false
 	peak = 0.
 	elapsed = 0.
@@ -94,6 +96,8 @@ func _process(delta: float) -> void:
 func advance(count: int) -> void:
 	for i in count:
 		ship.advance_ticks(1)
+		if cases.selected==Trial.Layout.ACCIDENT:
+			contact.sample(ship.turning_contacts(),(ship.tick()-Trial.SETTLE)/120.)
 		var d: PackedFloat64Array = ship.transverse_water()
 		peak = maxf(peak,absf(d[3]))
 		if capsize_time<0. and absf(d[0])>=PI/2.:
@@ -114,7 +118,7 @@ func refresh() -> void:
 	elif accident and follow.button_pressed:
 		# В осях корпуса потолок остаётся сверху, поворот зеркала виден целиком.
 		var target: Vector3 = ship.to_global(Vector3(0.,1.5,0.))
-		camera.position = target + ship.global_basis.x*8.15
+		camera.position = target + ship.global_basis.x*9.35
 		camera.look_at(target,ship.global_basis.y)
 		camera.fov = 37.
 	elif close_up and Trial.has_ports(cases.selected):
@@ -132,7 +136,7 @@ func refresh() -> void:
 			var front: Vector3 = ship.global_basis.x
 			front.y = 0.
 			var radius := 1.6*absf(cos(d[0])) + 3.12*absf(sin(d[0]))
-			camera.position = target + front.normalized()*(2.5+3.26*maxf(1.95,radius)) + Vector3.UP*0.44
+			camera.position = target + front.normalized()*(2.5+4.4*maxf(1.6,radius)) + Vector3.UP*0.44
 		else:
 			camera.position = target + Vector3(8.6,1.17,0)
 		camera.look_at(target,Vector3.UP)
@@ -148,6 +152,7 @@ func refresh() -> void:
 	message.text = "%s     /     %.2f с     /     Крен %.2f° %s" % [
 		weather,(ship.tick()-Trial.SETTLE)/120.,absf(rad_to_deg(d[0])),side if absf(d[0])>0.00009 else ""]
 	if accident:
+		contact.refresh(ship,camera,not close_up)
 		follow.disabled = close_up
 		message.text += "     /     В трюме %.2f м³" % (d[1]+d[2])
 	reading.text = "ЛБ    %.2f м³      ·      Центр воды    %+.2f м      ·      Макс. сдвиг    %.2f м      ·      ПБ    %.2f м³" % [
@@ -175,6 +180,7 @@ func _panel(bottom: bool) -> VBoxContainer:
 
 func _controls() -> void:
 	add_child(hud)
+	hud.add_child(contact)
 	var top := _panel(false)
 	var row := HFlowContainer.new()
 	row.alignment = FlowContainer.ALIGNMENT_CENTER
@@ -233,6 +239,7 @@ func _controls() -> void:
 	flow.tooltip_text = "Стрелка показывает направление суммарного расхода через каждую переборку."
 	bottom.add_child(flow)
 	bottom.add_child(reading)
+	contact.attach(bottom)
 
 func _toggle(index: int, button: Button) -> void:
 	var sample: PackedFloat64Array = ship.opening_sample(index)
