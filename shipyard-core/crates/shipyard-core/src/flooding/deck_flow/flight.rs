@@ -356,6 +356,9 @@ impl FloodingNetwork {
                 self.current_load.1 += l * (self.rho / dt);
             }
         }
+        if self.large_angles && self.inertial {
+            self.turning = super::super::rollover::Turning::take_over(self, &floor);
+        }
         self.deck_flow.stopped = true;
         self.invalidate_surface_keys();
     }

@@ -14,6 +14,7 @@ varying vec3 along_z;
 uniform float sim_time = 0.0;
 uniform bool surface_only = true;
 varying vec3 local;
+varying vec3 surface_up;
 varying float roof;
 // Координаты внутри капли и проекция направления полёта на экран.
 varying vec4 spray_disk;
@@ -52,6 +53,7 @@ void vertex() {
 		VERTEX += NORMAL*(wave+edge)*smoothstep(0.0,0.15,UV.x)*0.007;
 	}
 	local = VERTEX;
+	surface_up = NORMAL;
 	roof = step(0.999,NORMAL.y);
 }
 
@@ -177,7 +179,7 @@ void fragment() {
 		}
 #endif
 		ROUGHNESS = 0.22+0.32*spray;
-	} else if (kind >= 1.5) {
+	} else if (kind >= 1.75) {
 		// Вытянутые полосы пены бегут от кромки к приёмнику.
 		bool runoff = kind >= 4.0;
 		float s = kind - (runoff ? 4.0 : 2.0);
@@ -198,17 +200,30 @@ void fragment() {
 		}
 #ifdef HOLD_REFRACTION
 	} else if (kind>0.5 && !weather_deck && (kind>1.2 || abs(local.y-UV.x-hold_base)<0.001)) {
-		// Только верхние треугольники трюма. Глубина от Rust в метрах.
+		// В перевёрнутом трюме UV.x измеряется вдоль нормали до стенки.
+		bool turned = kind>1.4 && kind<1.6;
+		vec3 bed = turned ? local-surface_up*max(0.,UV.x-0.0001) : local-vec3(0.,UV.x,0.);
 		if (UV.x<=0.0 || (kind>1.2 && UV.x<0.00005) ||
-			(loft_frames>0 && !loft_contains(vec3(local.x,local.y-UV.x,local.z)))) { discard; }
+			(loft_frames>0 && !loft_contains(bed))) { discard; }
 		vec2 p = local.xz;
+		vec3 u_axis = along_x;
+		vec3 v_axis = along_z;
+		if (turned) {
+			vec3 e = abs(surface_up.x)<0.95 ? vec3(1.,0.,0.) : vec3(0.,0.,1.);
+			vec3 u = normalize(e-surface_up*dot(e,surface_up));
+			vec3 v = cross(u,surface_up);
+			p = vec2(dot(local,u),dot(local,v));
+			mat3 basis = mat3(along_x,cross(along_z,along_x),along_z);
+			u_axis = basis*u;
+			v_axis = basis*v;
+		}
 		float t = sim_time;
-		vec4 rings = hold_rings(p,t);
+		vec4 rings = turned ? vec4(0.) : hold_rings(p,t);
 		vec2 waves = vec2(noise2(p*vec2(3.0,8.0)+vec2(t,-t)*0.37),
 			noise2(p*vec2(11.0,5.0)-vec2(t,t)*0.61))-0.5;
 		vec2 ripple = waves*0.065+rings.xy;
 		ripple += 0.018*(vec2(noise2(p*vec2(22.0,35.0)-t),noise2(p*vec2(32.0,18.0)+t))-0.5);
-		NORMAL = normalize(NORMAL+ripple.x*along_x+ripple.y*along_z);
+		NORMAL = normalize(NORMAL+ripple.x*u_axis+ripple.y*v_axis);
 		float mu = abs(dot(NORMAL,VIEW));
 		float path = UV.x/max(mu,0.08);
 		// Для плёнки читаем настил без сдвига. Исключаем небо,

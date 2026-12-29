@@ -950,3 +950,38 @@ fn bulkhead_port_uses_local_water_and_stays_dry_above_the_crest() {
     assert!((n.compartments[1].water - q / 120.).abs() < 1e-12);
     assert!((n.total_water() - 0.4).abs() < 1e-12);
 }
+
+#[test]
+fn handover_keeps_both_momenta_and_reacts_only_once() {
+    let mut n = lane(1);
+    n.large_angles = true;
+    n.inertial = true;
+    n.compartments[0].water = 1.2;
+    n.step(1. / 120.);
+    for (k, w) in n.deck_flow.water.iter_mut().enumerate() {
+        w.p = [w.v * 0.1, w.v * (0.2 + k as f64 * 0.02)];
+    }
+    n.deck_flow.collect(&n.compartments);
+    let (p, l) = n.deck_flow.momentum();
+    let dt = 1. / 120.;
+    n.up = Vec3::y();
+    n.step(dt);
+    let (first, spin) = n.turning_momentum(0).unwrap();
+    assert!((p * n.rho - first).norm() < 1e-9);
+    assert!((l * n.rho - spin).norm() < 1e-9);
+    assert_eq!(
+        n.current_load_at(Vec3::zeros()),
+        (Vec3::zeros(), Vec3::zeros())
+    );
+    let mut sum = (Vec3::zeros(), Vec3::zeros());
+    for _ in 0..240 {
+        n.step(dt);
+        let (f, t) = n.current_load_at(Vec3::zeros());
+        sum.0 += f * dt;
+        sum.1 += t * dt;
+        let (a, b) = n.turning_momentum(0).unwrap();
+        assert!((sum.0 + a - first).norm() < 1e-7);
+        assert!((sum.1 + b - spin).norm() < 1e-7);
+    }
+    assert!((n.total_water() - 1.2).abs() < 1e-10);
+}

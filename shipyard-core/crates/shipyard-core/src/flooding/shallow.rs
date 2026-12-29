@@ -64,6 +64,9 @@ impl FloodingNetwork {
         if v <= 1e-10 {
             return [0.; 2];
         }
+        if let Some((p, _)) = self.turning.momentum(i) {
+            return [p.x / v, p.y / v];
+        }
         if let Some(u) = self.deck_flow.current(i) {
             return u;
         }

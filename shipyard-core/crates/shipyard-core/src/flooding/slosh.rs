@@ -79,7 +79,11 @@ impl FloodingNetwork {
         }
         let state = &mut self.slosh;
         state.modes.resize(self.compartments.len(), None);
-        for (c, slot) in self.compartments.iter().zip(&mut state.modes) {
+        for (i, (c, slot)) in self.compartments.iter().zip(&mut state.modes).enumerate() {
+            if self.turning.normal(i).is_some() {
+                *slot = None;
+                continue;
+            }
             // В перевёрнутом корпусе теория малых колебаний у днища неприменима.
             if c.water <= 1e-10 || c.free_volume() <= 1e-10 || self.up.z <= 0.35 {
                 *slot = None;
@@ -123,6 +127,9 @@ impl FloodingNetwork {
             let sill = o.z - o.span * 0.5;
             for (p, dv) in [(o.a, -o.moved * dt), (o.b, o.moved * dt)] {
                 let Port::Compartment(i) = p else { continue };
+                if self.turning.normal(i).is_some() {
+                    continue;
+                }
                 let c = &self.compartments[i];
                 // В проходе без порога перенос уже дан разностью объёмов
                 // соседних участков. Здесь учитываем падение с высоты.
@@ -148,6 +155,9 @@ impl FloodingNetwork {
     pub fn surface_normal(&self, i: usize) -> Vec3 {
         if !self.spatial {
             return Vec3::z();
+        }
+        if let Some(n) = self.turning.normal(i) {
+            return n;
         }
         if self.inertial {
             if let Some(Some(m)) = self.slosh.modes.get(i) {

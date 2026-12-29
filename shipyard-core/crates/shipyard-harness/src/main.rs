@@ -10,6 +10,7 @@ mod deck_front;
 mod meeting;
 mod ports;
 mod reflection;
+mod rollover;
 mod wide;
 
 use shipyard_core::flooding::{
@@ -82,6 +83,7 @@ fn main() {
     meeting::check(&mut add);
     wide::check(&mut add);
     ports::check(&mut add);
+    rollover::check(&mut add);
     if std::env::args().any(|a| a == "--deck-front") {
         return report(&cases);
     }

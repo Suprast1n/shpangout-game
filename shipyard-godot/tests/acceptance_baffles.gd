@@ -30,7 +30,7 @@ func run() -> void:
 	start(Trial.Layout.ACCIDENT)
 	await get_tree().process_frame
 	await get_tree().process_frame
-	for c in [lab.gates,lab.window_button,lab.flow,lab.reading,lab.speed]:
+	for c in [lab.gates,lab.window_button,lab.flow,lab.reading,lab.speed,lab.follow]:
 		check(get_viewport().get_visible_rect().encloses(c.get_global_rect()),"Видимость "+c.text)
 	lab.speed.pressed.emit()
 	lab._process(0.1)
@@ -38,6 +38,10 @@ func run() -> void:
 	lab.speed.pressed.emit()
 	lab.pause.pressed.emit()
 	var state: String = ship.state_hash()
+	lab.follow.button_pressed = true
+	check(lab.camera.global_basis.y.dot(ship.global_basis.y)>0.99999,"Поворот вида вместе с корпусом")
+	lab.follow.button_pressed = false
+	check(state==ship.state_hash(),"Выбор камеры не меняет расчёт")
 	lab.view.pressed.emit()
 	lab.gates.pressed.emit()
 	lab._process(0.1)
@@ -59,6 +63,12 @@ func run() -> void:
 	accident(false,6)
 	accident(false,36)
 	crest_geometry()
+	var old := OS.get_environment("BEFORE_TURNING")
+	if not old.is_empty():
+		check(ship.load_trial(FileAccess.get_file_as_string(old)),"Загрузка аварии 5e0b6ab")
+		check(ship.state_hash()=="5e370cfa668d5a68","Хеш исходного состояния на 87 с")
+		ship.advance_ticks(840)
+		check(ship.state_hash()=="6c7dea2e274b4e26","Продолжение прежней записи до 94 с")
 	print("BAFFLES PASS ",ok)
 	get_tree().quit(0 if ok else 1)
 
@@ -135,6 +145,9 @@ func accident(close_gates: bool, delay_s := -1) -> void:
 	var error := 0.
 	var peak := 0.
 	var snapshot := ""
+	var tilted_save := ""
+	var peak_moment := 0.
+	var wet_ceiling := false
 	var before_closing := -1.
 	var t60 := -1.
 	var duration := 112 if delay_s==36 else (140 if close_window or close_gates else 94)
@@ -159,6 +172,23 @@ func accident(close_gates: bool, delay_s := -1) -> void:
 			first = tick
 		if tick%1200==0:
 			print("TIME ",tick/HZ," roll ",rad_to_deg(d[0])," water ",water," q ",q)
+		if duration==94:
+			if tick==87*HZ:
+				tilted_save = ship.trial_save()
+				# Необязательный вход для проверки чувствительности к шагу в Rust.
+				var path := OS.get_environment("ROLLOVER_SNAPSHOT")
+				if not path.is_empty():
+					var file := FileAccess.open(path,FileAccess.WRITE)
+					check(file!=null,"Создание снимка переворота")
+					if file!=null:
+						file.store_string(tilted_save)
+						file.close()
+			if tick>=88*HZ and tick<=93*HZ:
+				peak_moment = maxf(peak_moment,absf(d[5]))
+			if tick in [87*HZ,91*HZ+41,92*HZ,94*HZ]:
+				verify_turned_mesh(d)
+			if tick==94*HZ:
+				wet_ceiling = d[6]>1.7 and q<0.
 		if tick==60*HZ and duration==94:
 			snapshot = ship.trial_save()
 	lab.refresh()
@@ -176,9 +206,45 @@ func accident(close_gates: bool, delay_s := -1) -> void:
 			check(peak>10. and peak<40. and lab.capsize_time<0.,"Авария остановлена с остаточным креном")
 	else:
 		check(first>0 and first/120.<t60 and t60<lab.capsize_time and peak>110.,"Вода вошла до опрокидывания")
+		check(peak_moment>100. and wet_ceiling,"Движение воды при перевороте и сток из окна")
 		var hash_at_end: String = ship.state_hash()
+		check(ship.load_trial(tilted_save),"Загрузка после касания подволока")
+		ship.advance_ticks(7*HZ)
+		check(ship.state_hash()==hash_at_end,"После загрузки на 87 с совпали вода, импульс и крен")
 		check(ship.load_trial(snapshot),"Загрузка в ходе аварии")
 		ship.advance_ticks((duration-60)*HZ)
 		check(ship.state_hash()==hash_at_end,"После загрузки крен и вода совпадают")
 	var replay: Dictionary = JSON.parse_string(ship.replay_verify())
 	check(replay.ok and replay.ticks_compared==duration*HZ+Trial.SETTLE,"Покадровый повтор аварии")
+
+# Из замкнутой границы воды восстанавливаем объём и первый момент.
+# Мост меняет порядок обхода на принятый в Godot, поэтому знак обратный.
+func verify_turned_mesh(d: PackedFloat64Array) -> void:
+	var state: String = ship.state_hash()
+	var mesh: ArrayMesh = ship.flood_mesh()
+	var arrays := mesh.surface_get_arrays(0)
+	var pos: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var uv: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
+	var volume := 0.
+	var y := 0.
+	var z := 0.
+	var visible := false
+	for i in range(0,pos.size(),3):
+		if uv[i].y>1.5:
+			continue
+		var a := pos[i]
+		var b := pos[i+1]
+		var c := pos[i+2]
+		var dv := -a.dot(b.cross(c))/6.
+		volume += dv
+		y -= (a.z+b.z+c.z)*dv/4.
+		z += (a.y+b.y+c.y)*dv/4.
+		if uv[i].y==1.5:
+			visible = true
+			for j in 3:
+				var p := pos[i+j]
+				check(absf(p.x)<=2.001 and absf(p.z)<=3.001 and p.y>=-0.001 and p.y<=3.001,"Граница трюма")
+	check(visible and volume>0. and absf(volume-d[1]-d[2])<0.00005,"Объём по мешу при большом крене")
+	check(absf(y/volume-d[3])<0.00001 and absf(z/volume-d[6])<0.00001,"Центр видимой воды совпал с расчётом")
+	check(state==ship.state_hash(),"Осмотр не меняет импульс воды")
+	print("TURN ",absf(rad_to_deg(d[0]))," z ",d[6]," volume ",volume," error ",absf(volume-d[1]-d[2])," torque ",d[5])

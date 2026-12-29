@@ -115,6 +115,7 @@ func compare_roll(angles: PackedFloat64Array) -> void:
 		if flag == "floor_meeting":
 			net = net.replace('"distributed_inertia":true', '"distributed_inertia":false')
 			net = net.replace('"local_heads":true', '"local_heads":false')
+			net = net.replace('"large_angles":true', '"large_angles":false')
 		check(ship.load_blueprint(recipe.blueprint_json, recipe.mass_kg, recipe.kg) and ship.attach_flooding(net), "Сборка контроля")
 		ship.advance_ticks(120)
 		ship.order_opening(lab.gate, true, 0.)

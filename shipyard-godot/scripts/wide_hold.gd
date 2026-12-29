@@ -14,6 +14,7 @@ var period := OptionButton.new()
 var pause := Button.new()
 var calm := Button.new()
 var view := Button.new()
+var follow := Button.new()
 var message := Label.new()
 var reading := Label.new()
 var running := false
@@ -72,6 +73,7 @@ func restart() -> void:
 	gates.visible = Trial.has_ports(cases.selected)
 	flow.visible = gates.visible
 	window_button.visible = cases.selected==Trial.Layout.ACCIDENT
+	follow.visible = window_button.visible
 	gates.disabled = false
 	window_button.disabled = false
 	capsize_time = -1.
@@ -109,6 +111,12 @@ func refresh() -> void:
 		camera.position = ship.to_global(Vector3(1.82,1.8,1.18))
 		camera.look_at(ship.to_global(Vector3(0,1.76,2.88)),ship.global_basis.y)
 		camera.fov = 69.
+	elif accident and follow.button_pressed:
+		# В осях корпуса потолок остаётся сверху, поворот зеркала виден целиком.
+		var target: Vector3 = ship.to_global(Vector3(0.,1.5,0.))
+		camera.position = target + ship.global_basis.x*8.15
+		camera.look_at(target,ship.global_basis.y)
+		camera.fov = 37.
 	elif close_up and Trial.has_ports(cases.selected):
 		camera.position = ship.to_global(Vector3(1.64,0.92,-0.52))
 		camera.look_at(ship.to_global(Vector3(0.13,0.25,1.03)),ship.global_basis.y)
@@ -123,7 +131,8 @@ func refresh() -> void:
 			target = ship.to_global(Vector3(0,1.51,0))
 			var front: Vector3 = ship.global_basis.x
 			front.y = 0.
-			camera.position = target + front.normalized()*(9.6+6.8*absf(sin(d[0]))) + Vector3.UP*0.79
+			var radius := 1.6*absf(cos(d[0])) + 3.12*absf(sin(d[0]))
+			camera.position = target + front.normalized()*(2.5+3.26*maxf(1.95,radius)) + Vector3.UP*0.44
 		else:
 			camera.position = target + Vector3(8.6,1.17,0)
 		camera.look_at(target,Vector3.UP)
@@ -139,9 +148,13 @@ func refresh() -> void:
 	message.text = "%s     /     %.2f с     /     Крен %.2f° %s" % [
 		weather,(ship.tick()-Trial.SETTLE)/120.,absf(rad_to_deg(d[0])),side if absf(d[0])>0.00009 else ""]
 	if accident:
+		follow.disabled = close_up
 		message.text += "     /     В трюме %.2f м³" % (d[1]+d[2])
 	reading.text = "ЛБ    %.2f м³      ·      Центр воды    %+.2f м      ·      Макс. сдвиг    %.2f м      ·      ПБ    %.2f м³" % [
 		d[1],d[3],peak,d[2]]
+	if accident:
+		reading.text = "ЛБ   %.2f м³     /     Центр воды   %+.2f м от оси  ·  %.2f м от настила     /     ПБ   %.2f м³" % [
+			d[1],d[3],d[6],d[2]]
 
 func _panel(bottom: bool) -> VBoxContainer:
 	var panel := PanelContainer.new()
@@ -190,6 +203,10 @@ func _controls() -> void:
 		refresh())
 	pause.pressed.connect(func(): running = not running; refresh())
 	view.pressed.connect(func(): close_up = not close_up; refresh())
+	follow.text = "С корпусом"
+	follow.toggle_mode = true
+	follow.tooltip_text = "Камера поворачивается вместе с баржей. Нажми ещё раз, чтобы вернуться к горизонту."
+	follow.toggled.connect(func(_pressed): refresh())
 	gates.pressed.connect(_toggle.bind(0,gates))
 	gates.tooltip_text = "Управление шестью нижними вырезами. Открытая кромка низких переборок останется свободной."
 	window_button.pressed.connect(_toggle.bind(Trial.WINDOW,window_button))
@@ -199,7 +216,7 @@ func _controls() -> void:
 	speed.pressed.connect(func():
 		multiplier = 4 if multiplier==1 else 1
 		speed.text = "×%d" % multiplier)
-	for control in [cases,period,pause,speed,gates,window_button,calm,reset,view,back]:
+	for control in [cases,period,pause,speed,gates,window_button,calm,reset,view,follow,back]:
 		control.focus_mode = Control.FOCUS_NONE
 		row.add_child(control)
 	message.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER

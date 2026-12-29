@@ -1538,15 +1538,26 @@ impl ShipSim {
     }
 
     /// Крен (рад), объёмы ЛБ / ПБ (м³), Y центра воды (м), поправка
-    /// к моменту веса из-за плескания (Н·м), момент течений по X (Н·м).
+    /// к моменту веса из-за плескания (Н·м), момент течений по X (Н·м),
+    /// Z центра воды от основной плоскости корпуса (м).
     #[func]
     fn transverse_water(&self) -> PackedFloat64Array {
         let Some(w) = self.world.as_ref() else { return PackedFloat64Array::new() };
         let Some(n) = w.flooding.as_ref() else { return PackedFloat64Array::new() };
         let [port, starboard] = n.water_by_side();
-        let y = n.water_center().map_or(0., |p| p.y);
+        let center = n.water_center().unwrap_or_default();
         let m = n.current_load_at(w.mass.cg()).1.x;
-        PackedFloat64Array::from(&[w.attitude().0, port, starboard, y, n.slosh_roll_nm(), m][..])
+        PackedFloat64Array::from(
+            &[
+                w.attitude().0,
+                port,
+                starboard,
+                center.y,
+                n.slosh_roll_nm(),
+                m,
+                center.z,
+            ][..],
+        )
     }
 
     #[func]

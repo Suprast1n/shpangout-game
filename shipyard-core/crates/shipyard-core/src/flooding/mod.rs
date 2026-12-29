@@ -33,6 +33,7 @@ pub use jet::WaterJet;
 mod layout;
 mod overflow;
 mod profile;
+mod rollover;
 mod shallow;
 mod sheet;
 mod sides;
@@ -560,6 +561,11 @@ pub struct FloodingNetwork {
     /// Напоры у общей переборки по фактической отметке воды с обеих сторон.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub local_heads: bool,
+    /// Движение свободной поверхности после выхода за пределы мелкой воды.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub large_angles: bool,
+    #[serde(skip)]
+    pub(crate) turning: rollover::Turning,
     #[serde(skip)]
     meeting_peak: [f64; 4],
     #[serde(skip)]
@@ -704,6 +710,8 @@ impl FloodingNetwork {
             floor_meeting: false,
             distributed_inertia: false,
             local_heads: false,
+            large_angles: false,
+            turning: Default::default(),
             meeting_peak: [0.; 4],
             wall_loads: [0.; 3],
             landing_n: 0.,

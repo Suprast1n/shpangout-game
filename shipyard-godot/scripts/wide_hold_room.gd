@@ -144,6 +144,9 @@ func _wall_ports(z: float) -> void:
 	plate(Vector3(2.,3.-h/2.,z),Vector3(0.04,h,0.048),TRIM,upper)
 
 func _side_window() -> void:
+	# Подволок на 3 м ограничивает воду и при полном перевороте баржи.
+	plate(Vector3(0,3.05,0),Vector3(4.14,0.10,6.18),STEEL,frame)
+	plate(Vector3(2.08,3.05,0),Vector3(0.03,0.045,6.18),TRIM,frame)
 	var z := 3.045
 	var y := Trial.WINDOW_Z
 	var w := Trial.WINDOW_W

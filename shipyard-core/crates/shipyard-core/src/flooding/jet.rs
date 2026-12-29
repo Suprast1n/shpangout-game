@@ -226,7 +226,8 @@ impl FloodingNetwork {
         let dx = 0.5 * c.length - offset.x.abs();
         let dy = 0.5 * c.breadth - offset.y.abs();
         let hatch = o.kind == OpeningKind::Hatch;
-        if (!hatch && dx.min(dy) > 0.15) || self.up.z < 0.1 {
+        let turning = self.turning.normal(i).is_some();
+        if (!hatch && dx.min(dy) > 0.15) || (!turning && self.up.z < 0.1) {
             return None;
         }
         let axis = if hatch { 2 } else { usize::from(dy < dx) };
@@ -235,8 +236,12 @@ impl FloodingNetwork {
         let mut area = o.effective_area();
         if !hatch && o.span > 1e-6 {
             let depth = self.opening_heads(o)[usize::from(o.moved < 0.)].0;
-            let wet = (depth / self.up.z).min(o.span);
-            lip.z -= (o.span - wet) * 0.5;
+            let wet = if self.up.z.abs() < 1e-10 {
+                o.span
+            } else {
+                (depth / self.up.z.abs()).min(o.span)
+            };
+            lip.z -= self.up.z.signum() * (o.span - wet) * 0.5;
             area *= wet / o.span;
         }
         if area < 1e-8 {
@@ -273,6 +278,7 @@ impl FloodingNetwork {
                 && (outside
                     || (!self.deck_flow.blocked(i, p)
                         && p.z > c.base_z
+                        && (!turning || p.z < c.base_z + c.height + 1e-7)
                         && p.x >= c.x_start
                         && p.x <= c.x_end()
                         && (p.y - c.y_center).abs() <= c.breadth * 0.5 + 1e-7))
@@ -296,6 +302,8 @@ impl FloodingNetwork {
         let p = jet.landing();
         jet.impact_normal = if !outside && (p.z - c.base_z).abs() < 1e-5 {
             Vec3::z()
+        } else if turning && !outside && (p.z - c.base_z - c.height).abs() < 1e-5 {
+            -Vec3::z()
         } else if !outside && (p.dot(&normal) - level).abs() > 1e-5 {
             -direction
         } else {

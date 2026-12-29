@@ -2201,6 +2201,10 @@ impl ShipWorld {
             if net.local_heads {
                 mix(0x706f72743031);
             }
+            if net.large_angles {
+                mix(0x7475726e3031);
+                net.turning.hash_into(&mut mix);
+            }
             net.deck_flow.hash_into(&mut mix);
             for q in &net.momentum {
                 mix(q[0].to_bits());

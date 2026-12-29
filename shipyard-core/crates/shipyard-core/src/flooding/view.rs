@@ -1,6 +1,7 @@
 //! Геометрия для режима осмотра. Считываем готовый шаг решателя.
 //! На открытых гранях восстанавливаем общий профиль из объёмов и наклонов.
 mod crest;
+mod turning;
 use super::{Compartment, FloodingNetwork, Opening, Port, Vec3};
 
 #[derive(Debug, Clone, Copy)]
@@ -9,6 +10,7 @@ pub struct WaterVertex {
     pub normal: Vec3,
     /// Для объёма — глубина под зеркалом (стенка) либо высота над полом
     /// (зеркало); второй компонент — тип (0 стенка, 1 зеркало, 1.125 переход, 1.25 мелкая вода).
+    /// При больших углах 1.5 — глубина по нормали до ближайшей стенки.
     /// Для струи — путь вдоль потока и 2..3 поперёк него.
     /// Метка +4: палубная вода над пределами гидростатической оболочки.
     /// 8..9 — сток за борт, UV.x — относительный путь струи 0..1.
@@ -63,7 +65,7 @@ impl FloodingNetwork {
         let sheets = self.sheets();
         self.deck_flow.draw(&mut out, self.up);
         let pool = hold
-            .filter(|_| !self.deck_flow.active())
+            .filter(|_| !self.deck_flow.active() && !self.turning.active())
             .map(|(floor, up)| super::hold::Hold::new(self, floor, up));
         for (i, c) in self.compartments.iter().enumerate() {
             if c.water > 0. && !(weather && c.weather_deck) && !cut[i] && !self.deck_flow.contains(i) {
@@ -71,7 +73,9 @@ impl FloodingNetwork {
                 // В грузовом трюме показываем горизонтальное зеркало. Берём
                 // фактический запас ячейки и штатный расчёт уровня с мировой
                 // вертикалью. Инерционную нормаль решателя не перезаписываем.
-                if let Some((_, up)) =
+                if let Some(n) = self.turning.normal(i) {
+                    turning::draw(&mut out, c, n, self.surface(i).elevation);
+                } else if let Some((_, up)) =
                     hold.filter(|(floor, _)| !c.weather_deck && (c.base_z - floor).abs() < 1e-6)
                 {
                     if !pool.as_ref().is_some_and(|p| p.draw(i, c, &mut out)) {
@@ -115,7 +119,11 @@ impl FloodingNetwork {
                 } else {
                     j.draw(&mut out);
                 }
-            } else if self.wall_columns(o).is_none() {
+            } else if self.wall_columns(o).is_none()
+                && ![o.a, o.b]
+                    .iter()
+                    .any(|p| matches!(p,Port::Compartment(i) if self.turning.normal(*i).is_some()))
+            {
                 // У погружённого выреза вся струя уже под поверхностью.
                 if ![o.a, o.b]
                     .iter()
@@ -253,50 +261,9 @@ impl FloodingNetwork {
 }
 
 fn clip_cell(out: &mut Vec<WaterVertex>, c: &Compartment, up: Vec3, head: f64) {
-    let lo = Vec3::new(c.x_start, c.y_center - c.breadth * 0.5, c.base_z);
-    let hi = lo + Vec3::new(c.length, c.breadth, c.height);
-    let points: [Vec3; 8] = std::array::from_fn(|i| {
-        Vec3::from_fn(|k, _| if i & (1 << k) == 0 { lo[k] } else { hi[k] })
+    c.clipped_faces(up, head, |face, free| {
+        fan(out, face, up, head, c.base_z, if free { 1. } else { 0. });
     });
-    let depths = points.map(|v| head - up.dot(&v));
-    let mut lid = Vec::<Vec3>::with_capacity(6);
-    let mut face = Vec::with_capacity(5);
-    for ids in [
-        [0, 4, 6, 2],
-        [1, 3, 7, 5],
-        [0, 1, 5, 4],
-        [2, 6, 7, 3],
-        [0, 2, 3, 1],
-        [4, 5, 7, 6],
-    ] {
-        face.clear();
-        let mut a = ids[3];
-        for b in ids {
-            let (da, db) = (depths[a], depths[b]);
-            if (da >= 0.) != (db >= 0.) {
-                let p = points[a] + (points[b] - points[a]) * (da / (da - db));
-                face.push(p);
-                if !lid.iter().any(|q| (q - p).norm_squared() < 1e-22) {
-                    lid.push(p);
-                }
-            }
-            if db >= 0. {
-                face.push(points[b]);
-            }
-            a = b;
-        }
-        fan(out, &face, up, head, lo.z, 0.);
-    }
-    if lid.len() >= 3 {
-        let center = lid.iter().sum::<Vec3>() / lid.len() as f64;
-        let u = (lid[0] - center).normalize();
-        let v = up.normalize().cross(&u);
-        lid.sort_by(|p, q| {
-            let angle = |r: &Vec3| (r - center).dot(&v).atan2((r - center).dot(&u));
-            angle(p).total_cmp(&angle(q))
-        });
-        fan(out, &lid, up, head, lo.z, 1.);
-    }
 }
 
 pub(super) fn fan(

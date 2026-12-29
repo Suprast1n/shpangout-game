@@ -20,6 +20,12 @@ impl FloodingNetwork {
     /// Диагональ тензора воды на настиле помещения i относительно заданной
     /// точки в судовой СК, кг·м². Для обычного графа расчёт остаётся в мире.
     pub fn floor_inertia_at(&self, i: usize, origin: Vec3) -> Option<Vec3> {
+        if let Some(n) = self.turning.normal(i) {
+            return Some(
+                self.compartments[i].clipped_inertia(n, self.surface(i).elevation, origin)
+                    * self.rho,
+            );
+        }
         let f = &self.deck_flow;
         let mut inertia = Vec3::zeros();
         for k in f.patch(i)?.range() {
@@ -39,5 +45,25 @@ impl FloodingNetwork {
                 ) * m;
         }
         Some(inertia)
+    }
+}
+
+impl Floor {
+    /// Импульс и момент относительно начала координат, без плотности.
+    /// Летящие порции учитывает stop_floor при их посадке.
+    pub(in crate::flooding) fn departing(&self, i: usize) -> Option<(Vec3, Vec3, Vec3)> {
+        let patch = self.patch(i)?;
+        let mut angular = Vec3::zeros();
+        for k in patch.range() {
+            let w = self.water[k];
+            let t = &self.tiles[k];
+            let r = t.center + Vec3::z() * (0.5 * w.v / t.area);
+            angular += r.cross(&Vec3::new(w.p[0], w.p[1], 0.));
+        }
+        Some((
+            patch.centroid,
+            Vec3::new(patch.p[0], patch.p[1], 0.),
+            angular,
+        ))
     }
 }

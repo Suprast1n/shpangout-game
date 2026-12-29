@@ -368,6 +368,7 @@ impl FloodingNetwork {
             return events;
         }
 
+        self.advance_turning(dt);
         self.prepare_floor(dt);
         self.invalidate_surface_keys();
         self.advance_slosh(dt);
