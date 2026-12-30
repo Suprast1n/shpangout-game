@@ -570,6 +570,9 @@ pub struct FloodingNetwork {
     /// Двусторонняя реакция непроницаемых граней внутреннего настила.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub floor_reflection: bool,
+    /// Отражение потока нагружает сталь только в новых рецептах рейса.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub floor_strikes: bool,
     /// Встречные скачки на детальном настиле новых рейсов.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub floor_meeting: bool,
@@ -736,6 +739,7 @@ impl FloodingNetwork {
             impact_spray: false,
             stream_breakup: false,
             floor_reflection: false,
+            floor_strikes: false,
             floor_meeting: false,
             distributed_inertia: false,
             local_heads: false,
@@ -786,6 +790,7 @@ impl FloodingNetwork {
 
     pub(crate) fn clear_panels(&mut self) {
         self.panels.clear();
+        self.floor_strikes = false;
         self.bracing = Bracing::default();
     }
 

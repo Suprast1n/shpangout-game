@@ -301,7 +301,7 @@ impl Bracing {
                 m.force_n = 0.;
             }
             for link in links.iter() {
-                self.members[link.member].force_n += panels[link.panel].pressure_pa * link.area;
+                self.members[link.member].force_n += panels[link.panel].load_pa() * link.area;
             }
             let mut changed = false;
             for m in &mut self.members {

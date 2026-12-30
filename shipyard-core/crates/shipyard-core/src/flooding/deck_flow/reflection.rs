@@ -25,7 +25,7 @@ pub fn wall_depth(h: f64, un: f64, g: f64) -> f64 {
 
 impl FloodingNetwork {
     // Собственный гидростатический столб уже вычтен на остальных гранях.
-    // Возвращаем только изменение нормального импульса на единицу плотности.
+    // Возвращаем только приращение импульса / плотность и глубину у стены.
     pub(super) fn reflect(
         &mut self,
         h: f64,
@@ -34,15 +34,15 @@ impl FloodingNetwork {
         scale: f64,
         dt: f64,
         riser: bool,
-    ) -> f64 {
+    ) -> (f64, f64) {
         if un == 0. || h <= 0. {
-            return 0.;
+            return (0., h);
         }
         let star = wall_depth(h, un, g);
         let impulse = scale * (0.5 * g) * (star - h) * (star + h);
         let slot = if impulse < 0. { 2 } else { usize::from(riser) };
         self.wall_loads[slot] += self.rho * impulse.abs() / dt;
-        impulse
+        (impulse, star)
     }
 
     /// Суммы модулей добавок к нагрузке за тик, Н. Набег на стены и опоры,

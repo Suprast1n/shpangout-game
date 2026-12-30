@@ -20,6 +20,9 @@ var depth := PackedFloat64Array()
 func _init(sim) -> void:
 	ship = sim
 
+func drawing() -> String:
+	return blueprint()
+
 static func blueprint() -> String:
 	var h := Brace.design(2)
 	h.name = "Волна от переборки"
@@ -53,6 +56,8 @@ func start(moving: bool, opened: bool) -> bool:
 	if not ship.load_blueprint(blueprint(),243000.,1.1) or not ship.attach_build():
 		return false
 	var net: Dictionary = JSON.parse_string(JSON.parse_string(ship.trial_save()).recipe.flooding_json)
+	# В обоих вариантах изолируем вытеснение воды от удара по опорам.
+	net.erase("floor_strikes")
 	if not moving:
 		net.bracing.erase("local")
 	for i in net.compartments.size():

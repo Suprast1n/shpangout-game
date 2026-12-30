@@ -594,6 +594,7 @@ impl FloodingNetwork {
         }
 
         self.finish_manifolds(&manifolds, dt);
+        self.finish_strikes(dt);
         self.vent_cache.clear();
         self.edge_slosh(dt);
         // 5. Инварианты и события заполнения.

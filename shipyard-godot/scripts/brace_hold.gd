@@ -61,13 +61,13 @@ func _enclose(stage: Node3D) -> void:
 	_light(stage,Vector3(.69,2.1,.4),Color("ffe0aa"),1.52,true)
 	_light(stage,Vector3(.64,1.44,-1.94),Color("a7dbff"),.95,false)
 
-func _deck(stage: Node3D,length: float,base: float) -> void:
+func _deck(stage: Node3D,length: float,base: float,start:=0.) -> void:
 	light.floor_y = base
 	var floor_mesh := MeshInstance3D.new()
 	var deck := PlaneMesh.new()
 	deck.size = Vector2(length,6.)
 	floor_mesh.mesh = deck
-	deck.center_offset = Vector3(.5*length,base,0.)
+	deck.center_offset = Vector3(start+.5*length,base,0.)
 	light.floor_mat = ShaderMaterial.new()
 	light.floor_mat.shader = preload("res://shaders/inner_deck.gdshader")
 	light.floor_mat.set_shader_parameter("hold_floor",true)

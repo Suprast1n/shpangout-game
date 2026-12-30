@@ -2297,6 +2297,15 @@ impl ShipSim {
         GString::from(export::to_json(&report).as_str())
     }
 
+    /// Добавка от отражения на каждом листе, Па. Знак как у перепада в panel_sample.
+    #[func]
+    fn panel_strikes_pa(&self) -> PackedFloat64Array {
+        let Some(n) = self.world.as_ref().and_then(|w| w.flooding.as_ref()) else {
+            return PackedFloat64Array::new();
+        };
+        n.panels.iter().map(|p| p.strike_pa).collect()
+    }
+
     /// Перепад давления, набег, напряжение, полный и остаточный прогиб,
     /// щель рамы, раскрытие шва, действительные расходы и запасы воды. СИ.
     #[func]

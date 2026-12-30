@@ -1,15 +1,7 @@
-extends Control
+extends "res://scripts/paired_plot.gd"
 ## Прочерчиваем только измеренные точки. Вертикальная шкала графика в мм.
-const TEXT := Color("ecf2ee")
-const MUTED := Color("a3bdc9")
-const LINE := Color("294655")
-const SEA := Color("5bdece")
-const BRASS := Color("ffc479")
-const BLUE := Color("8fbaff")
-const CARD := Color("112936")
 const PICK := [0,3,4]
 const INK := [BRASS,SEA,BLUE]
-var lab
 var diff := PackedFloat64Array()
 var history := [PackedVector2Array(),PackedVector2Array(),PackedVector2Array()]
 var peak := Vector3.ZERO
@@ -33,19 +25,6 @@ func measure(reference,live) -> void:
 		if v>peak[i]:
 			peak[i] = v
 			when[i] = lab.ticks/120.
-
-func text(x: float,y: float,s: String,px:=16,tint:=TEXT,w:=-1.,align:=HORIZONTAL_ALIGNMENT_LEFT) -> void:
-	draw_string(get_theme_default_font(),Vector2(x,y),s,align,w,px,tint)
-
-func num(v: float,decimals:=2) -> String:
-	var value := ("%.*f"%[decimals,v]).replace(".",",")
-	return value.trim_prefix("-") if absf(v)<0.5*pow(10.,-decimals) else value
-
-func card(x: int,y: int,w: int,h: int) -> void:
-	var box := StyleBoxFlat.new()
-	box.bg_color = CARD
-	box.set_corner_radius_all(10)
-	draw_style_box(box,Rect2(x,y,w,h))
 
 func _draw() -> void:
 	text(32,32,"Ш П А Н Г О У Т      /      Ж И В У Ч Е С Т Ь",15,BRASS)

@@ -11,6 +11,7 @@ mod plume;
 mod ports;
 pub(super) mod reflection;
 mod storage;
+mod strike;
 pub(super) mod transport;
 
 const SPACING: f64 = 0.32;
@@ -115,6 +116,7 @@ pub(crate) struct Floor {
     tiles: Vec<Tile>,
     water: Vec<Water>,
     storage: storage::Columns,
+    strikes: strike::Faces,
     passages: Vec<usize>,
     gates: Vec<layout::Gate>,
     managed: Vec<bool>,
@@ -324,6 +326,9 @@ impl Floor {
                 }
             }
             f.tiles[i].near = [WALL; 4];
+        }
+        if net.floor_strikes && net.floor_reflection {
+            f.strikes = f.strike_faces(net);
         }
         f.collect(&net.compartments);
         f

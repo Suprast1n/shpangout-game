@@ -33,6 +33,42 @@ fn wall(a: f64, b: f64, l: f64, t: f64) -> FloodingNetwork {
 }
 
 pub(super) fn check(add: &mut impl FnMut(&'static str, &str, &'static str, f64, f64, f64)) {
+    // Независимая свёртка прямоугольного импульса с функцией Грина
+    // критически затухающей полосы. Середины 10000 интервалов.
+    let mut sample = SteelPanel::new(0, None, 0, 3., 0.6, 0.004);
+    let wave_number = 4.730040744862704_f64 / 0.6;
+    let mass = 7850. * 0.004 + RHO_SEAWATER / wave_number;
+    let omega = (210e9 * 0.004_f64.powi(3) / 12. * wave_number.powi(4) / mass).sqrt();
+    let pulse = 0.01;
+    let dt = pulse / 10000.;
+    let expected = |end: f64| {
+        (0..10000)
+            .map(|i| {
+                let t = end - dt * (f64::from(i) + 0.5);
+                8000. * omega.powi(2) * t * (-omega * t).exp() * dt
+            })
+            .sum::<f64>()
+    };
+    add(
+        "Удар",
+        "Конец импульса 10 мс",
+        "Па",
+        sample.respond_to_strike(8000., RHO_SEAWATER, pulse),
+        expected(pulse),
+        1e-4,
+    );
+    let mut tail = 0.;
+    for _ in 0..6 {
+        tail = sample.respond_to_strike(0., RHO_SEAWATER, 0.005);
+    }
+    add(
+        "Удар",
+        "Свободный отклик через 30 мс",
+        "Па",
+        tail,
+        expected(0.04),
+        1e-4,
+    );
     let mut n = wall(2.4, 1.2, 0.6, 0.004);
     n.step(1. / 120.);
     let p = &n.panels[0];

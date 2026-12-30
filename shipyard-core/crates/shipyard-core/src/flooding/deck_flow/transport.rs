@@ -110,7 +110,11 @@ impl Floor {
                         // Непроницаемая грань. Учитываем отражение набегающего потока.
                         let un = sign * u[axis];
                         if net.floor_reflection {
-                            delta[i].p[axis] -= sign * net.reflect(h, un, g, scale, full_dt, false);
+                            let (impulse, star) = net.reflect(h, un, g, scale, full_dt, false);
+                            delta[i].p[axis] -= sign * impulse;
+                            if net.floor_strikes && impulse != 0. {
+                                self.strike(net, (i, dir), h, star, impulse);
+                            }
                         } else if un > 0. {
                             delta[i].p[axis] -= sign * scale * h * un * (un + (g * h).sqrt());
                         }
@@ -146,10 +150,11 @@ impl Floor {
                     if net.floor_reflection && bed * dz > 0. {
                         if bed > 0. && l == 0. && wa.v > 0. && wa.p[axis] > 0. {
                             delta[a].p[axis] -=
-                                net.reflect(ha, wa.speed()[axis], g, scale, full_dt, true);
+                                net.reflect(ha, wa.speed()[axis], g, scale, full_dt, true).0;
                         } else if bed < 0. && r == 0. && wb.v > 0. && wb.p[axis] < 0. {
-                            delta[b].p[axis] +=
-                                net.reflect(hb, -wb.speed()[axis], g, scale, full_dt, true);
+                            delta[b].p[axis] += net
+                                .reflect(hb, -wb.speed()[axis], g, scale, full_dt, true)
+                                .0;
                         }
                     }
                     if l + r <= 0. {

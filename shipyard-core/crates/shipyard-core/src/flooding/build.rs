@@ -546,6 +546,7 @@ impl FloodingNetwork {
         net.weather_flow = net.compartments.iter().any(|c| c.weather_deck);
         net.current_feedback |= net.weather_flow;
         net.weather_front = net.weather_flow;
+        net.floor_strikes = net.floor_reflection && !net.panels.is_empty();
         // Сплошной плот без внутренних пустот не требует гидравлической сети.
         if !(hull.block_hull && net.compartments.is_empty()) {
             net.validate()?;

@@ -8,6 +8,14 @@ const SETTLE_S: f64 = 2.5;
 const FRAME_CLEARANCE: f64 = 0.003;
 const SEAM_CLEARANCE: f64 = 0.006;
 
+// Память первой формы изгиба. В сохранении воспроизводится по рецепту рейса.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Strike {
+    pub(super) impulse_ns: f64,
+    pressure_pa: f64,
+    rate: f64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SteelPanel {
     /// Индексы проёмов шва и связанной с ним непроницаемой двери.
@@ -27,6 +35,11 @@ pub struct SteelPanel {
     pub pressure_pa: f64,
     #[serde(skip)]
     pub contact_pa: f64,
+    #[serde(skip)]
+    pub(super) strike: Strike,
+    /// Давление отражения после отклика полосы, приложенное в этом такте.
+    #[serde(skip)]
+    pub strike_pa: f64,
     #[serde(skip)]
     pub bow_m: f64,
     #[serde(skip)]
@@ -55,10 +68,38 @@ impl SteelPanel {
             peak_set_m: 0.,
             pressure_pa: 0.,
             contact_pa: 0.,
+            strike: Strike::default(),
+            strike_pa: 0.,
             bow_m: 0.,
             support_m: 0.,
             stress_pa: 0.,
         }
+    }
+
+    /// Перепад и динамическая добавка, действующие на лист и опоры.
+    pub fn load_pa(&self) -> f64 {
+        self.pressure_pa + self.strike_pa
+    }
+
+    /// Эквивалентное давление изгиба при постоянной добавке q за dt.
+    /// Первая форма заделанной полосы с присоединённой массой воды с одной стороны.
+    pub fn respond_to_strike(&mut self, q: f64, rho: f64, dt: f64) -> f64 {
+        let s = &mut self.strike;
+        if q == 0. && s.pressure_pa == 0. && s.rate == 0. {
+            return 0.;
+        }
+        let steel = Material::STEEL;
+        let k = 4.730040744862704 / self.pitch_m;
+        let mass = steel.density * self.gauge_m + rho / k;
+        let rigidity = steel.young * self.gauge_m.powi(3) / 12.;
+        let omega = k * k * (rigidity / mass).sqrt();
+        // Точное решение x″ + 2ωx′ + ω²x = ω²q при постоянной правой части.
+        let e = (-omega * dt).exp();
+        let y = s.pressure_pa - q;
+        let z = s.rate + omega * y;
+        s.pressure_pa = q + (y + dt * z) * e;
+        s.rate = (s.rate - dt * omega * z) * e;
+        s.pressure_pa
     }
 
     /// Эквивалентная ширина раскрытия шва. Остаточное раскрытие не убывает.
@@ -79,18 +120,18 @@ impl SteelPanel {
         let k = 32. * steel.young * t.powi(3) / l.powi(4);
         let limit = 2. * steel.yield_strength * (t / l).powi(2);
         let hardening = 0.5 * k;
-        let trial = pressure - hardening * self.set_m;
+        self.pressure_pa = pressure;
+        let load = self.load_pa();
+        let trial = load - hardening * self.set_m;
         let excess = trial - trial.clamp(-limit, limit);
         let cap = 0.05 * l;
         self.set_m =
             (self.set_m + excess / hardening * (-(-dt / SETTLE_S).exp_m1())).clamp(-cap, cap);
         self.peak_set_m = self.peak_set_m.max(self.set_m.abs());
-        // Короткий набег влияет только на упругий отклик. Его амплитуда
-        // ещё не сверена с измерениями, поэтому он не рвёт соединение.
-        self.pressure_pa = pressure;
+        // Контакт при опрокидывании по-прежнему только упругий (ADR-0078).
         self.contact_pa = contact;
-        self.stress_pa = pressure * l * l / (2. * t * t);
-        self.bow_m = self.set_m + (pressure + contact) / k + self.support_m;
+        self.stress_pa = load * l * l / (2. * t * t);
+        self.bow_m = self.set_m + (load + contact) / k + self.support_m;
     }
 }
 
@@ -147,6 +188,11 @@ impl FloodingNetwork {
     pub(crate) fn hash_panels(&self, mut mix: impl FnMut(u64)) {
         self.bracing.hash(&mut mix);
         for p in &self.panels {
+            if self.floor_strikes {
+                mix(0x737472696b6531);
+                mix(p.strike.pressure_pa.to_bits());
+                mix(p.strike.rate.to_bits());
+            }
             mix(0x666c65783031);
             mix(p.seam as u64);
             mix(p.door.map_or(u64::MAX, |i| i as u64));
@@ -231,12 +277,33 @@ impl FloodingNetwork {
         )
     }
 
+    // Подшаги переноса уже завершились. Следующий расчёт опор и швов
+    // получит этот отклик один раз, до перераспределения нагрузки.
+    pub(super) fn finish_strikes(&mut self, dt: f64) {
+        if !self.floor_strikes {
+            return;
+        }
+        for p in &mut self.panels {
+            let o = &self.openings[p.seam];
+            let area = o.area / o.span * p.height_m;
+            let impulse = std::mem::take(&mut p.strike.impulse_ns);
+            if area > 0. {
+                p.respond_to_strike(impulse / (dt * area), self.rho, dt);
+            }
+        }
+    }
+
     pub(super) fn advance_panels(&mut self, dt: f64) {
         if self.panels.is_empty() {
             return;
         }
         for i in 0..self.panels.len() {
             let (pressure, hit) = self.panel_load(&self.panels[i], dt);
+            self.panels[i].strike_pa = if self.floor_strikes {
+                self.panels[i].strike.pressure_pa
+            } else {
+                0.
+            };
             self.panels[i].support_m = 0.;
             self.panels[i].pressure_pa = pressure;
             self.panels[i].contact_pa = hit;
