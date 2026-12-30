@@ -87,6 +87,7 @@ fn main() {
     rollover::check(&mut add);
     flex::check(&mut add);
     flex::check_build(&mut add);
+    flex::check_braces(&mut add);
     if std::env::args().any(|a| a == "--deck-front") {
         return report(&cases);
     }

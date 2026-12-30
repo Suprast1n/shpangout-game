@@ -16,6 +16,8 @@ mod bilge;
 mod manifold;
 pub use bilge::{bilge_flow, steam_per_m3, Bilge};
 pub use manifold::{air_suction, suction_head, Intake};
+mod bracing;
+pub use bracing::{Brace, Bracing};
 mod build;
 mod doors;
 mod flex;
@@ -612,6 +614,9 @@ pub struct FloodingNetwork {
     /// Местный изгиб стальных стен. В старых схемах состав пуст.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub panels: Vec<SteelPanel>,
+    /// Старые записи не содержат податливых опор.
+    #[serde(default, skip_serializing_if = "Bracing::is_empty")]
+    pub bracing: Bracing,
     pub pumps: Vec<Pump>,
     /// Доступная электрическая мощность на насосы, Вт.
     pub power_budget_w: f64,
@@ -743,6 +748,7 @@ impl FloodingNetwork {
             openings: Vec::new(),
             bulkheads: Vec::new(),
             panels: Vec::new(),
+            bracing: Bracing::default(),
             pumps: Vec::new(),
             power_budget_w: 50_000.0,
             rho: RHO_SEAWATER,
@@ -761,8 +767,13 @@ impl FloodingNetwork {
 
     /// При удалении всех проёмов исчезают также их индексы в модели стен.
     pub(crate) fn clear_openings(&mut self) {
-        self.panels.clear();
+        self.clear_panels();
         self.openings.clear();
+    }
+
+    pub(crate) fn clear_panels(&mut self) {
+        self.panels.clear();
+        self.bracing = Bracing::default();
     }
 
     pub fn add_opening(&mut self, o: Opening) -> usize {
@@ -1033,6 +1044,7 @@ impl FloodingNetwork {
             }
         }
         self.validate_panels()?;
+        self.bracing.validate(self)?;
         for b in &self.bulkheads {
             if b.a >= n || b.b >= n || b.a == b.b {
                 return Err(CoreError::Invalid(

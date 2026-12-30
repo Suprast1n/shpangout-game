@@ -1584,6 +1584,29 @@ func _update_hud() -> void:
 	if ship.is_broken() and not _debris_built:
 		_build_debris_nodes()
 
+## Номер детали совпадает с верфью. Сравниваем нагрузку с пределом её профиля.
+static func brace_summary(members: Array) -> String:
+	var broken := 0
+	var peak := 0.
+	var critical: Dictionary = {}
+	for m in members:
+		if m.failed_at!=null:
+			broken += 1
+			continue
+		var share := absf(m.force_n)/float(m.capacity_n)
+		if share>peak:
+			peak = share
+			critical = m
+	var lines := ""
+	if broken:
+		lines += "\n[color=#FF8986]Вышло из строя опор переборок %d из %d[/color]"%[broken,members.size()]
+	if peak>=0.01:
+		var color := "#FFAD65" if peak>=0.8 else "#95D8ED"
+		var kind := "Стойка" if critical.post else "Балка"
+		lines += "\n[color=%s]%s №%d · %.1f из %.1f кН · прогиб %.1f мм[/color]"%[
+			color,kind,critical.id,absf(critical.force_n)*0.001,critical.capacity_n*0.001,absf(critical.bow_m)*1000.]
+	return lines
+
 func _update_dcc(s: Dictionary) -> void:
 	var f = JSON.parse_string(ship.flooding_report())
 	if typeof(f) != TYPE_DICTIONARY:
@@ -1604,7 +1627,7 @@ func _update_dcc(s: Dictionary) -> void:
 		txt += "[color=#95D8ED]Центр воды: X %+.2f · Y %+.2f · Z %.2f м · %s[/color]\n" % [cg[0], cg[1], cg[2], side]
 	txt += "ΔGM (свободные поверхности): −%.3f м\n" % f.get("free_surface_loss_gm_m", 0.0)
 	txt += "Насосы: %d вкл · электричество %.2f кВт·ч" % [f.get("pumps_on", 0), f.get("power_used_kwh", 0.0)]
-	summary.text = txt
+	summary.text = txt + brace_summary(JSON.parse_string(ship.brace_report()))
 
 	var comps: Array = f.get("compartments", [])
 	flood_plan.update_cells(comps,f.get("openings",[]))

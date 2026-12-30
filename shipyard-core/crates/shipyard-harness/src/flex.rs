@@ -171,3 +171,122 @@ pub(super) fn check_build(add: &mut impl FnMut(&'static str, &str, &'static str,
         1e-10,
     );
 }
+
+/// Три стойки поперёк четырёхметровой стены. Изгиб от воды и передача
+/// нагрузки при выпадении средней. Эталоны вручную по двум полкам и стенке.
+pub(super) fn check_braces(add: &mut impl FnMut(&'static str, &str, &'static str, f64, f64, f64)) {
+    use shipyard_core::geometry::{Block, Component, Hull, Part, Stock, Tool, Workbench};
+    let mut h = Hull::barge("Реакции", 10., 4., 3., 5);
+    h.parts.push(Part {
+        kind: Tool::Wall,
+        material: Stock::Steel,
+        a: [0., -2., 0.],
+        b: [0., 2., 3.],
+        gauge_mm: Some(8.),
+    });
+    let blocks = (0..3)
+        .map(|i| Block {
+            id: i as u32 + 1,
+            kind: Component::Webframe,
+            material: Stock::Steel,
+            at: [-6, 100 * i - 108, 0],
+            size: [12, 16, 300],
+            axes: if i == 1 { [3, 2, -1] } else { [3, 1, 2] },
+            gauge_mm: if i == 1 { 2 } else { 8 },
+            tip: [0; 2],
+            door_gap_mm: 0,
+            colors: std::array::from_fn(|_| "83949f".into()),
+            glow: [false; 6],
+            name: "Стойка".into(),
+            active: true,
+            limit: 90.,
+            coal_pct: None,
+            decor_profile: None,
+            drive: None,
+        })
+        .collect();
+    h.workbench = Some(Workbench {
+        blocks,
+        bounds: [1200, 600, 400],
+        step_cm: 1,
+        links: vec![],
+        spans: vec![],
+    });
+    let trial = |depth: f64| {
+        let mut n = FloodingNetwork::from_design(&h, 0.).unwrap();
+        for c in &mut n.compartments {
+            if c.x_start >= 0. {
+                c.water = c.length * c.breadth * depth;
+            }
+        }
+        n.step(1. / 120.);
+        n
+    };
+    let n = trial(0.8);
+    let b = &n.bracing.members;
+    let force = RHO_SEAWATER * GRAVITY * 0.8 * 0.8 / 2.;
+    let i = 2. * (0.16 * 0.002_f64.powi(3) / 12. + 0.16 * 0.002 * 0.059_f64.powi(2))
+        + 0.002 * 0.116_f64.powi(3) / 12.;
+    let q = force / 3.;
+    let buckle = std::f64::consts::PI.powi(2) * 210e9 * 0.43 / (12. * 0.91) * (2_f64 / 79.).powi(2);
+    let z_pl = 2. * (0.008 * 0.06 * 0.03 * 2. + 0.144 * 0.004 * 0.002);
+    add(
+        "Опора",
+        "Реакция с полосы шириной 1 м",
+        "Н",
+        b[1].force_n,
+        force,
+        1e-8,
+    );
+    add(
+        "Опора",
+        "Момент инерции двутавра",
+        "м⁴",
+        b[1].inertia,
+        i,
+        1e-15,
+    );
+    add(
+        "Опора",
+        "Стрела изгиба",
+        "м",
+        b[1].deflection_m(),
+        5. * q * 81. / (384. * 210e9 * i),
+        1e-12,
+    );
+    add(
+        "Опора",
+        "Предельная сила по полке",
+        "Н",
+        b[1].capacity_n(),
+        buckle * i / 0.06 * 8. / 3.,
+        1e-7,
+    );
+    add(
+        "Опора",
+        "Предельная сила по шарниру",
+        "Н",
+        b[0].capacity_n(),
+        250e6 * z_pl * 8. / 3.,
+        1e-7,
+    );
+    let n = trial(1.4);
+    let expected = RHO_SEAWATER * GRAVITY * 1.4 * 1.4 / 2.;
+    let b = &n.bracing.members;
+    add(
+        "Опора",
+        "Передача соседу после отказа",
+        "Н",
+        b[0].force_n,
+        1.5 * expected,
+        1e-8,
+    );
+    add(
+        "Опора",
+        "Доля наружных кромок по балансу",
+        "Н",
+        4. * expected - b.iter().map(|m| m.force_n).sum::<f64>(),
+        expected,
+        1e-8,
+    );
+}

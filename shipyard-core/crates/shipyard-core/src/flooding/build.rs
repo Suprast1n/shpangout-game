@@ -175,7 +175,8 @@ impl FloodingNetwork {
         net.current_feedback = net.shallow_water || net.flow_floor.is_some();
         geometry.retain(|p| p.a[2] <= hull.depth() && p.b[2] >= hull.min_y());
         let parts = &geometry;
-        let supports = hull.wall_layouts(parts);
+        let mut supports = hull.wall_layouts(parts);
+        net.bracing = super::Bracing::compile(hull, parts, &mut supports)?;
         let points = hull
             .frames
             .iter()
@@ -716,6 +717,9 @@ impl FloodingNetwork {
             seam.span = 0.008;
             seam.patch_factor = 0.;
             let k = self.add_opening(seam);
+            if let Some(slot) = layout.frame_slot {
+                self.bracing.bind(slot, self.panels.len());
+            }
             self.panels.push(super::SteelPanel::new(
                 k,
                 door,

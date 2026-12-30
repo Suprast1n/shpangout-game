@@ -48,7 +48,7 @@ func reset() -> void:
 func enter_editor(json: String, path: String) -> Error:
 	var result := get_tree().change_scene_to_file(EDITOR)
 	if result == OK:
-		new_project = path.is_empty()
+		new_project = path.is_empty() and json.is_empty()
 		blueprint = json
 		project_path = path
 		section_image.clear()

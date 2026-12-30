@@ -22,6 +22,13 @@ pub struct WallLayout {
     pub beams: usize,
     pub assumed: bool,
     pub limited: bool,
+    /// Индексы профилей верфи и координаты неподвижных кромок и рам.
+    #[serde(skip)]
+    pub(crate) members: Vec<usize>,
+    #[serde(skip)]
+    pub(crate) fixed: Vec<f64>,
+    #[serde(skip)]
+    pub(crate) frame_slot: Option<usize>,
 }
 
 impl WallLayout {
@@ -97,7 +104,14 @@ impl Hull {
                 let inside = |x: f64| x > start + EPS && x < end - EPS;
                 let mut cuts = vec![start, end];
                 let mut beams = vec![];
-                for b in self.workbench.iter().flat_map(|bench| &bench.blocks) {
+                let mut fixed = vec![start, end];
+                let mut members = vec![];
+                for (i, b) in self
+                    .workbench
+                    .iter()
+                    .flat_map(|bench| &bench.blocks)
+                    .enumerate()
+                {
                     if !matches!(
                         b.kind,
                         Component::Pillar
@@ -124,6 +138,7 @@ impl Hull {
                         {
                             if b.at[2] <= bottom && b.end()[2] >= top {
                                 cuts.push(x);
+                                members.push(i);
                             }
                         }
                     }
@@ -134,6 +149,7 @@ impl Hull {
                         && z[u] >= end - EPS
                     {
                         beams.push(level);
+                        members.push(i);
                     }
                 }
                 sort_unique(&mut cuts);
@@ -171,11 +187,13 @@ impl Hull {
                     }
                     for (x, spans) in runs {
                         if continuous(spans, lo, hi) {
+                            fixed.push(x);
                             cuts.push(x);
                         }
                     }
                     sort_unique(&mut cuts);
                 }
+                sort_unique(&mut fixed);
                 let ribs = cuts.len().saturating_sub(2 + posts);
                 sort_unique(&mut beams);
                 let count = beams.len();
@@ -212,6 +230,9 @@ impl Hull {
                     .collect();
                 Some(WallLayout {
                     bays,
+                    members,
+                    fixed,
+                    frame_slot: None,
                     ribs,
                     posts,
                     beams: count,

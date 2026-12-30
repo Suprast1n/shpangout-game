@@ -30,6 +30,8 @@ pub struct SteelPanel {
     #[serde(skip)]
     pub bow_m: f64,
     #[serde(skip)]
+    pub support_m: f64,
+    #[serde(skip)]
     pub stress_pa: f64,
 }
 
@@ -54,6 +56,7 @@ impl SteelPanel {
             pressure_pa: 0.,
             contact_pa: 0.,
             bow_m: 0.,
+            support_m: 0.,
             stress_pa: 0.,
         }
     }
@@ -87,7 +90,7 @@ impl SteelPanel {
         self.pressure_pa = pressure;
         self.contact_pa = contact;
         self.stress_pa = pressure * l * l / (2. * t * t);
-        self.bow_m = self.set_m + (pressure + contact) / k;
+        self.bow_m = self.set_m + (pressure + contact) / k + self.support_m;
     }
 }
 
@@ -142,6 +145,7 @@ impl FloodingNetwork {
     }
 
     pub(crate) fn hash_panels(&self, mut mix: impl FnMut(u64)) {
+        self.bracing.hash(&mut mix);
         for p in &self.panels {
             mix(0x666c65783031);
             mix(p.seam as u64);
@@ -228,10 +232,25 @@ impl FloodingNetwork {
     }
 
     pub(super) fn advance_panels(&mut self, dt: f64) {
+        if self.panels.is_empty() {
+            return;
+        }
         for i in 0..self.panels.len() {
             let (pressure, hit) = self.panel_load(&self.panels[i], dt);
+            self.panels[i].support_m = 0.;
+            self.panels[i].pressure_pa = pressure;
+            self.panels[i].contact_pa = hit;
+        }
+        // Сначала распределяем один и тот же снимок давления по всему набору.
+        self.bracing.resolve(
+            &mut self.panels,
+            &self.openings,
+            self.time,
+            &mut self.history,
+        );
+        for i in 0..self.panels.len() {
             let p = &mut self.panels[i];
-            p.advance(pressure, hit, dt);
+            p.advance(p.pressure_pa, p.contact_pa, dt);
             let (door, jam) = (p.door, p.jam());
             let o = &mut self.openings[p.seam];
             let gap = p.seam_gap().min(o.span);

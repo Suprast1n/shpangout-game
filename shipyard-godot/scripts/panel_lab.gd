@@ -41,6 +41,9 @@ func _ready() -> void:
 	_label(Label.new(),"Две одинаковые баржи    /    Сталь 4 мм    /    В начале опыта по 19,2 м³ воды",34,80,900,17,Color("a9c1cf"))
 	_label(clock,"",866,38,151,27,Color("f1eee5"))
 	clock.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	var braces := Button.new()
+	_button(braces,"Опоры под нагрузкой",620,36,232)
+	braces.pressed.connect(func():get_tree().change_scene_to_file("res://scenes/brace_lab.tscn"))
 	var back := Button.new()
 	_button(back,"Назад",1045,36,123)
 	back.pressed.connect(func():get_tree().change_scene_to_file("res://scenes/breach_lab.tscn"))

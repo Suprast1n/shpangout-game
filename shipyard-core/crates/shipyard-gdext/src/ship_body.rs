@@ -2234,6 +2234,28 @@ impl ShipSim {
             .map_or_else(PackedFloat64Array::new, |v| PackedFloat64Array::from(&v[..]))
     }
 
+    /// Нагрузка, предел и прогиб прямых опор из действующей сети затопления.
+    #[func]
+    fn brace_report(&self) -> GString {
+        let Some(n) = self.world.as_ref().and_then(|w| w.flooding.as_ref()) else {
+            return "[]".into();
+        };
+        let report: Vec<_> = n
+            .bracing
+            .members
+            .iter()
+            .map(|m| {
+                serde_json::json!({
+                    "id": m.id, "axis": m.axis, "post": m.post, "at": m.at,
+                    "force_n": m.force_n, "capacity_n": m.capacity_n(), "bow_m": m.deflection_m(),
+                    "local": m.local_nm.is_some(), "failed_at": m.failed_at,
+                    "failure_force_n": m.failure_force_n
+                })
+            })
+            .collect();
+        GString::from(export::to_json(&report).as_str())
+    }
+
     /// Перепад давления, набег, напряжение, полный и остаточный прогиб,
     /// щель рамы, раскрытие шва, действительные расходы и запасы воды. СИ.
     #[func]
