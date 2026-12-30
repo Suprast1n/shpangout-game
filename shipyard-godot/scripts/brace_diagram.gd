@@ -15,6 +15,9 @@ var selected := 4
 var members := []
 var panel := PackedFloat64Array()
 var litres := 0.
+var capacity_delta := 0.
+var displacement := 0.
+var inside := false
 
 func _ready() -> void:
 	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
@@ -49,7 +52,7 @@ func _draw() -> void:
 	for m in members:
 		if m.failed_at==null:
 			intact += 1
-	_label(22,36,"Стойка №5    /    %d мм"%mm,22)
+	_label(22,36,"Стойка №5   ·   %d мм"%mm,20)
 	_label(289,35,"В работе   %d из 9"%intact,17,LIVE if intact==9 else LOSS,252,HORIZONTAL_ALIGNMENT_RIGHT)
 	_rule(54)
 	_label(22,80,"Нагрузка, кН",15,MUTED)
@@ -84,9 +87,14 @@ func _draw() -> void:
 	var force := absf(m.failure_force_n if bad else m.force_n)*0.001
 	_label(22,358,("При отказе   " if bad else "Сейчас   ")+_num(force,2)+" кН     /     Предел   "+_num(m.capacity_n*0.001,2)+" кН",16,MUTED)
 	_rule(377)
-	_label(22,405,"Вода за стеной",15,MUTED)
-	_label(238,405,"Щель двери",15,MUTED)
-	_label(412,405,"Шов у двери",15,MUTED)
-	_label(22,438,_num(litres,1)+" л",23,LOSS if litres>0. else LIVE)
-	_label(238,438,_num(1000.*panel[5],2)+" мм",20)
-	_label(412,438,_num(1000.*panel[6],2)+" мм",20)
+	_label(20,405,"Вода в трюме",15,MUTED)
+	_label(20,438,_num(litres,1)+" л",20,LOSS if litres>0. else LIVE)
+	_label(160,405,"Δ вместимости",15,MUTED)
+	var change := _num(capacity_delta if absf(capacity_delta)>=0.05 else 0.,1)
+	_label(160,438,change+" л",20,LIMIT)
+	_label(312,405,"Щель двери",15,MUTED)
+	_label(312,438,_num(1000.*panel[5],2)+" мм",18)
+	_label(444,405,"Шов",15,MUTED)
+	_label(444,438,_num(1000.*panel[6],2)+" мм",18)
+	if inside:
+		_label(234,35,"Прогиб "+_num(displacement)+" мм",16,LIMIT)

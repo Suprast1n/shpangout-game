@@ -103,12 +103,17 @@ struct Wall {
     height: [f64; 2],
     members: Vec<usize>,
     panels: Vec<usize>,
+    #[serde(skip)]
+    accepted: Option<skin::Shape>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Bracing {
     pub members: Vec<Brace>,
     walls: Vec<Wall>,
+    /// Старые записи сохраняют прежнюю вместимость и ход испытания.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) coupled: bool,
     /// Коэффициенты влияния постоянны между отказами.
     #[serde(skip)]
     links: Option<Vec<transfer::Link>>,
@@ -157,8 +162,10 @@ impl Bracing {
                 height: [p.a[2], p.b[2]],
                 members,
                 panels: Vec::new(),
+                accepted: None,
             });
         }
+        data.coupled = !data.walls.is_empty();
         Ok(data)
     }
 
@@ -227,6 +234,14 @@ impl Bracing {
     }
 
     pub(super) fn hash(&self, mix: &mut impl FnMut(u64)) {
+        if self.coupled {
+            mix(0x736b696e3031);
+            for w in &self.walls {
+                if let Some(s) = &w.accepted {
+                    s.hash(mix);
+                }
+            }
+        }
         for m in &self.members {
             mix(0x627261636531);
             mix(m.id as u64);

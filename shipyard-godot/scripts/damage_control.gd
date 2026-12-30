@@ -190,6 +190,7 @@ func _ready() -> void:
 	hull.add_child(wall_skin)
 	var loft = hull.get_node_or_null("LoftMembers")
 	wall_skin.setup(ship,design,blocks,loft.walls if loft else null)
+	onboard.wall_skin = wall_skin
 	summary.get_parent().add_child(flood_plan)
 	flood_plan.leak_requested.connect(func(index,area,z):
 		if _flood_breach(index,area,z)<0:
@@ -1974,6 +1975,8 @@ func _load_weak_demo() -> void:
 	blocks.hide()
 	wall_skin.hide()
 	wall_skin.sheets.clear()
+	wall_skin.replaced_profiles.clear()
+	wall_skin.fixed_walls = null
 	for layer in wall_skin.get_children():
 		layer.queue_free()
 	flood_plan.cells.clear()

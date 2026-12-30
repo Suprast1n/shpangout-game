@@ -2234,6 +2234,20 @@ impl ShipSim {
             .map_or_else(PackedFloat64Array::new, |v| PackedFloat64Array::from(&v[..]))
     }
 
+    /// Изменение вместимости по соседним помещениям, м³. Вода не добавляется.
+    #[func]
+    fn wall_volume_shifts(&self) -> PackedFloat64Array {
+        let Some(n) = self.world.as_ref().and_then(|w| w.flooding.as_ref()) else {
+            return PackedFloat64Array::new();
+        };
+        let shifts: Vec<_> = n
+            .compartments
+            .iter()
+            .map(|c| c.volume() - c.plan_area() * c.height)
+            .collect();
+        PackedFloat64Array::from(shifts.as_slice())
+    }
+
     /// Разметка переборок и дверей строится один раз при загрузке.
     #[func]
     fn wall_skin_layout(&self) -> GString {

@@ -24,8 +24,18 @@ impl Compartment {
     }
 
     pub(super) fn surface_for(&self, up: Vec3, fill: f64) -> WaterSurface {
-        let center = self.center();
-        let size = Vec3::new(self.length, self.breadth, self.height);
+        if let Some(l) = &self.layers {
+            return l.surface(up, fill);
+        }
+        Self::rect_surface(
+            self.center(),
+            Vec3::new(self.length, self.breadth, self.height),
+            up,
+            fill,
+        )
+    }
+
+    pub(super) fn rect_surface(center: Vec3, size: Vec3, up: Vec3, fill: f64) -> WaterSurface {
         let span = size.component_mul(&up).abs();
         let mid = up.dot(&center);
         let half = span.sum() * 0.5;
@@ -73,6 +83,9 @@ impl Compartment {
     }
 
     pub(super) fn below(&self, up: Vec3, sill: f64) -> f64 {
+        if let Some(l) = &self.layers {
+            return l.below(up, sill);
+        }
         let span = Vec3::new(self.length, self.breadth, self.height)
             .component_mul(&up)
             .abs();
@@ -84,7 +97,7 @@ impl Compartment {
 
 // Доля единичного куба под плоскостью и первые моменты. Включение-исключение
 // по вершинам симплекса. Почти параллельные оси исключаем для устойчивости.
-struct Clip {
+pub(super) struct Clip {
     span: Vec3,
     n: i32,
     denom: f64,
@@ -94,7 +107,7 @@ struct Clip {
 }
 
 impl Clip {
-    fn new(span: Vec3) -> Self {
+    pub(super) fn new(span: Vec3) -> Self {
         let mut clip = Self {
             span,
             n: 0,
@@ -168,7 +181,7 @@ impl Clip {
         (lo + hi) * 0.5
     }
 
-    fn volume(&self, h: f64) -> f64 {
+    pub(super) fn volume(&self, h: f64) -> f64 {
         // Поиск уровня использует только объём. Сохраняем тот же порядок
         // операций, а первый момент считаем один раз после двоичного поиска.
         match self.n {

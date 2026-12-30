@@ -1,8 +1,10 @@
-//! Восстановление формы для кадра. Только чтение последнего шага.
+//! Общая форма листа для гидравлики, кадра и контакта с игроком.
 //! Плоскость листа задаётся координатами (u,z), смещение по его нормали.
 use super::{Wall, EPS};
 use crate::flooding::{FloodingNetwork, Opening, Port, Vec3};
 use serde::Serialize;
+mod edge;
+mod volume;
 
 #[derive(Debug, Serialize)]
 pub struct SkinDoor {
@@ -43,7 +45,7 @@ impl Wall {
 
 // Координата живой опоры и её прогиб посередине длины. У неподвижных
 // кромок смещение нулевое. Выбывшая стойка изгибается вместе с листом.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Line(f64, f64);
 
 fn interval(lines: &[Line], x: f64) -> (usize, f64) {
@@ -65,7 +67,8 @@ fn fixed(t: f64) -> f64 {
     16. * (t * (1. - t)).powi(2)
 }
 
-struct Shape {
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Shape {
     x: Vec<Line>,
     z: Vec<Line>,
     plate: Vec<f64>,
@@ -119,6 +122,19 @@ impl Shape {
             }
         }
         Self { x, z, plate, seams }
+    }
+
+    pub(super) fn hash(&self, mix: &mut impl FnMut(u64)) {
+        for row in [&self.x, &self.z] {
+            mix(row.len() as u64);
+            for line in row {
+                mix(line.0.to_bits());
+                mix(line.1.to_bits());
+            }
+        }
+        for d in &self.plate {
+            mix(d.to_bits());
+        }
     }
 
     fn offset(&self, u: f64, z: f64) -> f64 {
@@ -192,7 +208,13 @@ impl FloodingNetwork {
         if w.panels.is_empty() || self.panels.is_empty() {
             return Vec::new();
         }
-        let shape = Shape::new(self, w);
+        let fallback;
+        let shape = if let Some(s) = &w.accepted {
+            s
+        } else {
+            fallback = Shape::new(self, w);
+            &fallback
+        };
         let [cols, rows] = w.size();
         let [a, b] = w.width();
         let [lo, hi] = w.height;
@@ -225,7 +247,13 @@ impl FloodingNetwork {
             if !matched {
                 return None;
             }
-            let shape = Shape::new(self, w);
+            let fallback;
+            let shape = if let Some(s) = &w.accepted {
+                s
+            } else {
+                fallback = Shape::new(self, w);
+                &fallback
+            };
             Some((w.axis, shape.offset(lip[1 - w.axis], lip.z)))
         })
     }

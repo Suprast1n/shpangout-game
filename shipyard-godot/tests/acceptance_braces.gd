@@ -3,6 +3,7 @@ extends Node
 const Lab := preload("res://scenes/brace_lab.tscn")
 const ControlRoom := preload("res://scripts/damage_control.gd")
 const RATE := 120
+const Walk := preload("res://scripts/onboard_walk.gd")
 var ok := true
 
 func check(result: bool, label: String) -> void:
@@ -34,12 +35,20 @@ func run() -> void:
 	var passed := 0
 	var shared := 0.
 	var previous_force := 0.
+	var contact := StaticBody3D.new()
+	contact.collision_layer = Walk.WALK_LAYER
+	add_child(contact)
+	var error_volume := 0.
 	for tick in range(1,30*RATE+1):
 		if tick>1:
 			lab.advance(1)
 		for j in 2:
 			var budget: PackedFloat64Array = lab.trials[j].ship.flood_balance()
 			received[j] += budget[1]-budget[2]-budget[3]
+			var delta := 0.
+			for v in lab.trials[j].ship.wall_volume_shifts():
+				delta += v
+			error_volume = maxf(error_volume,absf(delta))
 			residual = maxf(residual,absf(received[j]-budget[4]))
 		if tick<8*RATE:
 			var m: Array = JSON.parse_string(right.brace_report())
@@ -63,8 +72,18 @@ func run() -> void:
 				lab.view.pressed.emit()
 				check(lab.holds.size()==2 and lab.ticks==tick,"Два трюма в тот же момент")
 			lab.refresh()
+			if tick==5*RATE:
+				lab.holds[1].skin.bind_walk(contact)
+				await check_passage(lab,false)
 			if tick==12*RATE:
+				var skin = lab.holds[1].skin
+				skin.sync_walk(false,Vector3(10.,1.,0.))
+				check(skin.sheets[0].contact_tick==5*RATE,"Вдали от игрока контакт не перестраивается")
+				skin.sync_walk(false,Vector3(.4,1.,0.))
+				check(skin.sheets[0].contact_tick==tick,"При подходе на паузе контакт обновился")
+				await check_passage(lab,true)
 				check_view(lab)
+				contact.queue_free()
 				lab.view.pressed.emit()
 				check(lab.holds.is_empty() and lab.ticks==tick,"Возврат к графикам без перемотки")
 			check(hash_before==right.state_hash(),"Смена вида и чтение показаний не влияют на расчёт")
@@ -72,6 +91,8 @@ func run() -> void:
 	print("TIMES ",first," leak ",passed," ratio ",shared," balance ",residual)
 	check(first[0]>0 and first[1]>first[0] and passed>first[1],"Каскад предшествует течи")
 	check(shared>1.45 and shared<1.55,"Передача половины соседнего пролёта")
+	print("CAPACITY residual ",error_volume)
+	check(error_volume<1e-10,"Вместимость убывает и прибавляется попарно на каждом шаге")
 	check(residual<1e-8,"Сохранение объёма с пробоиной и течами")
 	check(lab.plots[0].litres==0. and lab.plots[1].litres>0.,"Вода за переборкой только при отказе")
 	check(lab.plots[0].panel[5]==0. and lab.plots[1].panel[5]>0. and lab.plots[1].panel[6]>0.,"Щель и нижний шов")
@@ -86,6 +107,12 @@ func run() -> void:
 	check(right.load_trial(before),"Загрузка между двумя отказами")
 	right.advance_ticks(25*RATE)
 	check(right.state_hash()==expected,"Тот же каскад при продолжении")
+	var net: Dictionary = JSON.parse_string(JSON.parse_string(right.trial_save()).recipe.flooding_json)
+	var door := int(net.panels[lab.trials[1].door_panel].door)
+	right.order_opening(door,true,0.)
+	right.advance_ticks(1)
+	var jammed: PackedFloat64Array = right.panel_sample(lab.trials[1].door_panel)
+	check(jammed[5]>0. and jammed[13]==0.,"Перекошенную дверь не удалось открыть приказом")
 	var event := InputEventMouseButton.new()
 	event.button_index = MOUSE_BUTTON_LEFT
 	event.pressed = true
@@ -107,6 +134,11 @@ func run() -> void:
 		right.advance_ticks(600)
 		print("OLD HASH ",right.state_hash())
 		check(right.state_hash()==OS.get_environment("BRACE_HASH"),"Продолжение старой записи")
+	var prior := OS.get_environment("BRACE_RIGID")
+	if not prior.is_empty():
+		check(right.load_trial(FileAccess.get_file_as_string(prior)),"Сохранение до изменения вместимости")
+		right.advance_ticks(18*RATE)
+		check(right.state_hash()=="5e03c9e71d4c1406","Сохранённый опыт c3f934c совпал на тридцатой секунде")
 	lab.gauge.select(1)
 	lab.gauge.item_selected.emit(1)
 	lab.yard.pressed.emit()
@@ -118,6 +150,35 @@ func run() -> void:
 	await launch_from_yard(tree)
 	print("BRACES PASS ",ok)
 	get_tree().quit(0 if ok else 1)
+
+func check_passage(lab, bent: bool) -> void:
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var space := get_viewport().world_3d.direct_space_state
+	var capsule := CapsuleShape3D.new()
+	capsule.height = Walk.HEIGHT
+	capsule.radius = Walk.RADIUS
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = capsule
+	query.collision_mask = Walk.WALK_LAYER
+	for x in [.35,-.30]:
+		query.transform = Transform3D(Basis(),Vector3(x,.89,0.))
+		check(space.intersect_shape(query,1).is_empty()==(bent if x<0. else not bent),"Проход у стойки при X = %.2f м"%x)
+	var view = lab.plots[1]
+	var start := Vector3(.8,1.5,0.)
+	var end := Vector3(-.8,1.5,0.)
+	var front := space.intersect_ray(PhysicsRayQueryParameters3D.create(start,end,Walk.WALK_LAYER))
+	var back := space.intersect_ray(PhysicsRayQueryParameters3D.create(end,start,Walk.WALK_LAYER))
+	if front.is_empty() or back.is_empty():
+		check(false,"У стойки есть контакт с двух сторон")
+		return
+	var mid: float = .5*(front.position.x+back.position.x)
+	print("SPACE ",lab.ticks," lost L ",-view.capacity_delta," skin mm ",view.displacement," contact m ",mid)
+	check(absf(mid*1000.-view.displacement)<5. and absf(front.position.x-back.position.x-.12)<.001,"Положение профиля с точностью 5 мм и сохранение толщины")
+	if bent:
+		check(view.capacity_delta<-400. and view.litres>0.,"Изменение вместимости и приток показаны отдельно")
+	else:
+		check(view.capacity_delta<0. and view.litres==0.,"До течи трюм сужается и остаётся сухим")
 
 func check_view(lab) -> void:
 	var depth := []
@@ -182,6 +243,8 @@ func launch_from_yard(tree: SceneTree) -> void:
 	ship.advance_ticks(1200)
 	game._update_hud()
 	game.wall_skin.refresh()
+	game.onboard._build()
+	check(game.wall_skin.sheets[0].contacts.size()==3 and game.wall_skin.replaced_profiles.size()==9,"Спуск привязал контакт листа, закрытой двери и набора")
 	check(game.wall_skin.sheets.size()==1 and game.wall_skin.last==ship.tick() and not game.blocks.meshes["profile5"].visible,"После спуска профили перенесены на подвижный лист")
 	print("DESIGN HUD ",game.summary.text)
 	check(game.summary.text.contains("Стойка №5") and game.summary.text.contains("прогиб"),"Показания в консоли построенного судна")

@@ -31,6 +31,7 @@ var deck_candidates: Array[AABB] = []
 var profiled_decks: Array = []
 var profiled_meshes: Array = []
 var fitted_walls: Mesh
+var wall_skin
 var preferred_deck := -1
 var _choose_deck_for_entry := false
 const DeckSurface := preload("res://scripts/deck_surface.gd")
@@ -134,8 +135,12 @@ func _box(body: StaticBody3D, lo: Vector3, hi: Vector3) -> void:
 func _build() -> void:
 	_built = true
 	var fixed := _body(self)
-	if fitted_walls:
-		var wall_shape:=fitted_walls.create_trimesh_shape()
+	var walls := fitted_walls
+	if wall_skin and not wall_skin.sheets.is_empty():
+		wall_skin.bind_walk(fixed)
+		walls = wall_skin.fixed_walls
+	if walls:
+		var wall_shape:=walls.create_trimesh_shape()
 		if wall_shape:
 			wall_shape.backface_collision=true
 			_shape(fixed,wall_shape)
@@ -191,6 +196,8 @@ func _build() -> void:
 			_shape(fixed,deck_shape)
 			deck_low=minf(deck_low,mesh.get_aabb().position.y)
 	for p in _parts:
+		if wall_skin and wall_skin.replaced_profiles.has(int(p.id)):
+			continue
 		var low: Vector3i = Grid.xyz(p.at)
 		var size: Vector3i = Grid.xyz(p.size)
 		var high := low + size
@@ -294,6 +301,8 @@ func request_start(chosen_deck := false) -> void:
 		return
 	if not _built:
 		_build()
+	elif wall_skin:
+		wall_skin.sync_walk(true)
 	_set_capsule(false)
 	pose.reset()
 	view.position.y=EYE
@@ -538,6 +547,8 @@ func _space_to_stand() -> bool:
 
 
 func _physics_process(delta: float) -> void:
+	if wall_skin and (active or start_ticks>0):
+		wall_skin.sync_walk(start_ticks>0,actor.position)
 	if start_ticks > 0:
 		start_ticks -= 1
 		if start_ticks == 0 and not _spawn():

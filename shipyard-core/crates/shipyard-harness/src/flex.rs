@@ -270,6 +270,29 @@ pub(super) fn check_braces(add: &mut impl FnMut(&'static str, &str, &'static str
         250e6 * z_pl * 8. / 3.,
         1e-7,
     );
+    // Интеграл формы заделанной полосы равен 8/15. Для шарнирной
+    // балки средний прогиб составляет 16/25 от наибольшего.
+    let plate = q / (32. * 210e9 * 0.008_f64.powi(3));
+    let swept = 12. * plate * (8_f64 / 15.).powi(2)
+        + 3. * (16. / 25.) * b.iter().map(|m| m.deflection_m()).sum::<f64>();
+    for (name, side) in [("Прирост вместимости", 1.), ("Убыль вместимости", -1.)]
+    {
+        let change: f64 = n
+            .compartments
+            .iter()
+            .filter(|c| c.center().x * side > 0.)
+            .map(|c| c.volume() - c.plan_area() * c.height)
+            .sum();
+        add("Прогиб", name, "м³", change, swept * side, 1e-10);
+    }
+    add(
+        "Прогиб",
+        "Вода при смещении закрытой стены",
+        "м³",
+        n.total_water(),
+        5. * 4. * 0.8,
+        1e-10,
+    );
     let n = trial(1.4);
     let expected = RHO_SEAWATER * GRAVITY * 1.4 * 1.4 / 2.;
     let b = &n.bracing.members;

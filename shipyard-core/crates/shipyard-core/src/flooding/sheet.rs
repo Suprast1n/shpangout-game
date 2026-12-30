@@ -135,7 +135,12 @@ impl FloodingNetwork {
                 let a = samples[root(&mut parent, 4 * i + k)];
                 *z = if a.dry { 0. } else { a.sum / a.count as f64 };
             }
-            let mean = c.water / c.plan_area();
+            // У подвижной стенки глубину задаёт изменившаяся вместимость.
+            let mean = if c.layers.is_some() {
+                c.level() - c.base_z
+            } else {
+                c.water / c.plan_area()
+            };
             let rim = s.corners.iter().sum::<f64>() * 0.25;
             // При обычном наклоне хватает четырёх треугольников.
             // Если вершина вышла за пределы трюма, расширяем её до

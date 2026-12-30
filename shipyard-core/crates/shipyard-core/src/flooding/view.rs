@@ -91,6 +91,9 @@ impl FloodingNetwork {
                         self.surface(i).elevation,
                     );
                 }
+                if c.layers.is_some() {
+                    self.fit_water_edge(i, c, start, &mut out);
+                }
                 if c.weather_deck {
                     for v in &mut out[start..] {
                         v.uv[1] += 4.;

@@ -6,7 +6,7 @@
 //! напор с учётом подпора воздуха: `Δh = (z_a + p_a/ρg) − (z_b + p_b/ρg)`.
 //!
 //! MVP-упрощения (осознанные, зафиксированы в docs/physics_notes.md):
-//! * отсек — прямоугольный «ящик» (площадь плана постоянна по высоте);
+//! * прямоугольная форма уточняется по высоте у податливых переборок;
 //! * отверстие — точечное на отметке z, частично погружённое отверстие
 //!   интегрируется по высоте в Фазе 4;
 //! * уровень моря один на судно (волновой профиль по длине — Фаза 4).
@@ -34,6 +34,7 @@ mod hydraulics;
 mod impact;
 mod jet;
 pub use jet::WaterJet;
+mod layers;
 mod layout;
 mod overflow;
 mod profile;
@@ -100,6 +101,9 @@ pub struct Compartment {
     /// Ячейка настила за пределами расчётной обшивки.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub weather_deck: bool,
+    /// Геометрия после прогиба. При повторе выводится заново из нагрузки.
+    #[serde(skip)]
+    layers: Option<Box<layers::Layers>>,
 }
 
 impl Compartment {
@@ -126,6 +130,7 @@ impl Compartment {
             y_center: 0.,
             full_reported: false,
             weather_deck: false,
+            layers: None,
         }
     }
 
@@ -189,12 +194,17 @@ impl Compartment {
 
     #[inline]
     pub fn volume(&self) -> f64 {
-        self.plan_area() * self.height
+        self.layers
+            .as_ref()
+            .map_or_else(|| self.plan_area() * self.height, |l| l.capacity)
     }
 
     /// Уровень воды в отсеке (корабельная Z), м.
     #[inline]
     pub fn level(&self) -> f64 {
+        if let Some(l) = &self.layers {
+            return l.level(self.water);
+        }
         self.base_z + self.water / self.plan_area().max(1e-12)
     }
 
@@ -244,6 +254,9 @@ impl Compartment {
     /// Вода выше отметки отверстия, м³ (доступна для перетекания).
     #[inline]
     pub fn water_above(&self, z: f64) -> f64 {
+        if let Some(l) = &self.layers {
+            return (self.water - l.below(Vec3::z(), z)).max(0.);
+        }
         ((self.level() - z).max(0.0) * self.plan_area()).min(self.water)
     }
 }

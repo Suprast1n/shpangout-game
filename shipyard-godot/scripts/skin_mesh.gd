@@ -6,6 +6,8 @@ const EDGE := Color("94a8a1")
 const BRASS := Color("c69450")
 var st := SurfaceTool.new()
 var count := 0
+var spacing := 0.085
+var max_edge_squared := 0.025
 
 func _init() -> void:
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -22,8 +24,8 @@ func tri(a: Vector3,b: Vector3,c: Vector3,ink: Color) -> void:
 	count += 1
 
 func grid(base: Vector3,u: Vector3,v: Vector3,ink: Color) -> void:
-	var nx := clampi(ceili(u.length()/0.085),1,256)
-	var ny := clampi(ceili(v.length()/0.085),1,256)
+	var nx := clampi(ceili(u.length()/spacing),1,256)
+	var ny := clampi(ceili(v.length()/spacing),1,256)
 	var dx := u/nx
 	var dy := v/ny
 	for i in nx:
@@ -49,7 +51,7 @@ func split(a: Vector3,b: Vector3,c: Vector3,depth:=0) -> void:
 	var ab := a.distance_squared_to(b)
 	var bc := b.distance_squared_to(c)
 	var ca := c.distance_squared_to(a)
-	if maxf(ab,maxf(bc,ca))<0.025 or depth>=14:
+	if maxf(ab,maxf(bc,ca))<max_edge_squared or depth>=14:
 		tri(a,b,c,STEEL)
 		return
 	if bc>=ab and bc>=ca:

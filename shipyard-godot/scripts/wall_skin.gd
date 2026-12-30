@@ -3,7 +3,10 @@ extends Node3D
 const Builder = preload("res://scripts/skin_mesh.gd")
 const Grid = preload("res://scripts/bench/chunks.gd")
 const STEEL := preload("res://shaders/bent_steel.gdshader")
+const Contact = preload("res://scripts/wall_contact.gd")
 var sheets := []
+var replaced_profiles := {}
+var fixed_walls: Mesh
 var last := -1
 var ship
 
@@ -27,6 +30,9 @@ func setup(sim,design: Dictionary,chunks,original: MeshInstance3D=null) -> void:
 		root.name = "Wall%d"%w.slot
 		add_child(root)
 		var plate := Builder.new()
+		w.faces = PackedVector3Array()
+		w.holes = []
+		w.profiles = []
 		if original and original.mesh:
 			var keep := PackedVector3Array()
 			var tr := root.transform.affine_inverse()
@@ -37,11 +43,12 @@ func setup(sim,design: Dictionary,chunks,original: MeshInstance3D=null) -> void:
 				var mid := (a+b+c)/3.
 				if maxf(absf(a.z),maxf(absf(b.z),absf(c.z)))<0.0001 and mid.x>=w.width[0] and mid.x<=w.width[1] and mid.y>=w.height[0] and mid.y<=w.height[1]:
 					plate.split(a,b,c)
+					w.faces.append_array(PackedVector3Array([a,b,c]))
 				else:
 					keep.append_array(triangles.slice(i,i+3))
 			triangles = keep
 		else:
-			var holes := []
+			var holes: Array = w.holes
 			for p in design.get("parts",[]):
 				var axis := int(w.axis)
 				if p.kind in ["door","window"] and is_equal_approx(p.a[axis],w.at) and is_equal_approx(p.b[axis],w.at):
@@ -76,9 +83,15 @@ func setup(sim,design: Dictionary,chunks,original: MeshInstance3D=null) -> void:
 				var p: Vector3 = root.transform.affine_inverse()*(Grid.pos(Vector3(strip[0]))*0.05)
 				var q: Vector3 = root.transform.affine_inverse()*(Grid.pos(Vector3(strip[1]))*0.05)
 				braces.box(p.min(q),p.max(q),Color(block.colors[0]).darkened(0.35))
+			if not strips.is_empty():
+				var inv := root.transform.affine_inverse()
+				var start: Vector3 = inv*Grid.pos(Vector3(low))
+				var end: Vector3 = inv*Grid.pos(Vector3(low+Grid.xyz(block.size)))
+				w.profiles.append(AABB(start.min(end),(end-start).abs()))
 			var key := "profile%d"%id
 			if chunks.meshes.has(key) and not strips.is_empty():
 				chunks.meshes[key].hide()
+				replaced_profiles[id] = true
 		for door in w.doors:
 			braces.jamb(door.frame)
 			if door.component!=null:
@@ -90,15 +103,15 @@ func setup(sim,design: Dictionary,chunks,original: MeshInstance3D=null) -> void:
 			var node := _attach(root,leaf,mat)
 			doors.append({"panel":int(door.panel),"node":node,"frame":door.frame,"mat":mat})
 		_attach(root,braces,base)
-		sheets.append({"slot":int(w.slot),"image":buffer,"texture":texture,"doors":doors,"root":root})
+		sheets.append({"slot":int(w.slot),"image":buffer,"texture":texture,"doors":doors,"root":root,"layout":w,"contacts":[],"contact_tick":-1,"data":PackedFloat32Array()})
 	if original and original.mesh and not sheets.is_empty():
-		# В исходной сетке остаются все прочие стены. Коллизия уже собрана.
+		# Все прочие стены остаются в неподвижной сетке и в её коллизии.
 		original.hide()
 		if not triangles.is_empty():
 			var rest := Builder.new()
 			for i in range(0,triangles.size(),3):
 				rest.tri(triangles[i],triangles[i+1],triangles[i+2],Builder.STEEL)
-			_attach(self,rest,original.material_override)
+			fixed_walls = _attach(self,rest,original.material_override).mesh
 	refresh()
 
 func _attach(parent: Node3D,builder: Builder,mat: Material) -> MeshInstance3D:
@@ -121,6 +134,7 @@ func refresh(interval:=1) -> void:
 		var data: PackedFloat32Array = ship.wall_skin_pixels(sheet.slot)
 		if data.size()!=image.get_width()*image.get_height()*2:
 			continue
+		sheet.data = data
 		image.set_data(image.get_width(),image.get_height(),false,Image.FORMAT_RGF,data.to_byte_array())
 		sheet.texture.update(image)
 		for d in sheet.doors:
@@ -129,3 +143,39 @@ func refresh(interval:=1) -> void:
 			if values.size()==14:
 				d.node.visible = values[13]==0.
 				d.mat.set_shader_parameter("leaf",Vector3(frame[2],frame[3],values[5]))
+
+func bind_walk(body: StaticBody3D) -> void:
+	for sheet in sheets:
+		for piece in sheet.root.get_children():
+			if not piece.mesh:
+				continue
+			var frame := []
+			for door in sheet.doors:
+				if door.node==piece:
+					frame = door.frame
+			var contact := Contact.new()
+			contact.setup(body,piece,sheet.layout,frame)
+			sheet.contacts.append(contact)
+	sync_walk(true)
+
+func sync_walk(force:=false, near:=Vector3.INF) -> void:
+	if sheets.is_empty():
+		return
+	var paused: bool = not ship.can_process()
+	refresh(1 if force or paused else 2)
+	for sheet in sheets:
+		if sheet.data.is_empty():
+			continue
+		# При обходе на паузе часы стоят. Игрок может подойти к листу,
+		# для которого раньше пропустили дальнее обновление контакта.
+		var age: int = last-sheet.contact_tick
+		if not force and age>=0 and age<(1 if paused else 4):
+			continue
+		if near.is_finite() and not force:
+			var local: Vector3 = sheet.root.transform.affine_inverse()*near
+			var w: Dictionary = sheet.layout
+			if absf(local.z)>4. or local.x<w.width[0]-4. or local.x>w.width[1]+4. or local.y<w.height[0]-4. or local.y>w.height[1]+4.:
+				continue
+		sheet.contact_tick = last
+		for contact in sheet.contacts:
+			contact.update(sheet.data)

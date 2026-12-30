@@ -223,3 +223,107 @@ fn render_seam_uses_actual_opening_and_flow_without_another_force() {
     assert_eq!(back.len(), 1);
     assert!(back[0].velocity.x > 0.);
 }
+
+fn deflect(n: &mut FloodingNetwork, m: f64) {
+    for p in &mut n.panels {
+        p.bow_m = m;
+    }
+    n.refresh_surfaces();
+    n.update_wall_volumes();
+}
+
+#[test]
+fn displaced_capacity_is_paired_and_the_wet_part_changes_head_and_moment() {
+    use crate::hydrostatics::Vec3;
+    let mut n = wall(vec![post(1, 0, 8)]);
+    for c in &mut n.compartments {
+        c.water = 0.5 * c.volume();
+    }
+    let initial = n.total_water();
+    let mut moved = 0.;
+    let mut signed = 0.;
+    deflect(&mut n, 0.12);
+    for (i, c) in n.compartments.iter().enumerate() {
+        let v = c.volume() - c.plan_area() * c.height;
+        signed += v;
+        moved += v.max(0.);
+        if v.abs() < 1e-12 {
+            continue;
+        }
+        let s = n.surface(i);
+        assert!((c.level() - s.elevation).abs() < 1e-10);
+        assert!((s.elevation - 1.5) * v < 0.);
+        assert!((s.centroid.x - c.center().x).abs() > 1e-4);
+        for up in [
+            Vec3::z(),
+            Vec3::new(-0.02, 0.4, 1.).normalize(),
+            -Vec3::z(),
+            Vec3::y(),
+        ] {
+            let wet = c.water_surface(up);
+            assert!((c.below(up, wet.elevation) - c.water).abs() < 1e-8);
+            assert!(wet.centroid.iter().all(|v| v.is_finite()));
+        }
+    }
+    assert!(signed.abs() < 1e-11);
+    assert!((moved - 4. * 3. * 0.12 * (8_f64 / 15.).powi(2)).abs() < 1e-10);
+    assert_eq!(n.total_water(), initial);
+    let volumes: Vec<_> = n.compartments.iter().map(|c| c.volume()).collect();
+    deflect(&mut n, -0.12);
+    for (c, v) in n.compartments.iter().zip(volumes) {
+        assert!((c.volume() + v - 2. * c.plan_area() * c.height).abs() < 1e-10);
+    }
+    deflect(&mut n, 0.);
+    assert!(n.compartments.iter().all(|c| c.layers.is_none()));
+    assert_eq!(n.total_water(), initial);
+}
+
+#[test]
+fn trapped_water_stops_wall_without_overwriting_water_or_rendering_a_false_gap() {
+    let mut n = wall(vec![post(1, 0, 8)]);
+    for c in &mut n.compartments {
+        c.water = c.volume();
+    }
+    let water = n.total_water();
+    deflect(&mut n, 0.1);
+    assert!(n.skin_pixels(0).iter().all(|v| *v == 0.));
+    assert_eq!(n.total_water(), water);
+    assert!(n.compartments.iter().all(|c| c.free_volume() == 0.));
+    for c in &mut n.compartments {
+        c.water *= 0.7;
+    }
+    deflect(&mut n, 0.1);
+    let shape = n.skin_pixels(0);
+    assert!(shape.iter().any(|v| v.abs() > 0.09));
+    for c in &mut n.compartments {
+        c.water = c.volume();
+    }
+    deflect(&mut n, 0.);
+    assert_eq!(shape, n.skin_pixels(0));
+    assert!(n.compartments.iter().all(|c| c.water <= c.volume()));
+}
+
+#[test]
+fn wet_edge_follows_the_bowed_wall_from_either_side() {
+    let mut n = wall(vec![post(1, 0, 8)]);
+    for sign in [-1., 1.] {
+        for c in &mut n.compartments {
+            c.water = if c.center().x * sign > 0. {
+                0.5 * c.plan_area() * c.height
+            } else {
+                0.
+            };
+        }
+        deflect(&mut n, 0.1 * sign);
+        let mesh = n.water_triangles();
+        let displacement = mesh
+            .iter()
+            .filter(|v| v.uv[1] == 1.)
+            .map(|v| -sign * v.position.x)
+            .fold(0., f64::max);
+        assert!(
+            (displacement - 0.1).abs() < 0.002,
+            "смещение {displacement}"
+        );
+    }
+}

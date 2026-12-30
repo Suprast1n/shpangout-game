@@ -199,18 +199,29 @@ func refresh() -> void:
 		plot.members = JSON.parse_string(trial.ship.brace_report())
 		plot.panel = trial.ship.panel_sample(trial.door_panel)
 		plot.litres = trial.behind_m3()*1000.
+		plot.capacity_delta = 0.
+		var changes: PackedFloat64Array = trial.ship.wall_volume_shifts()
+		for room in trial.receivers:
+			plot.capacity_delta += changes[room]*1000.
 		if plot.members.size()!=9 or plot.panel.size()!=14:
 			_fail("Нет данных об опорах или дверной раме.")
 			return
 		plot.queue_redraw()
-		if not holds.is_empty():
+		plot.inside = not holds.is_empty()
+		if plot.inside:
 			holds[i].refresh()
+			var field: Image = holds[i].skin.sheets[0].image
+			plot.displacement = field.get_pixel(field.get_width()>>1,field.get_height()>>1).r*1000.
 	var right: Array = plots[1].members
 	note.text = "Обе пробоины открыты. Сравните нагрузку на среднюю стойку и её соседей."
 	if right[4].failed_at!=null:
 		note.text = "Стойка №5 выбыла. Часть нагрузки перешла на №4 и №6, пролёт у двери увеличился."
 	if right[3].failed_at!=null and right[5].failed_at!=null:
 		note.text = "Соседние стойки тоже отказали. Теперь нагрузку принимают №3 и №7. Следите за дверью и швом."
+	if not holds.is_empty():
+		note.text = "Прогиб измерен у стойки №5. Знак минус у вместимости показывает, сколько места в отсеке занял металл."
+		if plots[1].litres>0.:
+			note.text = "Лист выгнулся в трюм. За дверью растёт уровень воды, а вместимость отсека уменьшается."
 
 func _process(delta: float) -> void:
 	if not running:
