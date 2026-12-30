@@ -64,14 +64,20 @@ func record() -> void:
 		else:
 			await capture(255,5.,1.)
 			await capture(465,5.0,2.4)
-		if filming:
-			for tick in range(1070,1215,5):
-				await capture(tick,5.,1.0)
+		# На шаге 1215 вода уже вытекает обратно (ADR-0072). Даже без
+		# записи ролика показываем фронт второй волны, который оставляет рябь.
+		var impact := false
+		for tick in range(1070,1215,5 if filming else 30):
+			await capture(tick,5.,1.)
+			var hit: Vector4 = ship.flood_impacts_at(trial.inside.breaches.projections)[0]
+			impact = impact or (hit.w>0. and not trial.inside.hold.echoes.is_empty())
+		check(impact,"Вторая струя оставила рябь до заделки")
 		await capture(1215,5.,1.)
+		check(ship.opening_sample(opening)[0]<0.,"На спаде второй волны поток направлен наружу")
 		var volume: float = ship.flood_volume_m3()
 		check(ship.order_patch(opening,0.,0.),"Заделка без ожидания")
 		await capture(1217,5.,1.)
-		check(ship.flood_impacts()[0].w==0.0 and not trial.inside.hold.echoes.is_empty(),"Струя исчезла, возмущение ещё есть")
+		check(ship.opening_sample(opening)[0]==0. and ship.flood_impacts()[0].w==0.0 and not trial.inside.hold.echoes.is_empty(),"Пластырь прекратил поток, рябь ещё видна")
 		if filming:
 			for tick in range(1224,1621,9):
 				await capture(tick,5.,1.0+0.22*smoothstep(1300.,1560.,tick))
