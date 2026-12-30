@@ -2234,6 +2234,23 @@ impl ShipSim {
             .map_or_else(PackedFloat64Array::new, |v| PackedFloat64Array::from(&v[..]))
     }
 
+    /// Разметка переборок и дверей строится один раз при загрузке.
+    #[func]
+    fn wall_skin_layout(&self) -> GString {
+        let Some(n) = self.world.as_ref().and_then(|w| w.flooding.as_ref()) else {
+            return "[]".into();
+        };
+        GString::from(export::to_json(&n.skin_layout()).as_str())
+    }
+
+    #[func]
+    fn wall_skin_pixels(&self, slot: i64) -> PackedFloat32Array {
+        let Some(n) = self.world.as_ref().and_then(|w| w.flooding.as_ref()) else {
+            return PackedFloat32Array::new();
+        };
+        PackedFloat32Array::from(n.skin_pixels(slot as usize).as_slice())
+    }
+
     /// Нагрузка, предел и прогиб прямых опор из действующей сети затопления.
     #[func]
     fn brace_report(&self) -> GString {

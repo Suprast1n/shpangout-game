@@ -17,7 +17,7 @@ mod manifold;
 pub use bilge::{bilge_flow, steam_per_m3, Bilge};
 pub use manifold::{air_suction, suction_head, Intake};
 mod bracing;
-pub use bracing::{Brace, Bracing};
+pub use bracing::{Brace, Bracing, SkinLayout};
 mod build;
 mod doors;
 mod flex;

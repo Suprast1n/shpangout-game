@@ -59,8 +59,15 @@ func run() -> void:
 			before = right.trial_save()
 		if tick in [5*RATE,12*RATE,30*RATE]:
 			var hash_before: String = right.state_hash()
+			if tick==5*RATE:
+				lab.view.pressed.emit()
+				check(lab.holds.size()==2 and lab.ticks==tick,"Два трюма в тот же момент")
 			lab.refresh()
-			check(hash_before==right.state_hash(),"Схема только читает расчёт")
+			if tick==12*RATE:
+				check_view(lab)
+				lab.view.pressed.emit()
+				check(lab.holds.is_empty() and lab.ticks==tick,"Возврат к графикам без перемотки")
+			check(hash_before==right.state_hash(),"Смена вида и чтение показаний не влияют на расчёт")
 			print("AT ",tick," water L ",lab.plots[0].litres," ",lab.plots[1].litres," loads ",lab.plots[1].members.map(func(m):return snappedf(m.force_n,0.01)))
 	print("TIMES ",first," leak ",passed," ratio ",shared," balance ",residual)
 	check(first[0]>0 and first[1]>first[0] and passed>first[1],"Каскад предшествует течи")
@@ -112,6 +119,39 @@ func run() -> void:
 	print("BRACES PASS ",ok)
 	get_tree().quit(0 if ok else 1)
 
+func check_view(lab) -> void:
+	var depth := []
+	for i in 2:
+		var hold = lab.holds[i]
+		var sheet: Dictionary = hold.skin.sheets[0]
+		var data: Image = sheet.image
+		var point := data.get_pixel(data.get_width()>>1,data.get_height()>>1)
+		var gap := data.get_pixel(roundi(0.55*(data.get_width()-1)),0).g
+		var door: Dictionary = sheet.doors[0]
+		var leaf: Vector3 = door.mat.get_shader_parameter("leaf")
+		check(hold.water.mesh!=null and door.node.visible and hold.skin.last==lab.ticks,"Лист, закрытая дверь и вода в одном кадре")
+		check(is_equal_approx(leaf.z,lab.plots[i].panel[5]) and is_equal_approx(gap,lab.plots[i].panel[6]),"Щели у порога и в шве в масштабе 1:1")
+		depth.append(point.r)
+	print("BOW m ",depth)
+	check(depth[1]>depth[0] and depth[0]>0.,"Лист выгнулся в сторону приёмного отсека")
+	var camera: Camera3D = lab.holds[0].camera
+	var old := camera.transform
+	var at: Vector2 = lab.holds[1].get_global_rect().get_center()
+	var motion := InputEventMouseMotion.new()
+	motion.position = at
+	get_viewport().push_input(motion,true)
+	for pressed in [true,false]:
+		var click := InputEventMouseButton.new()
+		click.pressed = pressed
+		click.position = at
+		click.button_index = MOUSE_BUTTON_LEFT
+		get_viewport().push_input(click,true)
+	# Сравниваем направление взгляда с центром порога и со старым ракурсом.
+	var sill := Vector3(0.,0.2,-0.3)
+	var before := -old.basis.z.dot(old.origin.direction_to(sill))
+	var after := -camera.basis.z.dot(camera.position.direction_to(sill))
+	check(lab.low and camera.transform==lab.holds[1].camera.transform and camera.position.y<old.origin.y and after>before and after>0.97,"Обе камеры перешли к порогу")
+
 func launch_from_yard(tree: SceneTree) -> void:
 	var editor = tree.current_scene
 	for i in 3:
@@ -141,5 +181,7 @@ func launch_from_yard(tree: SceneTree) -> void:
 			break
 	ship.advance_ticks(1200)
 	game._update_hud()
+	game.wall_skin.refresh()
+	check(game.wall_skin.sheets.size()==1 and game.wall_skin.last==ship.tick() and not game.blocks.meshes["profile5"].visible,"После спуска профили перенесены на подвижный лист")
 	print("DESIGN HUD ",game.summary.text)
 	check(game.summary.text.contains("Стойка №5") and game.summary.text.contains("прогиб"),"Показания в консоли построенного судна")

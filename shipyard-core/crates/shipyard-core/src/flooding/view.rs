@@ -114,11 +114,24 @@ impl FloodingNetwork {
                 if let Some(distance) = sea.as_ref().filter(|_| j.outside) {
                     j.meet_sea(distance);
                 }
-                if let Some(strip) = crest::Strip::new(self, o, j) {
+                if o.span > 0.
+                    && (o.kind == super::OpeningKind::BulkheadRupture
+                        || (o.area >= o.span * o.span
+                            && self.openings[index].has_door_seal()
+                            && self.skin_lip(index, j.lip).is_some()))
+                {
+                    j.draw_slot(&mut out, Some(o.area / o.span));
+                } else if let Some(strip) = crest::Strip::new(self, o, j) {
                     crests.push(strip);
                 } else {
                     j.draw(&mut out);
                 }
+            } else if matches!(
+                o.kind,
+                super::OpeningKind::BulkheadRupture | super::OpeningKind::Door
+            ) && self.skin_lip(index, self.opening_center(o)).is_some()
+            {
+                // Под водой нет воздушного участка струи.
             } else if self.wall_columns(o).is_none()
                 && ![o.a, o.b]
                     .iter()

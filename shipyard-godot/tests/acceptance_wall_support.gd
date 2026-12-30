@@ -77,6 +77,36 @@ func trial(label: String, pitch: float, gauge: float) -> PackedFloat64Array:
 	check(replay.ok and replay.ticks_compared==3600,"Повтор "+label)
 	return sample
 
+func mesh_area(mesh: Mesh) -> float:
+	var v := mesh.get_faces()
+	var sum := 0.
+	for i in range(0,v.size(),3):
+		sum += .5*(v[i+1]-v[i]).cross(v[i+2]-v[i]).length()
+	return sum
+
+func fitted_walls() -> void:
+	e.refresh_panel()
+	if not e.ship.load_design(e.canonical) or not e.ship.attach_build():
+		check(false,e.ship.last_error())
+		return
+	var model := preload("res://scripts/wall_skin.gd").new()
+	var grid := preload("res://scripts/bench/chunks.gd").new()
+	var source := MeshInstance3D.new()
+	source.mesh = e.bench.stage.frame_profiles.walls.mesh
+	add_child(model)
+	add_child(source)
+	add_child(grid)
+	model.setup(e.ship,JSON.parse_string(e.canonical),grid,source)
+	var total := 0.
+	for part in model.get_children():
+		# В группах первый меш — собственно лист. Прочие стены лежат отдельно.
+		total += mesh_area(part.mesh if part is MeshInstance3D else part.get_child(0).mesh)
+	check(model.sheets.size()==1 and not source.visible,"На Ладоге выделена стена с подрезанной стойкой")
+	check(absf(total-mesh_area(source.mesh))<0.002,"После разбиения сохранена площадь всех стен у скулы")
+	source.queue_free()
+	grid.queue_free()
+	model.queue_free()
+
 func exercise() -> void:
 	e = preload("res://scenes/editor.tscn").instantiate()
 	add_child(e)
@@ -100,6 +130,7 @@ func exercise() -> void:
 	y.wall_view.install.pressed.emit()
 	await settle()
 	check(y.wall_view.report.posts==1,"Подрезанная стойка участвует в расчёте")
+	fitted_walls()
 	y.wall_view.post.value = -2.5
 	check(y.wall_view.install.disabled,"Повторная установка в том же месте заблокирована")
 	history_key()

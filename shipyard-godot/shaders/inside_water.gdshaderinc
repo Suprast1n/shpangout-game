@@ -4,6 +4,7 @@ uniform sampler2D hold_scene : hint_screen_texture, filter_linear, repeat_disabl
 uniform sampler2D hold_z : hint_depth_texture, filter_nearest, repeat_disable;
 #endif
 #include "res://shaders/hold_pulses.gdshaderinc"
+uniform bool thin_film = false;
 uniform float hold_base = -10000.0;
 uniform vec4 impacts[8]; // xyz в корпусе, w в м³/с
 varying vec3 along_x;
@@ -253,8 +254,9 @@ void fragment() {
 		float line = 1.0-smoothstep(0.0,max(0.0002,2.1*fwidth(UV.x)),UV.x);
 		// В движущейся плёнке субмиллиметровая глубина постепенно
 		// открывает настил. Микроскопический хвост не даёт белую полосу.
-		float cover = kind>1.2 ? smoothstep(0.00003,0.0016,UV.x) : 1.0;
-		if (kind>1.2) {
+		bool film = thin_film || kind>1.2;
+		float cover = film ? smoothstep(0.00003,0.0016,UV.x) : 1.0;
+		if (film) {
 			float coverage = smoothstep(0.00005,0.00032,UV.x);
 			if (coverage<hash2(floor(p*800.0))) { discard; }
 			line = 0.09*4.0*cover*(1.0-cover);
@@ -267,7 +269,7 @@ void fragment() {
 		ALBEDO += vec3(0.40,0.44,0.45)*(line+0.62*rings.w);
 		ROUGHNESS = 0.11+0.06*abs(waves.x);
 		SPECULAR = 0.36;
-		if (kind>1.2) {
+		if (film) {
 			EMISSION = mix(textureLod(hold_scene,SCREEN_UV,0.0).rgb,EMISSION,cover);
 			ALBEDO *= cover;
 			SPECULAR *= cover;

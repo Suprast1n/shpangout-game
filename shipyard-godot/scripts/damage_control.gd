@@ -68,6 +68,7 @@ var bow_wave := preload("res://scripts/bow_wave.gd").new()
 var slam_spray := preload("res://scripts/slam_spray.gd").new()
 var has_loft_mask := false
 var sea_mask := preload("res://scripts/sea_mask.gd").new()
+var wall_skin := preload("res://scripts/wall_skin.gd").new()
 var inside := preload("res://scripts/flood_view.gd").new()
 var blocks := preload("res://scripts/bench/chunks.gd").new()
 var flood_plan := preload("res://scripts/flood_plan.gd").new()
@@ -186,6 +187,9 @@ func _ready() -> void:
 		design.get("decks",[]),decks.meshes,TrialSession.start_deck if TrialSession.start_onboard else -1)
 	onboard.active_changed.connect(_walk_visibility)
 	onboard.notice.connect(func(message): trial_notice.text = message; trial_notice.show())
+	hull.add_child(wall_skin)
+	var loft = hull.get_node_or_null("LoftMembers")
+	wall_skin.setup(ship,design,blocks,loft.walls if loft else null)
 	summary.get_parent().add_child(flood_plan)
 	flood_plan.leak_requested.connect(func(index,area,z):
 		if _flood_breach(index,area,z)<0:
@@ -769,6 +773,9 @@ func _process(delta: float) -> void:
 	slam_spray.sync(ship.slam_visual_events(),visual_time,inside.button.button_pressed or ship.is_broken()
 		or (water_foam!=null and not water_foam.button_pressed))
 	inside.refresh()
+	wall_skin.visible = not ship.is_broken()
+	if wall_skin.visible:
+		wall_skin.refresh(2 if onboard.active or inside.button.button_pressed else 12)
 	_hud_accum += delta
 	if _hud_accum >= 0.1:  # debounce 100 мс (конвенция Фазы 3)
 		_hud_accum = 0.0
@@ -1965,6 +1972,10 @@ func _load_weak_demo() -> void:
 	onboard.available = false
 	walk_button.disabled = true
 	blocks.hide()
+	wall_skin.hide()
+	wall_skin.sheets.clear()
+	for layer in wall_skin.get_children():
+		layer.queue_free()
 	flood_plan.cells.clear()
 	flood_plan.panels.clear()
 	flood_plan.selected = -1

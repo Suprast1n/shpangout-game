@@ -158,3 +158,68 @@ fn invalid_connections_and_future_failures_rejected() {
     bad.bracing.members[0].inertia = 0.;
     assert!(bad.validate().is_err());
 }
+
+#[test]
+fn skin_interpolates_real_bays_then_follows_the_failed_post() {
+    let mut n = wall(vec![post(1, -100, 8), post(2, 0, 2), post(3, 100, 8)]);
+    let layout = n.skin_layout();
+    assert_eq!(layout.len(), 1);
+    let [nx, ny] = layout[0].size;
+    let mid = 2 * ((ny / 2) * nx + nx / 2);
+    assert!(n.skin_pixels(0).iter().all(|&x| x == 0.));
+    press(&mut n, 2000.);
+    for p in &mut n.panels {
+        p.bow_m = 0.02 + p.support_m;
+    }
+    let intact = n.skin_pixels(0);
+    let deflection = n.bracing.members[1].deflection_m();
+    assert!(((intact[mid] as f64).abs() - deflection).abs() < 1e-8);
+    assert!(intact[..2 * nx].iter().all(|&x| x == 0.));
+    press(&mut n, 4000.);
+    for p in &mut n.panels {
+        p.bow_m = 0.02 + p.support_m;
+    }
+    let after = n.skin_pixels(0);
+    assert!(after[mid].abs() > 0.02);
+    assert!((after[mid - 2] - after[mid + 2]).abs() < 1e-7);
+    assert!(after[mid - 2].abs() < after[mid].abs());
+    assert_eq!(after[2 * nx * (ny / 2)], 0.);
+    assert!(n.skin_pixels(usize::MAX).is_empty());
+}
+
+#[test]
+fn render_seam_uses_actual_opening_and_flow_without_another_force() {
+    use crate::flooding::Port;
+    let mut n = wall(vec![post(1, 0, 8)]);
+    let k = n.panels[0].seam;
+    let o = &mut n.openings[k];
+    o.open = true;
+    o.patch_factor = 0.25;
+    o.moved = 0.006;
+    let area = o.effective_area();
+    let (Port::Compartment(a), Port::Compartment(b)) = (o.a, o.b) else {
+        panic!()
+    };
+    n.compartments[a].water = 4.;
+    n.refresh_surfaces();
+    let before = serde_json::to_string(&n).unwrap();
+    let mut jets = vec![];
+    n.visit_streams(|_, j| jets.extend(j));
+    assert_eq!(jets.len(), 1);
+    let j = jets[0];
+    assert!((j.lip.z - 0.001).abs() < 1e-10);
+    assert!((j.velocity.norm() * area - 0.006).abs() < 1e-12);
+    assert!(j.velocity.x < 0.);
+    assert!(n.jet(&n.openings[k]).is_none());
+    assert_eq!(serde_json::to_string(&n).unwrap(), before);
+    n.compartments[b].water = 4.;
+    n.refresh_surfaces();
+    n.visit_streams(|_, j| assert!(j.is_none()));
+    n.compartments[a].water = 0.;
+    n.openings[k].moved = -0.006;
+    n.refresh_surfaces();
+    let mut back = vec![];
+    n.visit_streams(|_, j| back.extend(j));
+    assert_eq!(back.len(), 1);
+    assert!(back[0].velocity.x > 0.);
+}

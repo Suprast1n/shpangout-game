@@ -76,6 +76,10 @@ impl WaterJet {
     }
 
     pub(super) fn draw(&self, out: &mut Vec<WaterVertex>) {
+        self.draw_slot(out, None);
+    }
+
+    pub(super) fn draw_slot(&self, out: &mut Vec<WaterVertex>, width: Option<f64>) {
         // Сечение сужается при разгоне: A(s) |v(s)| = |Q|.
         if self.seconds <= 1e-4 {
             return;
@@ -95,9 +99,20 @@ impl WaterJet {
             let ring: [_; N + 1] = std::array::from_fn(|i| {
                 let s = i as f64 / N as f64;
                 let (a, b) = (std::f64::consts::TAU * s).sin_cos();
-                let normal = a * across + b * cross;
+                // У прорези вместо круглой струи эллипс той же площади.
+                let (offset, normal) = if let Some(w) = width.filter(|w| *w > 0.) {
+                    let side = 0.5 * w;
+                    let height = radius * radius / side;
+                    (
+                        across * (side * a) + cross * (height * b),
+                        (a * height * across + b * side * cross).normalize(),
+                    )
+                } else {
+                    let normal = a * across + b * cross;
+                    (normal * radius, normal)
+                };
                 WaterVertex {
-                    position: self.point(time) + normal * radius,
+                    position: self.point(time) + offset,
                     normal,
                     // UV.x в секундах даёт скорость движения бликов вдоль струи.
                     uv: [
@@ -190,24 +205,48 @@ impl FloodingNetwork {
                     for (band, q) in o.door_leaks().into_iter().zip(o.seal_moved) {
                         if let Some(mut slot) = band.filter(|_| q.abs() > 1e-8) {
                             slot.moved = q;
-                            visit(index, &slot, self.jet(&slot));
+                            let wall = self.skin_lip(index, self.opening_center(&slot));
+                            visit(index, &slot, self.jet_at(&slot, wall));
                         }
                     }
                 }
             } else if o.moved.abs() > 1e-8 && self.channel(o).is_none() {
+                if o.kind == OpeningKind::BulkheadRupture && o.span > 0. && o.patch_factor > 0. {
+                    // У шва открыта только нижняя часть. Сохраняем площадь
+                    // и расход из решателя, меняем лишь видимую кромку.
+                    let mut slot = o.clone();
+                    slot.span = o.span * o.patch_factor;
+                    slot.z = o.z - 0.5 * (o.span - slot.span);
+                    slot.area = o.effective_area();
+                    slot.patch_factor = 1.;
+                    if let Some(wall) = self.skin_lip(index, self.opening_center(&slot)) {
+                        visit(index, &slot, self.jet_at(&slot, Some(wall)));
+                        continue;
+                    }
+                }
                 visit(index, o, self.jet(o));
             }
         }
     }
 
     pub fn jet(&self, o: &Opening) -> Option<WaterJet> {
+        self.jet_at(o, None)
+    }
+
+    // Смещение источника разрешено только для визуального обхода.
+    // Место приложения импульса в решателе остаётся прежним.
+    fn jet_at(&self, o: &Opening, wall: Option<(usize, f64)>) -> Option<WaterJet> {
         if o.xy.is_none()
             || o.moved.abs() < 1e-8
             || o.has_door_seal()
-            || !matches!(
-                o.kind,
-                OpeningKind::Breach | OpeningKind::Window | OpeningKind::Door | OpeningKind::Hatch
-            )
+            || (wall.is_none()
+                && !matches!(
+                    o.kind,
+                    OpeningKind::Breach
+                        | OpeningKind::Window
+                        | OpeningKind::Door
+                        | OpeningKind::Hatch
+                ))
         {
             return None;
         }
@@ -230,7 +269,14 @@ impl FloodingNetwork {
         if (!hatch && dx.min(dy) > 0.15) || (!turning && self.up.z < 0.1) {
             return None;
         }
-        let axis = if hatch { 2 } else { usize::from(dy < dx) };
+        let axis = if let Some((axis, shift)) = wall {
+            lip[axis] += shift;
+            axis
+        } else if hatch {
+            2
+        } else {
+            usize::from(dy < dx)
+        };
         let mut direction = Vec3::zeros();
         direction[axis] = offset[axis].signum() * if outside { 1. } else { -1. };
         let mut area = o.effective_area();

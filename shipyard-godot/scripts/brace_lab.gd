@@ -2,12 +2,19 @@ extends Control
 ## Сравнение двух вариантов одной переборки с парными измерениями.
 const Trial = preload("res://scripts/brace_trial.gd")
 const Diagram = preload("res://scripts/brace_diagram.gd")
+const Hold = preload("res://scripts/brace_hold.gd")
 const PAGE := Vector2(1200,720)
 const SPEED := [1.,2.,0.25]
 var desk := Control.new()
 var trials := []
 var plots := [Diagram.new(),Diagram.new()]
 var yard := Button.new()
+var view := Button.new()
+var hint := Label.new()
+var legend := [Label.new(),Label.new(),Label.new()]
+var angle := Label.new()
+var holds := []
+var low := false
 var play := Button.new()
 var rate := Button.new()
 var gauge := OptionButton.new()
@@ -39,9 +46,14 @@ func _ready() -> void:
 	_label(Label.new(),"Ш П А Н Г О У Т      /      Ж И В У Ч Е С Т Ь",32,14,500,15,Diagram.LIMIT)
 	_label(Label.new(),"Как стойки держат переборку",30,34,720,30,Diagram.TEXT)
 	_label(Label.new(),"Две баржи по 283 т    /    Лист 8 мм    /    Шаг 60 см",32,81,510,16,Diagram.MUTED)
-	_label(Label.new(),"▮  Нагрузка",647,81,130,16,Diagram.LIVE)
-	_label(Label.new(),"━  Предел",799,81,140,16,Diagram.LIMIT)
-	_label(Label.new(),"×  Отказ стойки",951,81,200,16,Diagram.LOSS)
+	_label(legend[0],"▮  Нагрузка",647,81,130,16,Diagram.LIVE)
+	_label(legend[1],"━  Предел",799,81,140,16,Diagram.LIMIT)
+	_label(legend[2],"×  Отказ стойки",951,81,200,16,Diagram.LOSS)
+	_label(angle,"",647,81,510,16,Diagram.LIMIT)
+	angle.hide()
+	_button(view,"В 3D",494,28,86)
+	view.tooltip_text = "Переключить вид из трюма и график в тот же момент опыта."
+	view.pressed.connect(toggle_view)
 	_label(time,"",815,29,174,28,Diagram.TEXT)
 	time.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_button(yard,"Правую баржу на верфь",594,28,234)
@@ -67,7 +79,7 @@ func _ready() -> void:
 		running = false
 		advance(12)
 		refresh())
-	_label(Label.new(),"Щёлкните по стойке на схеме",926,611,263,15,Diagram.MUTED)
+	_label(hint,"Щёлкните по стойке на схеме",926,611,263,15,Diagram.MUTED)
 	_label(note,"",32,668,1130,17,Diagram.MUTED)
 	play.pressed.connect(func():running = not running;refresh())
 	reset.pressed.connect(restart)
@@ -113,6 +125,42 @@ func select_post(i: int) -> void:
 		plot.selected = i
 		plot.queue_redraw()
 
+func toggle_view() -> void:
+	if holds.is_empty():
+		for i in 2:
+			var hold := Hold.new()
+			desk.add_child(hold)
+			hold.position = plots[i].position+Vector2(0,55)
+			hold.size = Vector2(560,321)
+			hold.setup(trials[i],plots[i].mm)
+			hold.change_angle.connect(change_angle)
+			holds.append(hold)
+		set_angle()
+	else:
+		clear_holds()
+	var chart := holds.is_empty()
+	view.text = "В 3D" if chart else "График"
+	for label in legend:
+		label.visible = chart
+	angle.visible = not chart
+	hint.text = "Щёлкните по стойке на схеме" if chart else "Щелчок по трюму меняет вид"
+	refresh()
+
+func change_angle() -> void:
+	low = not low
+	set_angle()
+
+func set_angle() -> void:
+	angle.text = "Из трюма    /    "+("Порог двери и нижний шов" if low else "Стойки и дверная рама")
+	for hold in holds:
+		hold.angle(low)
+
+func clear_holds() -> void:
+	for hold in holds:
+		hold.hide()
+		hold.queue_free()
+	holds.clear()
+
 func restart() -> void:
 	ticks = 0
 	fraction = 0.
@@ -124,7 +172,11 @@ func restart() -> void:
 			return
 	running = true
 	advance(1)
-	refresh()
+	if holds.is_empty():
+		refresh()
+	else:
+		clear_holds()
+		toggle_view()
 
 func _fail(reason: String) -> void:
 	running = false
@@ -151,6 +203,8 @@ func refresh() -> void:
 			_fail("Нет данных об опорах или дверной раме.")
 			return
 		plot.queue_redraw()
+		if not holds.is_empty():
+			holds[i].refresh()
 	var right: Array = plots[1].members
 	note.text = "Обе пробоины открыты. Сравните нагрузку на среднюю стойку и её соседей."
 	if right[4].failed_at!=null:
