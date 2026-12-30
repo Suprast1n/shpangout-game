@@ -15,7 +15,13 @@ const GAUSS: [(f64, f64); 3] = [
 ];
 
 impl Shape {
-    fn sweep(&self, n: &FloodingNetwork, wall: &Wall, changes: &mut Changes) {
+    fn sweep(
+        &self,
+        n: &FloodingNetwork,
+        wall: &Wall,
+        changes: &mut Changes,
+        columns: &mut Changes,
+    ) {
         let axis = wall.axis;
         for &j in &wall.panels {
             let p = &n.panels[j];
@@ -52,28 +58,66 @@ impl Shape {
             );
             cuts.sort_by(f64::total_cmp);
             cuts.dedup();
-            for pair in cuts.windows(2) {
-                let mid = 0.5 * (pair[0] + pair[1]);
-                let half = 0.5 * (pair[1] - pair[0]);
-                let mut dv = 0.;
-                let mut m = [0.; 2];
-                for (x, wx) in GAUSS {
-                    let s = u + 0.5 * width * x;
-                    for (t, wz) in GAUSS {
-                        let shift = self.offset(s, mid + half * t);
-                        let v = shift * (0.5 * width * half * wx * wz);
-                        dv += v;
-                        m[axis] += v * (xy[axis] + 0.5 * shift);
-                        m[1 - axis] += v * s;
+            // Нужен один интеграл для обоих помещений и столбцов у листа.
+            // Разрезы двух настилов могут не совпадать.
+            let mut across = vec![u - 0.5 * width, u + 0.5 * width];
+            for i in [minus, plus] {
+                n.deck_flow.wall_cuts(i, axis, &mut across);
+            }
+            across.sort_by(f64::total_cmp);
+            across.dedup_by(|a, b| (*a - *b).abs() < 1e-10);
+            for span in across.windows(2) {
+                let du = if across.len() == 2 {
+                    width
+                } else {
+                    span[1] - span[0]
+                };
+                let u = if across.len() == 2 {
+                    u
+                } else {
+                    (span[0] + span[1]) * 0.5
+                };
+                let column = |i: usize| {
+                    let mut at = n.compartments[i].center();
+                    at[axis] = xy[axis];
+                    at[1 - axis] = u;
+                    at.z = n.compartments[i].base_z;
+                    n.deck_flow.wall_tile(i, at)
+                };
+                let (Ok(left), Ok(right)) = (column(minus), column(plus)) else {
+                    continue;
+                };
+                for pair in cuts.windows(2) {
+                    let mid = 0.5 * (pair[0] + pair[1]);
+                    let half = 0.5 * (pair[1] - pair[0]);
+                    let mut dv = 0.;
+                    let mut m = [0.; 2];
+                    for (x, wx) in GAUSS {
+                        let s = u + 0.5 * du * x;
+                        for (t, wz) in GAUSS {
+                            let shift = self.offset(s, mid + half * t);
+                            let v = shift * (0.5 * du * half * wx * wz);
+                            dv += v;
+                            m[axis] += v * (xy[axis] + 0.5 * shift);
+                            m[1 - axis] += v * s;
+                        }
                     }
-                }
-                for (i, sign) in [(minus, 1.), (plus, -1.)] {
-                    let c = &n.compartments[i];
-                    let index = (((mid - c.base_z) / c.height * N as f64) as usize).min(N - 1);
-                    let d = &mut changes.entry(i).or_default()[index];
-                    d.volume[axis] += sign * dv;
-                    for (v, delta) in d.moment.iter_mut().zip(m) {
-                        *v += sign * delta;
+                    for ((i, sign), tile) in
+                        [(minus, 1.), (plus, -1.)].into_iter().zip([left, right])
+                    {
+                        let c = &n.compartments[i];
+                        let index = (((mid - c.base_z) / c.height * N as f64) as usize).min(N - 1);
+                        let accumulate = |map: &mut Changes, key| {
+                            let d = &mut map.entry(key).or_default()[index];
+                            d.volume[axis] += sign * dv;
+                            for (v, delta) in d.moment.iter_mut().zip(m) {
+                                *v += sign * delta;
+                            }
+                        };
+                        accumulate(changes, i);
+                        if let Some(k) = tile {
+                            accumulate(columns, k);
+                        }
                     }
                 }
             }
@@ -99,14 +143,15 @@ impl FloodingNetwork {
             if w.panels.is_empty() {
                 continue;
             }
-            // Детальный настил хранит воду и импульс в собственных столбцах.
-            // Нельзя одновременно пересчитывать их как прямоугольный отсек.
-            if w.panels.iter().any(|&p| {
-                let o = &self.openings[self.panels[p].seam];
-                [o.a, o.b]
-                    .iter()
-                    .any(|&v| matches!(v,Port::Compartment(i) if self.deck_flow.contains(i)))
-            }) {
+            // При воспроизведении старого рецепта детальный настил был жёстким.
+            if !self.bracing.local
+                && w.panels.iter().any(|&p| {
+                    let o = &self.openings[self.panels[p].seam];
+                    [o.a, o.b]
+                        .iter()
+                        .any(|&v| matches!(v,Port::Compartment(i) if self.deck_flow.contains(i)))
+                })
+            {
                 continue;
             }
             shapes.push((slot, Shape::new(self, w), false));
@@ -116,10 +161,11 @@ impl FloodingNetwork {
         }
         // Если жидкость заперта, ограничиваем ход только соседних листов.
         // В каждом повторе замораживается хотя бы одна новая стенка.
-        let layers = loop {
+        let (layers, storage) = loop {
+            let mut columns = Changes::new();
             let mut changes = Changes::new();
             for (slot, s, _) in &shapes {
-                s.sweep(self, &walls[*slot], &mut changes);
+                s.sweep(self, &walls[*slot], &mut changes, &mut columns);
             }
             let mut locked = BTreeSet::new();
             let mut layers = Vec::new();
@@ -142,8 +188,11 @@ impl FloodingNetwork {
                     locked.insert(i);
                 }
             }
+            let storage = self
+                .deck_flow
+                .wall_storage(&self.compartments, columns, &mut locked);
             if locked.is_empty() {
-                break layers;
+                break (layers, storage);
             }
             let mut retry = false;
             for (slot, s, held) in &mut shapes {
@@ -174,6 +223,12 @@ impl FloodingNetwork {
         };
         for (slot, s, _) in shapes {
             self.bracing.walls[slot].accepted = Some(s);
+        }
+        self.deck_flow.apply_storage(storage, &self.compartments);
+        // Если волна дошла до притолоки, перед первым переносом обновляем
+        // выбор между общим фронтом и затопленным отверстием.
+        if self.bracing.local {
+            self.deck_flow.update_gates(&self.openings);
         }
         for (i, l) in layers {
             self.compartments[i].layers = l;

@@ -11,6 +11,9 @@ func _init(sim) -> void:
 	ship = sim
 
 static func blueprint(mm: int) -> String:
+	return JSON.stringify(design(mm))
+
+static func design(mm: int) -> Dictionary:
 	var h: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://blueprints/barge.json"))
 	h.name = "Нагрузка на стойки"
 	h.parts = []
@@ -29,7 +32,7 @@ static func blueprint(mm: int) -> String:
 			b.gauge_mm = 4 if absi(i)==1 else 12
 		blocks.append(b)
 	h.workbench = {"step_cm":1,"bounds":[2400,800,400],"blocks":blocks,"links":[]}
-	return JSON.stringify(h)
+	return h
 
 func start(mm: int) -> bool:
 	receivers.clear()

@@ -312,4 +312,76 @@ pub(super) fn check_braces(add: &mut impl FnMut(&'static str, &str, &'static str
         expected,
         1e-8,
     );
+    // Детальный настил. Мгновенная нагрузка, без времени на перетекание.
+    // Первый столб на мокрой стороне занимает 5/16 м по X и 0..0,25 м по Y.
+    // Отметка воды до изгиба совпадает с границей четвёртого слоя.
+    let mut deck = h.clone();
+    deck.parts[0].a[2] = 0.25;
+    for block in &mut deck.workbench.as_mut().unwrap().blocks {
+        block.at[2] = 25;
+        block.size[2] = 275;
+    }
+    for (kind, a, end) in [
+        (Tool::Floor, [-5., -2., 0.25], [5., 2., 0.25]),
+        (Tool::Wall, [-2.5, -2., 0.25], [-2.5, 2., 3.]),
+        (Tool::Door, [-2.5, -0.5, 0.25], [-2.5, 0.5, 2.5]),
+    ] {
+        deck.parts.push(Part {
+            kind,
+            a,
+            b: end,
+            material: Stock::Steel,
+            gauge_mm: None,
+        });
+    }
+    let mut net = FloodingNetwork::from_design(&deck, 0.).unwrap();
+    let height = 2.75;
+    let depth = height / 4.;
+    for c in &mut net.compartments {
+        if c.base_z == 0.25 && c.x_start >= 0. {
+            c.water = c.plan_area() * depth;
+        }
+    }
+    net.step(1e-10);
+    let room = net
+        .compartments
+        .iter()
+        .position(|c| c.base_z == 0.25 && c.x_start == 0. && c.y_center.abs() < 1e-7)
+        .unwrap();
+    let plate =
+        RHO_SEAWATER * GRAVITY * depth * depth / (2. * height * 32. * 210e9 * 0.008_f64.powi(3));
+    // Первообразные формы заделанной полосы и шарнирно опёртой стойки.
+    let fixed = |x: f64| 16. * (x.powi(3) / 3. - x.powi(4) / 2. + x.powi(5) / 5.);
+    let pinned = |x: f64| 3.2 * (x.powi(2) / 2. - x.powi(4) / 2. + x.powi(5) / 5.);
+    let w = 0.25_f64;
+    let a = w.powi(3) - w.powi(4) * 0.5;
+    let posts = &net.bracing.members;
+    let frame = (w - a) * posts[1].deflection_m() + a * posts[2].deflection_m();
+    let gain = |x: f64| height * (frame * pinned(x) + plate * fixed(w) * fixed(x));
+    let area = w * 5. / 16. + (gain(0.25) - gain(3. / 16.)) * 16. / height;
+    let expected_depth = depth - gain(0.25) / area;
+    add(
+        "Настил",
+        "Глубина у отступившего листа",
+        "м",
+        net.floor_depth_at(room, 0.1, 0.125).unwrap_or(-1.),
+        expected_depth,
+        1e-9,
+    );
+    add(
+        "Настил",
+        "До прихода волны",
+        "м",
+        net.floor_depth_at(room, 2., 0.125).unwrap_or(-1.),
+        depth,
+        1e-10,
+    );
+    add(
+        "Настил",
+        "Объём при изгибе",
+        "м³",
+        net.total_water(),
+        5. * 4. * depth,
+        1e-10,
+    );
 }

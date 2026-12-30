@@ -51,14 +51,19 @@ impl FloodingNetwork {
             let t = &f.tiles[i];
             let volume = f.water[i].v;
             let offset = self.up.x * (t.center.x - at.x) + self.up.y * (t.center.y - at.y);
-            let level = self.up.dot(&t.center) + self.up.z * volume / t.area;
+            let level = self.up.dot(&t.center)
+                + if f.storage.is_empty() {
+                    self.up.z * volume / t.area
+                } else {
+                    self.up.z * f.depth(i)
+                };
             Column {
                 depth: if volume > 0. {
                     (level - sill).max(0.)
                 } else {
                     0.
                 },
-                area: t.area,
+                area: f.free_area(i),
                 offset,
             }
         }))

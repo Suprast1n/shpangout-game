@@ -94,7 +94,7 @@ impl Floor {
         g: f64,
     ) -> bool {
         let (a, b) = (self.tiles[from], self.tiles[target]);
-        let drop = a.center.z - b.center.z - self.water[target].v / b.area;
+        let drop = a.center.z - b.center.z - self.depth(target);
         if drop <= 1e-7 || v <= 0. {
             return false;
         }
@@ -115,7 +115,7 @@ impl Floor {
             g,
             age: 0.,
             duration: dt,
-            skin: self.water[from].v / a.area,
+            skin: self.depth(from),
             hatch: false,
             drop: None,
         });
@@ -166,7 +166,7 @@ impl Floor {
                 continue;
             };
             let b = self.tiles[target];
-            if b.center.z + self.water[target].v / b.area >= lip.z - 1e-7 {
+            if b.center.z + self.depth(target) >= lip.z - 1e-7 {
                 continue;
             }
             self.air.push(Flight {
@@ -204,6 +204,7 @@ impl Floor {
                     net,
                     &self.tiles,
                     &self.water,
+                    &self.storage,
                     delta,
                     &mut self.impact,
                     &mut spray,
@@ -214,7 +215,8 @@ impl Floor {
                 return flying;
             }
             let b = &self.tiles[f.target];
-            let bottom = b.center.z + self.water[f.target].v / b.area;
+            let bottom = b.center.z
+                + super::storage::depth(&self.storage, f.target, self.water[f.target].v, b.area);
             let hit = (2. * (f.lip.z - bottom).max(0.) / f.g).sqrt();
             f.age += dt;
             if f.age < hit {
@@ -254,7 +256,13 @@ impl Floor {
             .filter(|f| f.in_plume(self.tiles[f.target].center.z))
             .flat_map(|f| {
                 let b = self.tiles[f.target];
-                let bottom = b.center.z + self.water[f.target].v / b.area;
+                let bottom = b.center.z
+                    + super::storage::depth(
+                        &self.storage,
+                        f.target,
+                        self.water[f.target].v,
+                        b.area,
+                    );
                 let cross = 1 - f.axis;
                 let width = if f.hatch { 0. } else { b.size[cross] };
                 let n = (width / 0.08).ceil().clamp(1., 16.) as usize;
@@ -294,7 +302,7 @@ impl Floor {
             if f.v < 0.00005 * width * speed * f.duration {
                 continue;
             }
-            let bottom = target.center.z + self.water[f.target].v / target.area;
+            let bottom = target.center.z + self.depth(f.target);
             let drop = (f.lip.z - bottom).max(1e-7);
             // Участок расчётной траектории идёт от самой кромки. Видна
             // верхняя сторона потока, плавно сходящая к зеркалу приёмника.

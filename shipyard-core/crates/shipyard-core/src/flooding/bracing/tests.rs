@@ -327,3 +327,74 @@ fn wet_edge_follows_the_bowed_wall_from_either_side() {
         );
     }
 }
+
+fn local_wall(depth: f64) -> FloodingNetwork {
+    let mut n = wall(vec![post(1, 0, 8)]);
+    n.flow_floor = Some(0.);
+    n.floor_posts = Some(vec![]);
+    n.bracing.local = true;
+    n.floor_reflection = true;
+    n.current_feedback = true;
+    for c in &mut n.compartments {
+        c.water = c.plan_area() * depth;
+    }
+    n.prepare_floor(1. / 120.);
+    n
+}
+
+#[test]
+fn floor_wall_sends_a_wave_before_water_can_reach_the_far_end() {
+    for sign in [-1., 1.] {
+        let mut n = local_wall(1.5);
+        let wet = n.total_water();
+        let k = n
+            .compartments
+            .iter()
+            .position(|c| c.center().x * sign < 0. && c.y_center.abs() < 2.)
+            .unwrap();
+        let sample = |n: &FloodingNetwork, x: f64| n.floor_depth_at(k, -sign * x, 1.).unwrap();
+        deflect(&mut n, sign * 0.06);
+        let near = sample(&n, 0.10);
+        assert!(near > 1.52, "{near}");
+        assert!((sample(&n, 1.) - 1.5).abs() < 1e-12);
+        assert_eq!(n.total_water(), wet);
+        let mut peak: f64 = 0.;
+        let mut fall: f64 = 0.;
+        for j in 0..180 {
+            n.advance_floor(1. / 120., 1. / 120.);
+            if j == 0 {
+                assert!((sample(&n, 1.) - 1.5).abs() < 1e-12);
+            }
+            peak = peak.max(sample(&n, 1.) - 1.5);
+            fall = fall.max(near - sample(&n, 0.10));
+            assert!((n.total_water() - wet).abs() < 1e-9);
+        }
+        assert!(peak > 0.001 && fall > 0.015, "{peak} {fall}");
+        assert!(n.current_load.0.iter().all(|v| v.is_finite()));
+        let mesh = n.water_triangles();
+        assert!(mesh
+            .iter()
+            .filter(|v| v.uv[1] == 1.25)
+            .any(|v| (v.position.x + sign * 0.06).abs() < 0.004));
+    }
+}
+
+#[test]
+fn local_storage_never_fills_a_dry_floor_or_loses_trapped_water() {
+    for depth in [0., 3.] {
+        let mut n = local_wall(depth);
+        let wet = n.total_water();
+        deflect(&mut n, 0.07);
+        if depth == 0. {
+            assert!(n.skin_pixels(0).iter().any(|v| v.abs() > 0.06));
+        } else {
+            assert!(n.skin_pixels(0).iter().all(|v| *v == 0.));
+        }
+        for (i, c) in n.compartments.iter().enumerate() {
+            assert!(
+                (n.floor_depth_at(i, c.center().x, c.center().y).unwrap() - depth).abs() < 1e-10
+            );
+        }
+        assert_eq!(n.total_water(), wet);
+    }
+}

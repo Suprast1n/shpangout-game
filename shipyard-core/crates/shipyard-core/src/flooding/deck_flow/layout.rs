@@ -148,7 +148,7 @@ pub(super) struct Gate {
     pub pairs: Vec<(usize, usize)>,
 }
 impl Floor {
-    pub(super) fn update_gates(&mut self, openings: &[crate::flooding::Opening]) {
+    pub(in crate::flooding) fn update_gates(&mut self, openings: &[crate::flooding::Opening]) {
         for gate in &self.gates {
             // Затопленный до притолоки проём ограничен по высоте.
             // Для него снова действует интеграл давления через отверстие.
@@ -159,7 +159,11 @@ impl Floor {
                         let sill = self.tiles[i].center.z.max(self.tiles[j].center.z);
                         [i, j].iter().all(|&k| {
                             let t = self.tiles[k];
-                            self.water[k].v < (o.span + (sill - t.center.z)) * t.area
+                            if self.storage.is_empty() {
+                                self.water[k].v < (o.span + (sill - t.center.z)) * t.area
+                            } else {
+                                self.depth(k) < o.span + (sill - t.center.z)
+                            }
                         })
                     })
             });

@@ -10,7 +10,8 @@ impl Floor {
         let mut v = 0.;
         for k in p.range() {
             let t = &self.tiles[k];
-            v += self.water[k].v * (0.5 - t.center.y / t.size[1]).clamp(0., 1.);
+            let y = super::storage::centroid(&self.storage, k, t, self.water[k].v).y;
+            v += self.water[k].v * (0.5 - y / t.size[1]).clamp(0., 1.);
         }
         Some(v)
     }
@@ -34,9 +35,9 @@ impl FloodingNetwork {
                 continue;
             }
             let t = &f.tiles[k];
-            let h = v / t.area;
+            let h = f.depth(k);
             let m = self.rho * v;
-            let r = t.center + Vec3::z() * (0.5 * h) - origin;
+            let r = super::storage::centroid(&f.storage, k, t, v) - origin;
             inertia += box_inertia(m, t.size[0], t.size[1], h)
                 + Vec3::new(
                     r.y * r.y + r.z * r.z,
@@ -57,7 +58,7 @@ impl Floor {
         for k in patch.range() {
             let w = self.water[k];
             let t = &self.tiles[k];
-            let r = t.center + Vec3::z() * (0.5 * w.v / t.area);
+            let r = super::storage::centroid(&self.storage, k, t, w.v);
             angular += r.cross(&Vec3::new(w.p[0], w.p[1], 0.));
         }
         Some((

@@ -10,6 +10,7 @@ pub(super) mod mesh;
 mod plume;
 mod ports;
 pub(super) mod reflection;
+mod storage;
 pub(super) mod transport;
 
 const SPACING: f64 = 0.32;
@@ -67,7 +68,7 @@ impl Patch {
         let [i, j] = [0, 1].map(|a| self.axes[a].index(x[a]));
         self.start + i + self.shape[0] * j
     }
-    fn measure(&mut self, tiles: &[Tile], water: &[Water], height: f64) {
+    fn measure(&mut self, tiles: &[Tile], water: &[Water], height: f64, cols: &storage::Columns) {
         self.volume = 0.;
         self.p = [0.; 2];
         self.centroid = Vec3::zeros();
@@ -78,14 +79,18 @@ impl Patch {
                 continue;
             }
             let t = &tiles[k];
-            if w.v > t.area * height {
+            let limit = match cols.get(k) {
+                Some(Some(s)) => s.end[super::layers::N - 1],
+                _ => t.area * height,
+            };
+            if w.v > limit {
                 self.checked_height = None;
             }
             self.volume += w.v;
             for a in 0..2 {
                 self.p[a] += w.p[a];
             }
-            self.centroid += (t.center + Vec3::z() * (0.5 * w.v / t.area)) * w.v;
+            self.centroid += storage::centroid(cols, k, t, w.v) * w.v;
         }
         if self.volume > 0. {
             self.centroid /= self.volume;
@@ -109,6 +114,7 @@ pub(crate) struct Floor {
     patches: Vec<Option<Patch>>,
     tiles: Vec<Tile>,
     water: Vec<Water>,
+    storage: storage::Columns,
     passages: Vec<usize>,
     gates: Vec<layout::Gate>,
     managed: Vec<bool>,
@@ -371,12 +377,17 @@ impl Floor {
     pub(super) fn level(&self, i: usize, at: Vec3, up: Vec3) -> Option<f64> {
         let k = self.patch(i)?.index(at);
         let t = self.tiles[k];
-        Some(up.x * at.x + up.y * at.y + up.z * (t.center.z + self.water[k].v / t.area))
+        Some(up.x * at.x + up.y * at.y + up.z * (t.center.z + self.depth(k)))
     }
     pub(super) fn available(&self, i: usize, at: Vec3, sill: f64, up: Vec3) -> Option<f64> {
         let k = self.patch(i)?.index(at);
         let h = (self.level(i, at, up)? - sill) / up.z;
-        Some((h * self.tiles[k].area).clamp(0., self.water[k].v))
+        let v = self.water[k].v;
+        if let Some(Some(s)) = self.storage.get(k) {
+            let below = s.volume((self.depth(k) - h).max(0.));
+            return Some((v - below).clamp(0., v));
+        }
+        Some((h * self.tiles[k].area).clamp(0., v))
     }
     pub(super) fn add(&mut self, p: Port, at: Vec3, u: Vec3, v: f64) {
         let Port::Compartment(i) = p else { return };
@@ -431,7 +442,7 @@ impl Floor {
         self.wet = !self.air.is_empty();
         for (patch, c) in self.patches.iter_mut().zip(compartments) {
             let Some(p) = patch else { continue };
-            p.measure(&self.tiles, &self.water, c.height);
+            p.measure(&self.tiles, &self.water, c.height, &self.storage);
             self.wet |= p.volume > 0.;
         }
     }
@@ -515,7 +526,7 @@ impl FloodingNetwork {
                         }
                     }
                 }
-                p.measure(&f.tiles, &f.water, c.height);
+                p.measure(&f.tiles, &f.water, c.height, &f.storage);
             }
             f.wet |= p.volume > 0.;
             overflow |= p.checked_height.is_none();

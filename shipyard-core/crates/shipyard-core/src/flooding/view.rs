@@ -63,7 +63,7 @@ impl FloodingNetwork {
         }
         let weather = hull.is_some_and(|h| super::deck_flow::mesh::draw_weather(self,h,&cut,&mut out));
         let sheets = self.sheets();
-        self.deck_flow.draw(&mut out, self.up);
+        self.deck_flow.draw(&mut out, self.up, Some(self));
         let pool = hold
             .filter(|_| !self.deck_flow.active() && !self.turning.active())
             .map(|(floor, up)| super::hold::Hold::new(self, floor, up));

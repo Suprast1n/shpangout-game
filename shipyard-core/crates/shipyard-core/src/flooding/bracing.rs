@@ -114,6 +114,9 @@ pub struct Bracing {
     /// Старые записи сохраняют прежнюю вместимость и ход испытания.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) coupled: bool,
+    /// Отдельный признак для повторов до совместного расчёта с настилом.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) local: bool,
     /// Коэффициенты влияния постоянны между отказами.
     #[serde(skip)]
     links: Option<Vec<transfer::Link>>,
@@ -234,6 +237,9 @@ impl Bracing {
     }
 
     pub(super) fn hash(&self, mix: &mut impl FnMut(u64)) {
+        if self.local {
+            mix(0x6465636b3031);
+        }
         if self.coupled {
             mix(0x736b696e3031);
             for w in &self.walls {

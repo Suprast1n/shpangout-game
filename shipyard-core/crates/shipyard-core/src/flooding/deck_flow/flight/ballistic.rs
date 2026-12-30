@@ -42,7 +42,7 @@ impl Floor {
                     let half = 0.5 * b.size[axis];
                     lip[axis] = lip[axis].clamp(b.center[axis] - half, b.center[axis] + half);
                 }
-                if b.center.z + self.water[target].v / b.area >= lip.z - 1e-7 {
+                if b.center.z + self.depth(target) >= lip.z - 1e-7 {
                     continue;
                 }
                 self.air.push(Flight {
@@ -76,6 +76,7 @@ impl Flight {
         net: &FloodingNetwork,
         tiles: &[Tile],
         water: &[Water],
+        storage: &super::super::storage::Columns,
         delta: &mut [Water],
         impact: &mut f64,
         spray: &mut super::spray::Batch,
@@ -119,7 +120,8 @@ impl Flight {
                 }
             }
             let z_at = |s: f64| old.z + (u.z + 0.5 * a.z * s * dt) * s * dt;
-            let bed = b.center.z + water[self.target].v / b.area;
+            let bed = b.center.z
+                + super::super::storage::depth(storage, self.target, water[self.target].v, b.area);
             let leaving = rising && fraction == 0. && u.z > 0.;
             if z_at(end) <= bed || (!leaving && z_at(fraction) <= bed) {
                 // На последнем шаге тормозим в точке контакта.

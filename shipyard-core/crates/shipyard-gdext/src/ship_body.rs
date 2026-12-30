@@ -2234,6 +2234,16 @@ impl ShipSim {
             .map_or_else(PackedFloat64Array::new, |v| PackedFloat64Array::from(&v[..]))
     }
 
+    /// Толщина воды над настилом в метрах. −1, если точка вне расчётной области.
+    #[func]
+    fn floor_depth_at(&self, room: i64, x: f64, y: f64) -> f64 {
+        self.world
+            .as_ref()
+            .and_then(|w| w.flooding.as_ref())
+            .and_then(|n| n.floor_depth_at(room as usize, x, y))
+            .unwrap_or(-1.)
+    }
+
     /// Изменение вместимости по соседним помещениям, м³. Вода не добавляется.
     #[func]
     fn wall_volume_shifts(&self) -> PackedFloat64Array {

@@ -177,6 +177,7 @@ impl FloodingNetwork {
         let parts = &geometry;
         let mut supports = hull.wall_layouts(parts);
         net.bracing = super::Bracing::compile(hull, parts, &mut supports)?;
+        net.bracing.local = net.bracing.coupled && net.flow_floor.is_some();
         let points = hull
             .frames
             .iter()

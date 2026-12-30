@@ -27,7 +27,7 @@ impl Floor {
                     return None;
                 }
                 let other = &self.tiles[j];
-                let d = self.water[j].v / other.area;
+                let d = self.depth(j);
                 Some((d - h) / (other.center[axis] - t.center[axis]) - rest)
             };
             let change = match (slope(axis), slope(axis + 2)) {
@@ -39,7 +39,12 @@ impl Floor {
         })
     }
 
-    pub(in crate::flooding) fn draw(&self, out: &mut Vec<WaterVertex>, up: Vec3) {
+    pub(in crate::flooding) fn draw(
+        &self,
+        out: &mut Vec<WaterVertex>,
+        up: Vec3,
+        net: Option<&super::FloodingNetwork>,
+    ) {
         if !self.wet {
             return;
         }
@@ -73,7 +78,7 @@ impl Floor {
             if t.solid {
                 continue;
             }
-            let h = self.water[i].v / t.area;
+            let h = self.depth(i);
             let slope = if h > 0. { self.draw_slope(i, h, up) } else { [0.; 2] };
             for k in 0..4 {
                 let a = &mut corner[root(&mut parent, 4 * i + k)];
@@ -100,18 +105,31 @@ impl Floor {
             // сумму высот до 5h, оставляя в центре хотя бы h/2. Нормали
             // берём по плавному уклону до локальной коррекции объёма.
             let sum = d.iter().sum::<f64>();
-            let h = self.water[i].v / t.area;
+            let h = self.depth(i);
             let reduction = if sum > 5. * h { 1. - 5. * h / sum } else { 0. };
             for j in ids {
                 corner[j].reduction = corner[j].reduction.max(reduction);
                 corner[j].normal += n;
             }
         }
+        let mut start = out.len();
+        let finish = |owner: usize, start: usize, out: &mut Vec<WaterVertex>| {
+            if let Some(n) = net {
+                let c = &n.compartments[owner];
+                if c.layers.is_some() && start < out.len() {
+                    n.fit_water_edge(owner, c, start, out);
+                }
+            }
+        };
         for (i, t) in self.tiles.iter().enumerate() {
+            if i > 0 && self.tiles[i - 1].owner != t.owner {
+                finish(self.tiles[i - 1].owner, start, out);
+                start = out.len();
+            }
             if t.solid {
                 continue;
             }
-            let h = self.water[i].v / t.area;
+            let h = self.depth(i);
             if h <= 0. {
                 continue;
             }
@@ -180,6 +198,9 @@ impl Floor {
                 }
             }
         }
+        if let Some(t) = self.tiles.last() {
+            finish(t.owner, start, out);
+        }
     }
 
     // Геометрия листа воды на перепаде. Весь объём уже в решателе.
@@ -195,7 +216,7 @@ impl Floor {
         }
         let forward = delta / reach;
         let width = (edge[0] - edge[1]).xy().norm();
-        let bottom = t.center.z + self.water[j].v / t.area;
+        let bottom = t.center.z + self.depth(j);
         let drop = mid.z - bottom;
         if drop <= 1e-5 || width < 1e-8 {
             return;
@@ -291,7 +312,7 @@ pub(in crate::flooding) fn draw_weather(
         surface.tiles[j].near[dir ^ 2] = i;
     }
     let start = out.len();
-    surface.draw(out, net.up);
+    surface.draw(out, net.up, None);
     let mut spans = std::collections::BTreeMap::new();
     for v in &mut out[start..] {
         let p = &mut v.position;

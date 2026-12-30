@@ -45,13 +45,13 @@ impl Floor {
     pub(super) fn momentum(&self) -> (Vec3, Vec3) {
         let mut p = Vec3::zeros();
         let mut l = Vec3::zeros();
-        for (t, w) in self.tiles.iter().zip(&self.water) {
+        for (i, (t, w)) in self.tiles.iter().zip(&self.water).enumerate() {
             if w.v <= 0. {
                 continue;
             }
             let q = Vec3::new(w.p[0], w.p[1], 0.);
             p += q;
-            l += (t.center + Vec3::z() * (0.5 * w.v / t.area)).cross(&q);
+            l += super::storage::centroid(&self.storage, i, t, w.v).cross(&q);
         }
         for f in &self.air {
             let (q, r) = f.momentum();
@@ -84,9 +84,14 @@ impl Floor {
                 }
                 let t = &self.tiles[i];
                 let u = w.speed();
-                let c = (g * w.v / t.area).sqrt();
+                let c = if self.storage.is_empty() {
+                    (g * w.v / t.area).sqrt()
+                } else {
+                    (g * self.depth(i)).sqrt()
+                };
                 let rate = (u[0].abs() + 2. * c) / t.size[0] + (u[1].abs() + 2. * c) / t.size[1];
-                step = step.min(0.42 / rate);
+                // В суженном столбце тот же расход быстрее меняет высоту.
+                step = step.min(0.42 * self.min_ratio(i) / rate);
                 live.push(i);
             }
             if live.is_empty() && self.air.is_empty() {
@@ -96,7 +101,7 @@ impl Floor {
                 let t = self.tiles[i];
                 let w = self.water[i];
                 let u = w.speed();
-                let h = w.v / t.area;
+                let h = self.depth(i);
                 for (dir, &j) in t.near.iter().enumerate() {
                     let axis = dir % 2;
                     let sign = if dir < 2 { 1. } else { -1. };
@@ -126,26 +131,25 @@ impl Floor {
                     // При толщине меньше перепада высот ступенчатое дно
                     // экранирует часть ускорения. На непрерывном настиле
                     // оставшийся уклон действует на воду выше по склону.
-                    let drop = dz.abs() - (wa.v / ta.area).max(wb.v / tb.area);
+                    let (ha, hb) = if dir < 2 { (h, self.depth(b)) } else { (0., h) };
+                    let drop = dz.abs() - ha.max(hb);
                     if drop > 0. && bed == 0. {
                         let top = if dz > 0. { b } else { a };
                         delta[top].p[axis] -=
                             step * gravity * (drop / dz.abs()) * self.water[top].v;
                     }
-                    let l = (wa.v / ta.area - dz.max(0.)).max(0.);
-                    let r = (wb.v / tb.area + dz.min(0.)).max(0.);
+                    let l = (ha - dz.max(0.)).max(0.);
+                    let r = (hb + dz.min(0.)).max(0.);
                     // О подступенок ударяется только встречный нижний слой.
                     // Отходящий поток питается сверху, разгрузка как у глухой стены тормозит сток.
                     // При подпоре выше порога эту грань обслуживает поток HLL.
                     if net.floor_reflection && bed * dz > 0. {
                         if bed > 0. && l == 0. && wa.v > 0. && wa.p[axis] > 0. {
-                            delta[a].p[axis] -= net.reflect(
-                                wa.v / ta.area, wa.speed()[axis], g, scale, full_dt, true,
-                            );
+                            delta[a].p[axis] -=
+                                net.reflect(ha, wa.speed()[axis], g, scale, full_dt, true);
                         } else if bed < 0. && r == 0. && wb.v > 0. && wb.p[axis] < 0. {
-                            delta[b].p[axis] += net.reflect(
-                                wb.v / tb.area, -wb.speed()[axis], g, scale, full_dt, true,
-                            );
+                            delta[b].p[axis] +=
+                                net.reflect(hb, -wb.speed()[axis], g, scale, full_dt, true);
                         }
                     }
                     if l + r <= 0. {
@@ -216,7 +220,7 @@ impl Floor {
                     continue;
                 }
                 // Полунеявное сопротивление Маннинга, n для гладкого настила.
-                let h = w.v / self.tiles[i].area;
+                let h = super::storage::depth(&self.storage, i, w.v, self.tiles[i].area);
                 let u = w.speed();
                 let drag = 1. + step * g * 0.011_f64.powi(2) * u[0].hypot(u[1]) / h.powf(4. / 3.);
                 w.p = w.p.map(|x| x / drag);
