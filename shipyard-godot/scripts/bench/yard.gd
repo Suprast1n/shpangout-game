@@ -50,6 +50,9 @@ var inspector:=VBoxContainer.new()
 var scroller:=ScrollContainer.new()
 var tabs: Array[Button]=[]
 var views: Array[Button]=[]
+const WallSupport = preload("res://scripts/bench/wall_support.gd")
+var wall_index := -1
+var wall_view: WallSupport
 var page:=0
 var layer:=0
 var fields:={}
@@ -240,6 +243,7 @@ func sync():
 	if curve_tool and curve_tool.saved!=e.canonical: curve_edit=false
 	if current_project!=e.hull.name:
 		current_project=e.hull.name
+		wall_index=-1
 		binding_edit=false
 		stern_edit=false
 		bow_edit=false
@@ -372,6 +376,7 @@ func _rebuild():
 		inspector.remove_child(form)
 		form.queue_free()
 	fields.clear()
+	wall_view=null
 	stage.placement=Callable()
 	highlight.mesh=null
 	form=VBoxContainer.new()
@@ -680,6 +685,35 @@ func _frame_binding(key: String):
 		else: highlight.mesh=null)
 
 func _walls(a: float,z: float,height: float):
+	var entries := ["＋  Новая переборка"]
+	var indices := [-1]
+	var parts: Array = e.hull.get("parts",[])
+	for i in parts.size():
+		var p: Dictionary = parts[i]
+		if p.kind!="wall": continue
+		indices.append(i)
+		entries.append("Стена %d   ·   "%[i+1]+("X %.2f м"%p.a[0] if p.a[0]==p.b[0] else "Y %.2f м"%p.a[1]))
+	if not indices.has(wall_index):
+		wall_index = -1
+	fields.walls = _menu(entries,func(i):
+		wall_index = indices[i]
+		_refresh.call_deferred()
+		scroller.scroll_vertical=0,indices.find(wall_index))
+	if wall_index>=0:
+		var w: Dictionary = parts[wall_index]
+		if w.material=="steel":
+			_note("ОПОРЫ ПЕРЕБОРКИ",GOLD)
+			wall_view = WallSupport.new()
+			form.add_child(wall_view)
+			wall_view.setup(self,wall_index)
+		else:
+			_note("Расчёт прогиба доступен для стальных стен.")
+		_button(form,"План помещений и проёмы",e._set_mode.bind(3))
+		_button(form,"Снять стену",func():
+			var index := wall_index
+			wall_index = -1
+			e._edit_plan({"kind":"erase","index":index}))
+		return
 	_note("СТЕНА ПО ОБВОДАМ",GOLD)
 	var half:=0.
 	for frame in e.hull.frames:
@@ -706,6 +740,9 @@ func _walls(a: float,z: float,height: float):
 		highlight.mesh=null
 		if binding: binding.visible=i==0)
 	var material:=_menu(["Сталь","Дерево","Алюминий"],Callable())
+	var gauge := _field("wall_mm","Лист",4.,2.,40.,0.5)
+	gauge.suffix = "мм"
+	material.item_selected.connect(func(i): gauge.get_parent().visible = i==0)
 	_button(form,"Установить стену",func():
 		if (axis.selected==0 and (_v("pos")<a or _v("pos")>z)) or (axis.selected==1 and absf(_v("pos"))>=half) or _v("bottom")>=height:
 			e._status.text="Стена должна пересекать корпус."
@@ -713,20 +750,13 @@ func _walls(a: float,z: float,height: float):
 		if _v("top")<=_v("bottom") or _v("b")<=_v("a"):
 			e._status.text="Проверьте границы стены."
 			return
-		e._edit_plan(Parts.wall(axis.selected==0,_v("pos"),_v("a"),_v("b"),_v("bottom"),_v("top"),b.STOCK[material.selected])),true)
+		var cmd := Parts.wall(axis.selected==0,_v("pos"),_v("a"),_v("b"),_v("bottom"),_v("top"),b.STOCK[material.selected])
+		if material.selected==0:
+			cmd.part.gauge_mm = gauge.value
+		wall_index = parts.size()
+		e._edit_plan(cmd)
+		if e.hull.get("parts",[]).size()==parts.size(): wall_index = -1,true)
 	_button(form,"План помещений и проёмы",e._set_mode.bind(3))
-	var entries:=[]
-	var indices:=[]
-	var parts:Array=e.hull.get("parts",[])
-	for i in parts.size():
-		var p:Dictionary=parts[i]
-		if p.kind!="wall": continue
-		indices.append(i)
-		entries.append("Стена %d   ·   "%[i+1]+("X %.2f м"%p.a[0] if p.a[0]==p.b[0] else "Y %.2f м"%p.a[1]))
-	if not entries.is_empty():
-		_note("УСТАНОВЛЕНО",GOLD)
-		var list:=_menu(entries,Callable())
-		_button(form,"Снять стену",func():e._edit_plan({"kind":"erase","index":indices[list.selected]}))
 
 func _catalogue(kinds: Array,level: float):
 	_note("МОНТАЖ   /   МЕТРЫ",GOLD)

@@ -101,3 +101,73 @@ pub(super) fn check(add: &mut impl FnMut(&'static str, &str, &'static str, f64, 
         );
     }
 }
+
+/// Лист 2 × 3 м с дверью 0,8 × 2 м. Независимые эталоны массы
+/// и начала текучести при изгибе полосы высотой в один метр.
+pub(super) fn check_build(add: &mut impl FnMut(&'static str, &str, &'static str, f64, f64, f64)) {
+    use shipyard_core::geometry::{panel_load, Hull, Part, Stock, Tool};
+    let mut hull = Hull::barge("Стена", 10., 2., 3., 5);
+    let mut wall = Part {
+        kind: Tool::Wall,
+        a: [0., -1., 0.],
+        b: [0., 1., 3.],
+        material: Stock::Steel,
+        gauge_mm: Some(8.),
+    };
+    let door = Part {
+        kind: Tool::Door,
+        a: [0., -0.4, 0.2],
+        b: [0., 0.4, 2.2],
+        gauge_mm: None,
+        ..wall
+    };
+    hull.parts = vec![wall, door];
+    add(
+        "Лист",
+        "Вычет двери из массы",
+        "кг",
+        panel_load(&hull.parts).0,
+        4.4 * 0.008 * 7850.,
+        1e-9,
+    );
+    let limits = |h: &Hull| {
+        h.wall_layouts(&h.parts)[0]
+            .as_ref()
+            .map_or(0., |l| l.bays[0].yield_pa)
+    };
+    let pressure = limits(&hull);
+    // M = p L² / 12, W = t² / 6, σ = M / W.
+    add(
+        "Лист",
+        "Предел по моменту заделки",
+        "Па",
+        pressure,
+        250e6 * 0.008 * 0.008 / 6. * 12. / 4.,
+        1e-8,
+    );
+    wall.gauge_mm = Some(4.);
+    hull.parts[0] = wall;
+    add(
+        "Лист",
+        "Половина толщины, порог",
+        "1",
+        limits(&hull) / pressure,
+        0.25,
+        1e-12,
+    );
+    let result = FloodingNetwork::from_design(&hull, 0.);
+    let length = result.map_or(0., |n| {
+        n.panels
+            .iter()
+            .map(|p| n.openings[p.seam].area / 0.008)
+            .sum()
+    });
+    add(
+        "Лист",
+        "Сумма длин шва под дверью и стеной",
+        "м",
+        length,
+        2.,
+        1e-10,
+    );
+}

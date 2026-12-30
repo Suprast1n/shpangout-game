@@ -175,6 +175,7 @@ impl FloodingNetwork {
         net.current_feedback = net.shallow_water || net.flow_floor.is_some();
         geometry.retain(|p| p.a[2] <= hull.depth() && p.b[2] >= hull.min_y());
         let parts = &geometry;
+        let supports = hull.wall_layouts(parts);
         let points = hull
             .frames
             .iter()
@@ -444,13 +445,13 @@ impl FloodingNetwork {
                                     // палубы через ступеньку расчётной сетки.
                                     continue;
                                 }
-                                net.face(parts, axis, r[0], s, cell, Some(prev));
+                                net.face((parts, &supports), axis, r[0], s, cell, Some(prev));
                             }
                         } else {
-                            net.face(parts, axis, r[0], s, cell, outer);
+                            net.face((parts, &supports), axis, r[0], s, cell, outer);
                         }
                         if idx + 1 == count {
-                            net.face(parts, axis, r[1], s, cell, outer);
+                            net.face((parts, &supports), axis, r[1], s, cell, outer);
                         }
                     }
                 }
@@ -595,7 +596,7 @@ impl FloodingNetwork {
 
     fn face(
         &mut self,
-        parts: &[Part],
+        (parts, supports): (&[Part], &[Option<crate::geometry::WallLayout>]),
         axis: usize,
         at: f64,
         s: &[f64],
@@ -673,11 +674,13 @@ impl FloodingNetwork {
         {
             return;
         }
-        let backing = panels
-            .iter()
-            .rev()
-            .find(|p| p.kind == Tool::Wall && p.covers(2, lo + 1e-7));
-        let Some(wall) = backing.filter(|p| p.material == Stock::Steel) else {
+        let Some((wall, Some(layout))) = parts.iter().zip(supports).rev().find(|(p, _)| {
+            p.kind == Tool::Wall
+                && p.a[axis] == at
+                && p.b[axis] == at
+                && p.covers(1 - axis, mid)
+                && p.covers(2, lo + 1e-7)
+        }) else {
             return;
         };
         let height = hi.min(wall.b[2]) - lo;
@@ -695,26 +698,33 @@ impl FloodingNetwork {
         {
             return;
         }
-        let width = s[1] - s[0];
-        let mut seam = Opening::new(
-            format!("Шов №{}", self.panels.len() + 1),
-            cell.port,
-            Port::Compartment(b),
-            width * 0.008,
-            lo + 0.004,
-            Kind::BulkheadRupture,
-        )
-        .closed()
-        .with_cd(0.62);
-        seam.xy = Some(xy);
-        seam.span = 0.008;
-        seam.patch_factor = 0.;
-        let k = self.add_opening(seam);
-        // Лист 4 мм соответствует Stock::surface_density. Пролёт берём по
-        // физической ширине стены, а не по ширине расчётного среза.
-        let pitch = (wall.b[1 - axis] - wall.a[1 - axis]).clamp(0.1, 0.6);
-        self.panels
-            .push(super::SteelPanel::new(k, door, axis, height, pitch, 0.004));
+        for (start, end, pitch) in layout.portions(s[0], s[1]) {
+            let width = end - start;
+            let mut seam = Opening::new(
+                format!("Шов №{}", self.panels.len() + 1),
+                cell.port,
+                Port::Compartment(b),
+                width * 0.008,
+                lo + 0.004,
+                Kind::BulkheadRupture,
+            )
+            .closed()
+            .with_cd(0.62);
+            let mut center = xy;
+            center[1 - axis] = (start + end) * 0.5;
+            seam.xy = Some(center);
+            seam.span = 0.008;
+            seam.patch_factor = 0.;
+            let k = self.add_opening(seam);
+            self.panels.push(super::SteelPanel::new(
+                k,
+                door,
+                axis,
+                height,
+                pitch,
+                wall.gauge_m(),
+            ));
+        }
     }
 }
 
@@ -724,6 +734,7 @@ mod tests {
     use crate::geometry::{preset, preset_names, Stock};
     fn part(kind: Tool, a: [f64; 3], b: [f64; 3]) -> Part {
         Part {
+            gauge_mm: None,
             kind,
             a,
             b,

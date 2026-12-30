@@ -165,12 +165,14 @@ fn design_compiler_links_steel_wall_and_door_without_cutting_a_dry_path() {
     let mut hull = Hull::barge("Корпус", 10., 4., 3., 5);
     hull.parts = vec![
         Part {
+            gauge_mm: None,
             kind: Tool::Wall,
             a: [0., -2., 0.],
             b: [0., 2., 3.],
             material: Stock::Steel,
         },
         Part {
+            gauge_mm: None,
             kind: Tool::Door,
             a: [0., -0.5, 0.1],
             b: [0., 0.5, 2.],

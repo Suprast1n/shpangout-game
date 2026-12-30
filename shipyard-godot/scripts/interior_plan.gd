@@ -169,8 +169,11 @@ func _proposal() -> Dictionary:
 	var hi := start.max(end)
 	var z := level.value
 	var ceiling := minf(level.max_value, z + height.value) if _vertical(tool) else z
-	return {"kind": tool, "material": SURFACES.keys()[stock.selected],
+	var proposal := {"kind": tool, "material": SURFACES.keys()[stock.selected],
 		"a":[lo.x, lo.y, z], "b":[hi.x, hi.y, ceiling]}
+	if tool=="wall" and proposal.material=="steel":
+		proposal.gauge_mm = 4.
+	return proposal
 
 func _input_plan(event: InputEvent) -> void:
 	if not event is InputEventMouse:

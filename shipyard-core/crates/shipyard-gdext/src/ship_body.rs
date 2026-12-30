@@ -624,6 +624,35 @@ impl ShipSim {
         }
     }
 
+    /// Посадка полок стойки по обводам. Прямоугольник и результат в см.
+    #[func]
+    fn wall_post_seat(&self, json: GString, index: i64, footprint: Vector4i) -> PackedInt32Array {
+        let Ok(h) = Self::parse_hull(&json.to_string()) else {
+            return PackedInt32Array::new();
+        };
+        let Some(w) = h.parts.get(index as usize).filter(|w| w.steel_wall()) else {
+            return PackedInt32Array::new();
+        };
+        let rect =
+            [footprint.x, footprint.y, footprint.z, footprint.w].map(|v| f64::from(v) * 0.01);
+        h.wall_post_seat(w, [rect[0], rect[1]], [rect[2], rect[3]])
+            .map_or_else(PackedInt32Array::new, |v| PackedInt32Array::from(&v[..]))
+    }
+
+    /// Пролёты по геометрии чертежа, до запуска расчёта затопления.
+    #[func]
+    fn wall_support_report(&self, json: GString, index: i64) -> GString {
+        let Ok(h) = Self::parse_hull(&json.to_string()) else {
+            return GString::new();
+        };
+        let Some(wall) = h.parts.get(index as usize).filter(|w| w.steel_wall()) else {
+            return GString::new();
+        };
+        let report = h.wall_layouts(std::slice::from_ref(wall));
+        serde_json::to_string(&report[0])
+            .map_or_else(|_| GString::new(), |s| GString::from(s.as_str()))
+    }
+
     #[func]
     fn yard_geometry(&self, json: GString) -> GString {
         let Ok(h) = Self::parse_hull(&json.to_string()) else { return "{}".into(); };
@@ -2805,7 +2834,7 @@ impl ShipSim {
         };
         let kind = edit.get("kind").and_then(|v| v.as_str()).unwrap_or("");
         let global = matches!(kind, "shaft" | "hatch_frame" | "long_run" | "beam_run" | "bindings" | "lines" | "yard_layout" | "workbench" | "shell_seed" | "trace_shell" | "shell_plate" | "shell_stringers" | "shell_even" | "shell_paint" | "shell_refine" | "shell_fair" | "deck_set" | "deck_remove" | "deck_scuppers");
-        let fi = if global || matches!(kind, "place" | "erase") {
+        let fi = if global || matches!(kind, "place" | "erase" | "wall_gauge") {
             0
         } else {
             edit.get("frame").and_then(|v| v.as_i64()).unwrap_or(-1)
@@ -3031,6 +3060,17 @@ impl ShipSim {
                 Ok(data)=>hull.workbench=Some(data),
                 Err(e)=>{self.last_error=format!("Верфь: {e}");return GString::new();}
             },
+            "wall_gauge" => {
+                let part = edit["index"]
+                    .as_u64()
+                    .and_then(|i| hull.parts.get_mut(i as usize));
+                let (Some(wall), Some(mm)) = (part.filter(|p| p.steel_wall()), edit["mm"].as_f64())
+                else {
+                    self.last_error = "Выберите стальную переборку и толщину листа".into();
+                    return GString::new();
+                };
+                wall.gauge_mm = Some(mm);
+            }
             "place" => match serde_json::from_value(edit["part"].clone()) {
                 Ok(p) => {
                     if hull.lofted_shell.is_some() && edit["fit"].as_bool() == Some(true) {

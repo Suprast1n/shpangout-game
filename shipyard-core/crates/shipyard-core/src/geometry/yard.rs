@@ -132,6 +132,65 @@ impl Hull {
         edges
     }
 
+    /// Посадка прямой стойки по всей ширине полки. На каждом сечении
+    /// оставляем только высоту, общую для обеих кромок и всех скул между
+    /// ними. Снаружи корпуса и в раздельных полостях стойку не проводим.
+    pub fn wall_post_seat(&self, wall: &Part, a: [f64; 2], b: [f64; 2]) -> Option<[i32; 2]> {
+        let (mut low, mut high) = (wall.a[2], wall.b[2]);
+        if !self.fit_walls {
+            return Some([
+                ((low + 1e-8) * 100.).floor() as i32,
+                ((high - 1e-8) * 100.).ceil() as i32,
+            ]);
+        }
+        let stations = self
+            .frames
+            .iter()
+            .map(|f| f.station)
+            .filter(|&x| x > a[0] && x < b[0]);
+        for x in [a[0], (a[0] + b[0]) * 0.5, b[0]]
+            .into_iter()
+            .chain(stations)
+        {
+            let edges = self.wall_edges(0, x);
+            let mut ys = vec![a[1], b[1]];
+            ys.extend(
+                edges
+                    .iter()
+                    .flatten()
+                    .map(|p| p.x)
+                    .filter(|&y| y > a[1] && y < b[1]),
+            );
+            ys.sort_by(f64::total_cmp);
+            ys.dedup_by(|p, q| (*p - *q).abs() < 1e-8);
+            for span in ys.windows(2) {
+                let mid = (span[0] + span[1]) * 0.5;
+                let mut hits = Vec::new();
+                for [p, q] in &edges {
+                    if (p.x < mid) != (q.x < mid) {
+                        let z = |y| p.y + (q.y - p.y) * (y - p.x) / (q.x - p.x);
+                        hits.push([z(mid), z(span[0]), z(span[1])]);
+                    }
+                }
+                hits.sort_by(|u, v| u[0].total_cmp(&v[0]));
+                let mut usable = hits.chunks_exact(2).filter_map(|pair| {
+                    let lo = low.max(pair[0][1].max(pair[0][2]));
+                    let hi = high.min(pair[1][1].min(pair[1][2]));
+                    (lo < hi).then_some((lo, hi))
+                });
+                let range = usable.next()?;
+                if usable.next().is_some() {
+                    return None;
+                }
+                (low, high) = range;
+            }
+        }
+        // Габарит профиля задаётся целыми сантиметрами. Округляем внутрь.
+        let z0 = ((low - 1e-8) * 100.).ceil() as i32;
+        let z1 = ((high + 1e-8) * 100.).floor() as i32;
+        (z1 > z0).then_some([z0, z1])
+    }
+
     /// Обрезаем оставшуюся после проёмов прямоугольную часть стены.
     /// На каждом интервале границы линейны. Учитываем и вогнутые сечения.
     pub(crate) fn wall_faces(
@@ -234,6 +293,7 @@ mod tests {
     fn transverse_and_longitudinal_walls_lose_outside_area_and_door_once() {
         let mut h = test_hull();
         let wall = Part {
+            gauge_mm: None,
             kind: Tool::Wall,
             a: [0., -5., 0.],
             b: [0., 5., 4.],

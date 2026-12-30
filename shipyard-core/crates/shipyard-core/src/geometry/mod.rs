@@ -35,6 +35,8 @@ pub use outline::{Cut, Outline};
 mod shell;
 mod yard;
 pub use shell::ShellSeed;
+mod wall_support;
+pub use wall_support::{Bay, WallLayout};
 mod part;
 pub use part::{panel_load, Part, Stock, Tool};
 mod point;

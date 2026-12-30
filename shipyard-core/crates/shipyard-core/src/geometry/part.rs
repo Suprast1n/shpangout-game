@@ -26,12 +26,28 @@ pub enum Stock {
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Part {
+    /// Толщина собственно стального листа. Старые проекты её не задавали.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gauge_mm: Option<f64>,
     pub kind: Tool,
     pub a: [f64; 3],
     pub b: [f64; 3],
     pub material: Stock,
 }
 impl Part {
+    pub fn steel_wall(&self) -> bool {
+        self.kind == Tool::Wall && self.material == Stock::Steel
+    }
+    pub fn gauge_m(&self) -> f64 {
+        self.gauge_mm.unwrap_or(4.) * 0.001
+    }
+    fn areal_mass(&self) -> f64 {
+        if self.steel_wall() {
+            Material::STEEL.density * self.gauge_m()
+        } else {
+            self.material.surface_density()
+        }
+    }
     pub fn vertical(&self) -> bool {
         matches!(self.kind, Tool::Wall | Tool::Door | Tool::Window)
     }
@@ -39,6 +55,14 @@ impl Part {
         self.a[axis] <= value && value <= self.b[axis]
     }
     pub fn validate(&self) -> Result<()> {
+        if self
+            .gauge_mm
+            .is_some_and(|t| !self.steel_wall() || !(2. ..=40.).contains(&t))
+        {
+            return Err(CoreError::Invalid(
+                "Толщина стальной переборки должна быть от 2 до 40 мм",
+            ));
+        }
         let [dx, dy, dz] = std::array::from_fn(|i| self.b[i] - self.a[i]);
         let valid = if self.vertical() {
             ((dx == 0. && dy > 0.) || (dy == 0. && dx > 0.)) && dz > 0.
@@ -116,20 +140,24 @@ pub(super) fn panels(parts:&[Part], hull:Option<&super::Hull>, mut emit:impl FnM
                 {
                     continue;
                 }
-                if let Some(h) = hull.filter(|_|p.kind == Tool::Wall) {
-                    h.wall_faces(p,[x[0],x[1]],[y[0],y[1]],|triangle| {
-                        let [a,b,c]=triangle;
-                        let area=((b[u]-a[u])*(c[v]-a[v])-(b[v]-a[v])*(c[u]-a[u])).abs()*0.5;
-                        if area>0. {
-                            let dm=area*p.material.surface_density();
-                            mass+=dm;
-                            for k in 0..3 {moments[k]+=dm*(a[k]+b[k]+c[k])/3.;}
+                if let Some(h) = hull.filter(|_| p.kind == Tool::Wall) {
+                    h.wall_faces(p, [x[0], x[1]], [y[0], y[1]], |triangle| {
+                        let [a, b, c] = triangle;
+                        let area = ((b[u] - a[u]) * (c[v] - a[v]) - (b[v] - a[v]) * (c[u] - a[u]))
+                            .abs()
+                            * 0.5;
+                        if area > 0. {
+                            let dm = area * p.areal_mass();
+                            mass += dm;
+                            for k in 0..3 {
+                                moments[k] += dm * (a[k] + b[k] + c[k]) / 3.;
+                            }
                             emit(triangle);
                         }
                     });
                     continue;
                 }
-                let dm = (x[1] - x[0]) * (y[1] - y[0]) * p.material.surface_density();
+                let dm = (x[1] - x[0]) * (y[1] - y[0]) * p.areal_mass();
                 mass += dm;
                 for k in 0..3 {
                     moments[k] += dm * center[k];
