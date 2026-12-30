@@ -722,14 +722,10 @@ impl FloodingNetwork {
             if let Some(slot) = layout.frame_slot {
                 self.bracing.bind(slot, self.panels.len());
             }
-            self.panels.push(super::SteelPanel::new(
-                k,
-                door,
-                axis,
-                height,
-                pitch,
-                wall.gauge_m(),
-            ));
+            let mut panel = super::SteelPanel::new(k, door, axis, height, pitch, wall.gauge_m());
+            // Малый исходный дефект у корня сварного шва, 0,1 мм.
+            panel.weld = Some(super::Weld::new(0.0001));
+            self.panels.push(panel);
         }
     }
 }

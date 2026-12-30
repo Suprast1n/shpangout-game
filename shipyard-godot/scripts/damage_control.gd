@@ -1635,6 +1635,9 @@ func _update_dcc(s: Dictionary) -> void:
 		txt += "[color=#95D8ED]Центр воды: X %+.2f · Y %+.2f · Z %.2f м · %s[/color]\n" % [cg[0], cg[1], cg[2], side]
 	txt += "ΔGM (свободные поверхности): −%.3f м\n" % f.get("free_surface_loss_gm_m", 0.0)
 	txt += "Насосы: %d вкл · электричество %.2f кВт·ч" % [f.get("pumps_on", 0), f.get("power_used_kwh", 0.0)]
+	var warning: String = ship.weld_warning()
+	if not warning.is_empty():
+		txt += "\n[color=#FFAD65]"+warning+"[/color]"
 	summary.text = txt + brace_summary(JSON.parse_string(ship.brace_report()))
 
 	var comps: Array = f.get("compartments", [])

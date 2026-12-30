@@ -2297,6 +2297,63 @@ impl ShipSim {
         GString::from(export::to_json(&report).as_str())
     }
 
+    /// Глубина дефекта, толщина, циклы роста, длина сквозной
+    /// трещины, её площадь и напряжение изгиба. СИ.
+    #[func]
+    fn weld_sample(&self, index: i64) -> PackedFloat64Array {
+        let Some(p) = self
+            .world
+            .as_ref()
+            .and_then(|w| w.flooding.as_ref())
+            .and_then(|n| n.panels.get(index as usize))
+        else {
+            return PackedFloat64Array::new();
+        };
+        let Some(w) = &p.weld else {
+            return PackedFloat64Array::new();
+        };
+        PackedFloat64Array::from(
+            &[
+                w.depth_m,
+                p.gauge_m,
+                w.cycles(),
+                2. * w.half_m,
+                w.area_m2(p.stress_pa),
+                p.stress_pa,
+            ][..],
+        )
+    }
+
+    /// Самый повреждённый шов с дефектом от половины толщины.
+    #[func]
+    fn weld_warning(&self) -> GString {
+        let Some(net) = self.world.as_ref().and_then(|w| w.flooding.as_ref()) else {
+            return GString::new();
+        };
+        let worst = net
+            .panels
+            .iter()
+            .filter_map(|p| {
+                let w = p.weld.as_ref()?;
+                let ratio = w.depth_m / p.gauge_m;
+                (ratio >= 0.5).then_some((ratio, p, w))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, p, w)) = worst else {
+            return GString::new();
+        };
+        let message = if w.half_m > 0. {
+            format!("сквозная трещина {:.1} мм", 2000. * w.half_m)
+        } else {
+            format!(
+                "глубина дефекта {:.3} из {:.1} мм",
+                w.depth_m * 1000.,
+                p.gauge_m * 1000.
+            )
+        };
+        GString::from(format!("{} · {message}", net.openings[p.seam].name).as_str())
+    }
+
     /// Добавка от отражения на каждом листе, Па. Знак как у перепада в panel_sample.
     #[func]
     fn panel_strikes_pa(&self) -> PackedFloat64Array {

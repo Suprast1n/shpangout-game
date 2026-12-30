@@ -58,6 +58,8 @@ func start(moving: bool, opened: bool) -> bool:
 	var net: Dictionary = JSON.parse_string(JSON.parse_string(ship.trial_save()).recipe.flooding_json)
 	# В обоих вариантах изолируем вытеснение воды от удара по опорам.
 	net.erase("floor_strikes")
+	for p in net.panels:
+		p.erase("weld")
 	if not moving:
 		net.bracing.erase("local")
 	for i in net.compartments.size():

@@ -20,6 +20,8 @@ mod bracing;
 pub use bracing::{Brace, Bracing, SkinLayout};
 mod build;
 mod doors;
+mod fatigue;
+pub use fatigue::Weld;
 mod flex;
 pub use flex::SteelPanel;
 mod deck_flow;

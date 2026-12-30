@@ -9,3 +9,9 @@ func _init() -> void:
 	stop_ticks = 9*RATE
 	gate_titles = ["Вернуть профиль 2 мм","Усилить до 3 мм"]
 	gate.tooltip_text = "Заново провести оба опыта с другой толщиной профиля стойки №5."
+
+func _ready() -> void:
+	super()
+	var fatigue := Button.new()
+	button(fatigue,"Усталость шва",356,32,177)
+	fatigue.pressed.connect(func():get_tree().change_scene_to_file("res://scenes/fatigue_lab.tscn"))

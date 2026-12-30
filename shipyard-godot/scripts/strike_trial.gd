@@ -86,14 +86,20 @@ func start(impact: bool,thin: bool) -> bool:
 		if panel.axis==1 and absf(seam.xy[0])<.31 and panel.height_m>2.:
 			var left: bool = net.compartments[seam.a.Compartment].y_center<0.
 			strips.append([i,1. if left else -1.])
-	if receivers.is_empty() or strips.size()!=2 or not ship.attach_flooding(JSON.stringify(Squeeze.integers(net),"",false,true)):
+	if receivers.is_empty() or strips.size()!=2:
+		return false
+	var amplitude := prepare_wave(net)
+	if amplitude<0. or not ship.attach_flooding(JSON.stringify(Squeeze.integers(net),"",false,true)):
 		return false
 	var posts: Array = JSON.parse_string(ship.brace_report())
 	for i in posts.size():
 		if posts[i].id==5:
 			post = i
 			capacity = posts[i].capacity_n
-	return post>=0 and ship.set_beam_wave(PERIOD,AMPLITUDE)
+	return post>=0 and ship.set_beam_wave(PERIOD,amplitude)
+
+func prepare_wave(_net: Dictionary) -> float:
+	return AMPLITUDE
 
 func step() -> bool:
 	ship.advance_ticks(1)

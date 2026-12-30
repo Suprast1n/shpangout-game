@@ -26,6 +26,9 @@ pub struct SteelPanel {
     pub height_m: f64,
     pub pitch_m: f64,
     pub gauge_m: f64,
+    /// У старых рецептов и изолированных испытаний нет истории шва.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weld: Option<super::Weld>,
     /// Знак плюс соответствует изгибу от первого помещения ко второму.
     #[serde(default)]
     pub set_m: f64,
@@ -64,6 +67,7 @@ impl SteelPanel {
             height_m,
             pitch_m,
             gauge_m,
+            weld: None,
             set_m: 0.,
             peak_set_m: 0.,
             pressure_pa: 0.,
@@ -165,6 +169,9 @@ impl FloodingNetwork {
                 || !(0.1..=50.).contains(&p.height_m)
                 || !(0.1..=3.).contains(&p.pitch_m)
                 || !(0.002..=0.1).contains(&p.gauge_m)
+                || p.weld
+                    .as_ref()
+                    .is_some_and(|w| !w.valid(p.gauge_m, o.area / o.span))
                 || !(0. ..=0.05 * p.pitch_m).contains(&p.peak_set_m)
                 || !(0. ..=p.peak_set_m).contains(&p.set_m.abs())
                 || p.door.is_some_and(|i| {
@@ -192,6 +199,9 @@ impl FloodingNetwork {
                 mix(0x737472696b6531);
                 mix(p.strike.pressure_pa.to_bits());
                 mix(p.strike.rate.to_bits());
+            }
+            if let Some(weld) = &p.weld {
+                weld.hash(&mut mix);
             }
             mix(0x666c65783031);
             mix(p.seam as u64);
@@ -320,8 +330,23 @@ impl FloodingNetwork {
             p.advance(p.pressure_pa, p.contact_pa, dt);
             let (door, jam) = (p.door, p.jam());
             let o = &mut self.openings[p.seam];
-            let gap = p.seam_gap().min(o.span);
-            if gap > 0. && !o.open {
+            let mut gap = p.seam_gap();
+            if let Some(weld) = &mut p.weld {
+                let width = o.area / o.span;
+                if width > 0. {
+                    if weld.observe(p.stress_pa, p.gauge_m, width) {
+                        self.history.push((
+                            self.time,
+                            format!("Сквозная трещина в соединении «{}»", o.name),
+                        ));
+                    }
+                    // Оба механизма раскрывают один участок. Просвет
+                    // сквозной трещины приводим к ширине существующего шва.
+                    gap = gap.max(weld.area_m2(p.stress_pa) / width);
+                }
+            }
+            let gap = gap.min(o.span);
+            if gap > 0. && !o.open && !p.weld.as_ref().is_some_and(|w| w.half_m > 0.) {
                 self.history
                     .push((self.time, format!("Раскрылся шов «{}»", o.name)));
             }

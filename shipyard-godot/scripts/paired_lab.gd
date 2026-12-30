@@ -9,7 +9,11 @@ var stop_ticks: int
 var previous := "res://scenes/panel_lab.tscn"
 var gate_titles: Array
 const SIZE := Vector2(1200,720)
-const SPEED := [0.125,0.25,1.]
+var speeds := [0.125,0.25,1.]
+var rate_names := ["×0,125","×0,25","×1"]
+var view_title := "В трюм"
+var step_ticks := 3
+var step_title := "Шаг 0,025 с"
 var trials := []
 var play := Button.new()
 var gate := Button.new()
@@ -54,7 +58,7 @@ func _ready() -> void:
 		var result: int = TrialSession.enter_editor(trials[1].drawing(),"")
 		if result!=OK:
 			fail(error_string(result)))
-	button(view,"В трюм",693,32,144)
+	button(view,view_title,693,32,144)
 	view.pressed.connect(toggle_view)
 	var back := Button.new()
 	button(back,"Назад",1036,32,134)
@@ -66,14 +70,14 @@ func _ready() -> void:
 		else:
 			running = not running
 			refresh())
-	button(rate,["×0,125","×0,25","×1"][speed],168,642,110)
+	button(rate,rate_names[speed],168,642,110)
 	rate.pressed.connect(func():
-		speed = (speed+1)%SPEED.size()
-		rate.text = ["×0,125","×0,25","×1"][speed])
-	button(step,"Шаг 0,025 с",288,642,154)
+		speed = (speed+1)%speeds.size()
+		rate.text = rate_names[speed])
+	button(step,step_title,288,642,154)
 	step.pressed.connect(func():
 		running = false
-		advance(3)
+		advance(step_ticks)
 		refresh())
 	var reset := Button.new()
 	button(reset,"Сначала",452,642,124)
@@ -111,7 +115,7 @@ func toggle_view() -> void:
 		hold.hide()
 		hold.queue_free()
 		hold = null
-		view.text = "В трюм"
+		view.text = view_title
 	else:
 		hold = camera_script.new()
 		desk.add_child(hold)
@@ -175,7 +179,7 @@ func refresh() -> void:
 func _process(dt: float) -> void:
 	if not running:
 		return
-	fraction += minf(dt,.2)*SPEED[speed]*RATE
+	fraction += minf(dt,.2)*speeds[speed]*RATE
 	var count := int(fraction)
 	if count>0:
 		fraction -= count

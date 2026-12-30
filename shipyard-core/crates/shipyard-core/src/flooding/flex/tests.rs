@@ -193,3 +193,46 @@ fn design_compiler_links_steel_wall_and_door_without_cutting_a_dry_path() {
         .panels
         .is_empty());
 }
+
+#[test]
+fn fatigue_uses_the_same_seam_for_both_directions_without_duplicating_volume() {
+    use crate::flooding::Weld;
+    let mut n = setup(0.6);
+    let mut weld = Weld::new(0.004);
+    weld.half_m = 0.025;
+    n.panels[0].weld = Some(weld);
+    n.validate().unwrap();
+    let dt = 1. / 120.;
+    for sign in [1., -1.] {
+        n.compartments[0].water = if sign > 0. { 19.2 } else { 0. };
+        n.compartments[1].water = 19.2 - n.compartments[0].water;
+        n.step(dt);
+        let p = &n.panels[0];
+        let o = &n.openings[p.seam];
+        assert_eq!(p.set_m, 0.);
+        assert!(o.moved * sign > 0.);
+        assert!((o.effective_area() - p.weld.as_ref().unwrap().area_m2(p.stress_pa)).abs() < 1e-14);
+        assert!((n.total_water() - 19.2).abs() < 1e-12);
+        assert!(n.balance.residual().abs() < 1e-12);
+    }
+}
+
+#[test]
+fn old_panel_has_no_weld_state_and_a_new_one_hashes_unfinished_cycles() {
+    use crate::flooding::Weld;
+    let mut n = setup(0.6);
+    let old = serde_json::to_string(&n).unwrap();
+    assert!(!old.contains("weld"));
+    let mut w = Weld::new(0.0001);
+    let mut hashes = Vec::new();
+    for s in [0., 100e6, 50e6] {
+        w.observe(s, 0.004, 4.);
+        n.panels[0].weld = Some(w.clone());
+        let mut data = Vec::new();
+        n.hash_panels(|v| data.push(v));
+        assert!(!hashes.contains(&data));
+        hashes.push(data);
+    }
+    n.panels[0].weld = Some(Weld::new(0.005));
+    assert!(n.validate().is_err());
+}

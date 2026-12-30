@@ -26,7 +26,7 @@ func measure(control,live) -> void:
 
 func _draw() -> void:
 	text(32,32,"Ш П А Н Г О У Т      /      Ж И В У Ч Е С Т Ь",15,BRASS)
-	text(30,71,"Удар в продольную переборку",30)
+	text(30,71,"Удар в переборку",30)
 	if not lab.error.is_empty():
 		text(32,122,lab.error,16,BRASS)
 		return

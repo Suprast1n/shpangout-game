@@ -96,13 +96,19 @@ func reset() -> void:
 	ship.advance_ticks(120)
 	refresh()
 
-# После JSON.parse_string индексы Godot представлены числами с плавающей точкой.
+# После JSON.parse_string индексы и счётчики представлены числами с плавающей точкой.
 func prepare_openings(net: Dictionary) -> void:
 	gate = -1
 	lower_gate = -1
 	for panel in net.get("panels", []):
 		panel.seam = int(panel.seam)
 		panel.axis = int(panel.axis)
+		if panel.get("weld")!=null:
+			var weld: Dictionary = panel.weld
+			weld.growing_halves = int(weld.get("growing_halves",0))
+			if weld.has("turns"):
+				for j in weld.turns.size():
+					weld.turns[j] = int(weld.turns[j])
 		if panel.door != null:
 			panel.door = int(panel.door)
 	for i in net.openings.size():
