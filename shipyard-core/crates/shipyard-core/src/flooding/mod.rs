@@ -18,6 +18,8 @@ pub use bilge::{bilge_flow, steam_per_m3, Bilge};
 pub use manifold::{air_suction, suction_head, Intake};
 mod build;
 mod doors;
+mod flex;
+pub use flex::SteelPanel;
 mod deck_flow;
 pub use deck_flow::levels::FlowLevel;
 pub use deck_flow::reflection::wall_depth;
@@ -607,6 +609,9 @@ pub struct FloodingNetwork {
     pub sea_level: f64,
     pub openings: Vec<Opening>,
     pub bulkheads: Vec<Bulkhead>,
+    /// Местный изгиб стальных стен. В старых схемах состав пуст.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panels: Vec<SteelPanel>,
     pub pumps: Vec<Pump>,
     /// Доступная электрическая мощность на насосы, Вт.
     pub power_budget_w: f64,
@@ -737,6 +742,7 @@ impl FloodingNetwork {
             sea_level,
             openings: Vec::new(),
             bulkheads: Vec::new(),
+            panels: Vec::new(),
             pumps: Vec::new(),
             power_budget_w: 50_000.0,
             rho: RHO_SEAWATER,
@@ -751,6 +757,12 @@ impl FloodingNetwork {
         self.compartments.push(c);
         self.last_net_flow.push(0.0);
         self.compartments.len() - 1
+    }
+
+    /// При удалении всех проёмов исчезают также их индексы в модели стен.
+    pub(crate) fn clear_openings(&mut self) {
+        self.panels.clear();
+        self.openings.clear();
     }
 
     pub fn add_opening(&mut self, o: Opening) -> usize {
@@ -800,7 +812,11 @@ impl FloodingNetwork {
 
     /// Приказ «закрыть дверь» (в геймплее приходит с задержкой ~5 с).
     pub fn set_opening_open(&mut self, name: &str, open: bool) -> bool {
-        if let Some(o) = self.openings.iter_mut().find(|o| o.name == name) {
+        if let Some(k) = self.openings.iter().position(|o| o.name == name) {
+            if self.panel_blocks_order(k, open) {
+                return false;
+            }
+            let o = &mut self.openings[k];
             o.open = open;
             true
         } else {
@@ -1016,6 +1032,7 @@ impl FloodingNetwork {
                 ));
             }
         }
+        self.validate_panels()?;
         for b in &self.bulkheads {
             if b.a >= n || b.b >= n || b.a == b.b {
                 return Err(CoreError::Invalid(

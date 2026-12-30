@@ -176,6 +176,8 @@ mod tests {
         let bare = h.with_shaft(r, 1, false).unwrap();
         assert!(lateral(&FloodingNetwork::from_design(&bare, 0.8).unwrap()));
         // Изолируем проходы от обходных путей вокруг концов частичных настилов.
+        // Оставляем только вертикальные переходы, без швов боковых стен.
+        net.panels.clear();
         net.openings.retain(|o| {
             o.name == "Проём"
                 && o.xy

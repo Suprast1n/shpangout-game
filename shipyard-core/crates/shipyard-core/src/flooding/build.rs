@@ -619,6 +619,7 @@ impl FloodingNetwork {
                 p.vertical() && p.a[axis] == at && p.b[axis] == at && p.covers(1 - axis, mid)
             })
             .collect();
+        let first = self.openings.len();
         let levels = cuts(lo, hi, panels.iter().flat_map(|p| [p.a[2], p.b[2]]));
         for z in levels.windows(2) {
             let height = z[1] - z[0];
@@ -660,6 +661,60 @@ impl FloodingNetwork {
                 matches!(p, Port::Compartment(i) if self.compartments[i].weather_deck));
             self.sample_edge(o, xy, 1 - axis, raised && !weather);
         }
+        // Только настоящий лист между двумя внутренними помещениями.
+        // Вырез в сплошной стенке не превращаем в дополнительную стенку.
+        let (Port::Compartment(a), Port::Compartment(b)) = (cell.port, b) else {
+            return;
+        };
+        if self.compartments[a].weather_deck
+            || self.compartments[b].weather_deck
+            || hi - lo < 0.1
+            || s[1] - s[0] < 0.001
+        {
+            return;
+        }
+        let backing = panels
+            .iter()
+            .rev()
+            .find(|p| p.kind == Tool::Wall && p.covers(2, lo + 1e-7));
+        let Some(wall) = backing.filter(|p| p.material == Stock::Steel) else {
+            return;
+        };
+        let height = hi.min(wall.b[2]) - lo;
+        if height < 0.1 {
+            return;
+        }
+        let door = (first..self.openings.len()).find(|&k| {
+            self.openings[k]
+                .door_seal
+                .is_some_and(|s| !s.cabin && s.frame[2] < lo + height)
+        });
+        if self.openings[first..]
+            .iter()
+            .any(|o| o.z - 0.5 * o.span <= lo + 1e-7 && !o.door_seal.is_some_and(|s| !s.cabin))
+        {
+            return;
+        }
+        let width = s[1] - s[0];
+        let mut seam = Opening::new(
+            format!("Шов №{}", self.panels.len() + 1),
+            cell.port,
+            Port::Compartment(b),
+            width * 0.008,
+            lo + 0.004,
+            Kind::BulkheadRupture,
+        )
+        .closed()
+        .with_cd(0.62);
+        seam.xy = Some(xy);
+        seam.span = 0.008;
+        seam.patch_factor = 0.;
+        let k = self.add_opening(seam);
+        // Лист 4 мм соответствует Stock::surface_density. Пролёт берём по
+        // физической ширине стены, а не по ширине расчётного среза.
+        let pitch = (wall.b[1 - axis] - wall.a[1 - axis]).clamp(0.1, 0.6);
+        self.panels
+            .push(super::SteelPanel::new(k, door, axis, height, pitch, 0.004));
     }
 }
 

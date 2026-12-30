@@ -150,7 +150,10 @@ func _controls() -> void:
 	var wide := Button.new()
 	wide.text = "Широкий трюм"
 	wide.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/wide_hold.tscn"))
-	for button in [view,seal,pause,reset,stairs,wide,back]:
+	var panel_lab := Button.new()
+	panel_lab.text = "Переборка"
+	panel_lab.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/panel_lab.tscn"))
+	for button in [view,seal,pause,reset,stairs,wide,panel_lab,back]:
 		button.focus_mode = Control.FOCUS_NONE
 		row.add_child(button)
 	readout.add_theme_color_override("font_color",Color("d6edf0"))

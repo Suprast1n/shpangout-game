@@ -117,6 +117,19 @@ func compare_roll(angles: PackedFloat64Array) -> void:
 			net = net.replace('"local_heads":true', '"local_heads":false')
 			net = net.replace('"large_angles":true', '"large_angles":false')
 			net = net.replace('"wall_contact":true', '"wall_contact":false')
+			# В старой сети не было дополнительных рёбер швов. Восстанавливаем
+			# прежний порядок проёмов и номера дверей для исходного хеша.
+			var earlier: Dictionary = JSON.parse_string(net)
+			var seams := []
+			for panel in earlier.panels:
+				seams.append(int(panel.seam))
+			seams.sort()
+			seams.reverse()
+			for k in seams:
+				earlier.openings.remove_at(k)
+			earlier.erase("panels")
+			lab.prepare_openings(earlier)
+			net = JSON.stringify(earlier)
 		check(ship.load_blueprint(recipe.blueprint_json, recipe.mass_kg, recipe.kg) and ship.attach_flooding(net), "Сборка контроля")
 		ship.advance_ticks(120)
 		ship.order_opening(lab.gate, true, 0.)

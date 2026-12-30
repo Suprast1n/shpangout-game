@@ -1,0 +1,267 @@
+//! Упругий изгиб стальной полосы между стойками и остаточный перекос.
+//! Вода проходит через обычные рёбра графа — шов и полосу под полотном.
+use super::{FloodingNetwork, OpeningKind, Port, Vec3};
+use crate::{materials::Material, CoreError, Result, GRAVITY};
+use serde::{Deserialize, Serialize};
+
+const SETTLE_S: f64 = 2.5;
+const FRAME_CLEARANCE: f64 = 0.003;
+const SEAM_CLEARANCE: f64 = 0.006;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SteelPanel {
+    /// Индексы проёмов шва и связанной с ним непроницаемой двери.
+    pub seam: usize,
+    pub door: Option<usize>,
+    /// Ось нормали к стенке (0 — поперечная, 1 — продольная).
+    pub axis: usize,
+    pub height_m: f64,
+    pub pitch_m: f64,
+    pub gauge_m: f64,
+    /// Знак плюс соответствует изгибу от первого помещения ко второму.
+    #[serde(default)]
+    pub set_m: f64,
+    #[serde(default)]
+    pub peak_set_m: f64,
+    #[serde(skip)]
+    pub pressure_pa: f64,
+    #[serde(skip)]
+    pub contact_pa: f64,
+    #[serde(skip)]
+    pub bow_m: f64,
+    #[serde(skip)]
+    pub stress_pa: f64,
+}
+
+impl SteelPanel {
+    pub fn new(
+        seam: usize,
+        door: Option<usize>,
+        axis: usize,
+        height_m: f64,
+        pitch_m: f64,
+        gauge_m: f64,
+    ) -> Self {
+        Self {
+            seam,
+            door,
+            axis,
+            height_m,
+            pitch_m,
+            gauge_m,
+            set_m: 0.,
+            peak_set_m: 0.,
+            pressure_pa: 0.,
+            contact_pa: 0.,
+            bow_m: 0.,
+            stress_pa: 0.,
+        }
+    }
+
+    /// Эквивалентная ширина раскрытия шва. Остаточное раскрытие не убывает.
+    pub fn seam_gap(&self) -> f64 {
+        ((self.peak_set_m - SEAM_CLEARANCE) * 0.20).max(0.)
+    }
+
+    pub fn jam(&self) -> f64 {
+        ((self.peak_set_m - FRAME_CLEARANCE) * 0.5).clamp(0., 0.2)
+    }
+
+    // Полоса единичной высоты, заделка по обоим краям. Остаточный изгиб
+    // следует за превышением предела с линейным кинематическим упрочнением.
+    fn advance(&mut self, pressure: f64, contact: f64, dt: f64) {
+        let t = self.gauge_m;
+        let l = self.pitch_m;
+        let steel = Material::STEEL;
+        let k = 32. * steel.young * t.powi(3) / l.powi(4);
+        let limit = 2. * steel.yield_strength * (t / l).powi(2);
+        let hardening = 0.5 * k;
+        let trial = pressure - hardening * self.set_m;
+        let excess = trial - trial.clamp(-limit, limit);
+        let cap = 0.05 * l;
+        self.set_m =
+            (self.set_m + excess / hardening * (-(-dt / SETTLE_S).exp_m1())).clamp(-cap, cap);
+        self.peak_set_m = self.peak_set_m.max(self.set_m.abs());
+        // Короткий набег влияет только на упругий отклик. Его амплитуда
+        // ещё не сверена с измерениями, поэтому он не рвёт соединение.
+        self.pressure_pa = pressure;
+        self.contact_pa = contact;
+        self.stress_pa = pressure * l * l / (2. * t * t);
+        self.bow_m = self.set_m + (pressure + contact) / k;
+    }
+}
+
+// Средняя положительная часть линейного напора по высоте. Ноль между
+// концами отсекает сухой треугольник, включая случай перевёрнутого судна.
+fn wet_mean(a: f64, b: f64) -> f64 {
+    if a.min(b) >= 0. {
+        (a + b) * 0.5
+    } else if a.max(b) <= 0. {
+        0.
+    } else {
+        a.max(b).powi(2) / (2. * (a - b).abs())
+    }
+}
+
+impl FloodingNetwork {
+    pub(super) fn validate_panels(&self) -> Result<()> {
+        let mut seen = std::collections::BTreeSet::new();
+        for p in &self.panels {
+            let Some(o) = self.openings.get(p.seam) else {
+                return Err(CoreError::Invalid("не найден шов переборки"));
+            };
+            if !self.spatial
+                || !seen.insert(p.seam)
+                || o.kind != OpeningKind::BulkheadRupture
+                || !matches!((o.a, o.b), (Port::Compartment(_), Port::Compartment(_)))
+                || o.span <= 0.
+                || o.xy.is_none()
+                || o.component_id.is_some()
+                || p.axis > 1
+                || !(0.1..=50.).contains(&p.height_m)
+                || !(0.1..=3.).contains(&p.pitch_m)
+                || !(0.002..=0.1).contains(&p.gauge_m)
+                || !(0. ..=0.05 * p.pitch_m).contains(&p.peak_set_m)
+                || !(0. ..=p.peak_set_m).contains(&p.set_m.abs())
+                || p.door.is_some_and(|i| {
+                    !self.openings.get(i).is_some_and(|d| {
+                        d.door_seal.is_some_and(|s| !s.cabin && s.axis != p.axis)
+                            && ((d.a, d.b) == (o.a, o.b) || (d.a, d.b) == (o.b, o.a))
+                            && d.xy
+                                .zip(o.xy)
+                                .is_some_and(|(x, y)| (x[p.axis] - y[p.axis]).abs() < 1e-6)
+                    })
+                })
+            {
+                return Err(CoreError::Invalid(
+                    "проверьте геометрию стальной переборки, шов и дверь",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn hash_panels(&self, mut mix: impl FnMut(u64)) {
+        for p in &self.panels {
+            mix(0x666c65783031);
+            mix(p.seam as u64);
+            mix(p.door.map_or(u64::MAX, |i| i as u64));
+            mix(p.axis as u64);
+            for v in [p.height_m, p.pitch_m, p.gauge_m, p.set_m, p.peak_set_m] {
+                mix(v.to_bits());
+            }
+        }
+    }
+
+    fn same_leaf(&self, i: usize, k: usize) -> bool {
+        i == k
+            || self.openings[i]
+                .component_id
+                .is_some_and(|id| self.openings[k].component_id == Some(id))
+    }
+
+    pub(super) fn panel_door(&self, k: usize) -> bool {
+        self.panels
+            .iter()
+            .filter_map(|p| p.door)
+            .any(|i| self.same_leaf(i, k))
+    }
+
+    pub(crate) fn panel_blocks_order(&self, k: usize, open: bool) -> bool {
+        self.panels.iter().any(|p| p.seam == k)
+            || (open
+                && self
+                    .openings
+                    .get(k)
+                    .is_some_and(|o| !o.open && o.door_seal.is_some_and(|s| s.jam_m > 0.))
+                && self.panel_door(k))
+    }
+
+    fn panel_load(&self, p: &SteelPanel, dt: f64) -> (f64, f64) {
+        let o = &self.openings[p.seam];
+        let (Port::Compartment(a), Port::Compartment(b)) = (o.a, o.b) else {
+            return (0., 0.);
+        };
+        let mut lo = self.opening_center(o);
+        lo.z -= o.span * 0.5;
+        let hi = lo + Vec3::z() * p.height_m;
+        let pressure = if let Some(cols) = self.wall_columns(o) {
+            let [x, y] = cols.map(|r| wet_mean(r.depth, r.depth - self.up.z * p.height_m));
+            x - y
+        } else {
+            let head = |i: usize| {
+                let c = &self.compartments[i];
+                let depth = |at| self.level_at(i, at) - self.up.dot(&at);
+                c.air_head(self.is_vented(i), self.rho)
+                    + if c.water > 0. {
+                        wet_mean(depth(lo), depth(hi))
+                    } else {
+                        0.
+                    }
+            };
+            head(a) - head(b)
+        };
+        let width = o.area / o.span;
+        let forward = self.compartments[a].center()[p.axis] < self.compartments[b].center()[p.axis];
+        let face = 2 * p.axis + usize::from(forward);
+        let along = 1 - p.axis;
+        let mut impact = 0.;
+        for c in self.turning_contacts() {
+            if (c.point[p.axis] - lo[p.axis]).abs() > 1e-6
+                || (c.point[along] - lo[along]).abs() > 0.5 * width
+                || c.point.z < lo.z
+                || c.point.z > hi.z
+            {
+                continue;
+            }
+            if c.room == a && c.face == face {
+                impact += c.impulse;
+            }
+            if c.room == b && c.face == (face ^ 1) {
+                impact -= c.impulse;
+            }
+        }
+        (
+            self.rho * GRAVITY * pressure,
+            impact / (dt * width * p.height_m),
+        )
+    }
+
+    pub(super) fn advance_panels(&mut self, dt: f64) {
+        for i in 0..self.panels.len() {
+            let (pressure, hit) = self.panel_load(&self.panels[i], dt);
+            let p = &mut self.panels[i];
+            p.advance(pressure, hit, dt);
+            let (door, jam) = (p.door, p.jam());
+            let o = &mut self.openings[p.seam];
+            let gap = p.seam_gap().min(o.span);
+            if gap > 0. && !o.open {
+                self.history
+                    .push((self.time, format!("Раскрылся шов «{}»", o.name)));
+            }
+            o.open = gap > 0.;
+            o.patch_factor = gap / o.span;
+            let Some(k) = door else { continue };
+            if jam <= 0. {
+                continue;
+            }
+            let announce = self.openings[k].door_seal.is_some_and(|s| s.jam_m == 0.);
+            for j in 0..self.openings.len() {
+                if self.same_leaf(k, j) {
+                    if let Some(seal) = &mut self.openings[j].door_seal {
+                        seal.jam_m = seal.jam_m.max(jam);
+                    }
+                }
+            }
+            if announce {
+                self.history.push((
+                    self.time,
+                    format!("Перекос рамы «{}»", self.openings[k].name),
+                ));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

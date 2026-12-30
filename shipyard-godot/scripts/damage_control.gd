@@ -1638,6 +1638,9 @@ func _update_dcc(s: Dictionary) -> void:
 	for o in f.get("openings",[]):
 		if o.kind in ["passage","gunwale","scupper"]:
 			continue
+		# В списке повреждений показываем только раскрывшиеся швы.
+		if o.kind == "bulkhead_rupture" and not o.open:
+			continue
 		if o.get("profile_hatch")!=null:
 			var group := int(o.profile_hatch)
 			if seen.has(group):
@@ -1666,12 +1669,14 @@ func _update_dcc(s: Dictionary) -> void:
 				"obstructed":
 					row["state"].text = "помеха · %.0f мм" % o.door_gap_mm
 				"jammed":
-					row["state"].text = "перекос · %.0f мм" % o.door_gap_mm
+					row["state"].text = "перекос · %.2f мм" % o.door_gap_mm
 			row["button"].text = "Закрыть" if is_open else "Открыть"
 			if o.get("operable",false):
 				row["button"].disabled=o.get("shattered",false)
 				row["state"].text="выбито" if o.get("shattered",false) else ("открыто" if is_open else ("трещина" if o.cracked else "закрыто"))
 			_rebind(row["button"].pressed, _on_opening.bind(idx, row["kind"], is_open))
+		elif row["kind"] == "bulkhead_rupture":
+			row["state"].text = "раскрытие %.2f см²" % (10000.0 * o.effective_area_m2)
 		elif row["kind"] == "window":
 			row["state"].text = "выбито" if is_open else ("трещина" if o.get("cracked", false) else "целое")
 		else:

@@ -25,7 +25,7 @@ impl FloodingNetwork {
         let base = hull.min_y();
         if layout == Layout::Open {
             // Открытая лодка: поперечных водонепроницаемых стенок нет.
-            self.openings.clear();
+            self.clear_openings();
             self.bulkheads.clear();
             self.pumps.clear();
             for i in 1..n {

@@ -506,7 +506,7 @@ fn separate_bilge_uses_only_spent_steam_and_retains_water_below_intake() {
     // Эталон A·h относится к горизонтальному настилу и изолированному объёму.
     w.body.orientation = nalgebra::UnitQuaternion::identity();
     let net = w.flooding.as_mut().unwrap();
-    net.openings.clear();
+    net.clear_openings();
     net.inertial = false;
     let id = net.pumps[0].from;
     let c = &mut net.compartments[id];
@@ -602,7 +602,7 @@ fn flooded_boiler_runs_bilge_on_residual_pressure_then_stops() {
     w.body.orientation = nalgebra::UnitQuaternion::identity();
     let grate = plant(&w).boilers[0].grates[0];
     let net = w.flooding.as_mut().unwrap();
-    net.openings.clear();
+    net.clear_openings();
     net.inertial = false;
     for c in &mut net.compartments {
         if c.base_z <= grate.z && grate.z < c.base_z + c.height {
@@ -646,7 +646,7 @@ fn manifold_trial() -> ShipWorld {
     assert_eq!(net.pumps.len(), 2);
     assert_ne!(net.pumps[0].from, net.pumps[1].from);
     net.inertial = false;
-    net.openings.clear();
+    net.clear_openings();
     for p in &net.pumps {
         let c = &mut net.compartments[p.from];
         c.water = c.plan_area() * 0.16;
@@ -716,7 +716,7 @@ fn manifold_many_intakes_one_pump_no_crossflow_or_shared_power_gain() {
         open: true,
     });
     let mut n = FloodingNetwork::from_design(&w.hull, w.draft()).unwrap();
-    n.openings.clear();
+    n.clear_openings();
     n.inertial = false;
     let j = n.pumps[1].from;
     let i = n.pumps[0].from;

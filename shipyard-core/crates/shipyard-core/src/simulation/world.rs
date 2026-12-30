@@ -2208,6 +2208,7 @@ impl ShipWorld {
                 }
                 net.turning.hash_into(&mut mix);
             }
+            net.hash_panels(&mut mix);
             net.deck_flow.hash_into(&mut mix);
             for q in &net.momentum {
                 mix(q[0].to_bits());

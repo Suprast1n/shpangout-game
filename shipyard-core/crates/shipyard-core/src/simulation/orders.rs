@@ -56,6 +56,12 @@ impl Order {
     pub fn apply(&self, net: &mut FloodingNetwork) -> Option<String> {
         match self {
             Order::SetOpening { index, open } => {
+                if net.panel_blocks_order(*index, *open) {
+                    return Some(format!(
+                        "«{}» заблокировано деформацией переборки",
+                        net.openings.get(*index)?.name
+                    ));
+                }
                 let o = net.openings.get_mut(*index)?;
                 if o.shattered {
                     return None;

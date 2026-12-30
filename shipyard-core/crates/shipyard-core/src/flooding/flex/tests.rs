@@ -1,0 +1,193 @@
+use super::*;
+use crate::flooding::{Compartment, Contact, DoorSeal, Opening};
+use crate::geometry::{Hull, Part, Stock, Tool};
+use crate::simulation::Order;
+
+fn setup(pitch: f64) -> FloodingNetwork {
+    let mut n = FloodingNetwork::new(0.);
+    n.spatial = true;
+    for (x, v) in [(-2., 19.2), (0., 0.)] {
+        n.add_compartment(
+            Compartment::new("Трюм", 2., 4., 0., 3.)
+                .at_x(x)
+                .with_water(v),
+        );
+    }
+    let mut door = Opening::new(
+        "Клинкет",
+        Port::Compartment(0),
+        Port::Compartment(1),
+        1.8,
+        1.,
+        OpeningKind::Door,
+    )
+    .closed();
+    door.xy = Some([0., 0.]);
+    door.span = 1.8;
+    door.door_seal = Some(DoorSeal::new(false, 1, [-0.5, 0.5, 0.1, 1.9]));
+    n.add_opening(door);
+    let mut slot = Opening::new(
+        "Шов",
+        Port::Compartment(0),
+        Port::Compartment(1),
+        0.032,
+        0.004,
+        OpeningKind::BulkheadRupture,
+    )
+    .closed();
+    slot.xy = Some([0., 0.]);
+    slot.span = 0.008;
+    slot.patch_factor = 0.;
+    n.add_opening(slot);
+    n.panels
+        .push(SteelPanel::new(1, Some(0), 0, 2.4, pitch, 0.004));
+    n.validate().unwrap();
+    n
+}
+
+#[test]
+fn pressure_is_signed_and_recovers_without_yielding() {
+    let mut n = setup(0.6);
+    let dt = 1. / 120.;
+    n.step(dt);
+    let p = n.panels[0].pressure_pa;
+    assert!((p - n.rho * GRAVITY * 1.2).abs() < 1e-8);
+    let w = n.panels[0].bow_m;
+    assert!(w > 0. && n.panels[0].set_m == 0.);
+    n.compartments[1].water = 19.2;
+    n.step(dt);
+    assert_eq!(n.panels[0].bow_m, 0.);
+    n.compartments[0].water = 0.;
+    n.step(dt);
+    assert!((n.panels[0].bow_m + w).abs() < 1e-12);
+    assert!(n.openings.iter().all(|o| o.moved == 0.));
+}
+
+#[test]
+fn overload_leaves_distinct_door_and_seam_flows_with_reverse_and_no_lost_water() {
+    let mut n = setup(1.);
+    let dt = 1. / 120.;
+    let mut door_only = false;
+    let mut total = 0.;
+    for _ in 0..1200 {
+        n.step(dt);
+        let (door, seam) = (n.openings[0].moved, n.openings[1].moved);
+        door_only |= door > 0. && seam == 0.;
+        total += (door + seam) * dt;
+        assert!((total - n.compartments[1].water).abs() < 1e-10);
+        assert!(n.balance.residual().abs() < 1e-10);
+    }
+    assert!(door_only && n.openings.iter().all(|o| o.moved > 0.));
+    let residual = n.panels[0].set_m;
+    let leak = n.openings[1].effective_area();
+    assert!(residual > 0.006 && leak > 0.);
+    n.compartments[0].water = 8.;
+    n.compartments[1].water = 8.;
+    n.step(dt);
+    assert!((n.panels[0].bow_m - residual).abs() < 1e-10);
+    assert!(n.openings.iter().all(|o| o.moved == 0.));
+    for k in 0..2 {
+        assert!(!n.set_opening_open(if k == 0 { "Клинкет" } else { "Шов" }, k == 0));
+        Order::SetOpening {
+            index: k,
+            open: k == 0,
+        }
+        .apply(&mut n);
+    }
+    assert!(!n.openings[0].open && n.openings[1].open);
+    n.compartments[0].water = 0.;
+    n.step(dt);
+    assert!(n.openings.iter().all(|o| o.moved < 0.));
+    assert!(n.openings[1].effective_area() >= leak);
+}
+
+#[test]
+fn short_hit_flexes_only_the_loaded_wall_and_does_not_add_body_force() {
+    let mut n = setup(1.);
+    n.compartments[0].water = 0.;
+    n.contacts.push(Contact {
+        room: 0,
+        face: 1,
+        point: Vec3::new(0., 0., 1.2),
+        area: 1.,
+        impulse: 96.,
+        pressure: 9600.,
+    });
+    n.advance_panels(0.01);
+    assert!((n.panels[0].contact_pa - 1000.).abs() < 1e-9);
+    assert!(n.panels[0].bow_m > 0. && n.panels[0].set_m == 0.);
+    assert_eq!(
+        n.current_load_at(Vec3::zeros()),
+        (Vec3::zeros(), Vec3::zeros())
+    );
+    n.contacts[0].face = 0;
+    n.advance_panels(0.01);
+    assert_eq!(n.panels[0].bow_m, 0.);
+}
+
+#[test]
+fn split_door_keeps_obstruction_and_does_not_apply_legacy_jam() {
+    let mut n = setup(0.6);
+    n.openings[0].component_id = Some(7);
+    n.openings[0].door_seal.as_mut().unwrap().obstruction_m = 0.06;
+    let mut other = n.openings[0].clone();
+    other.door_seal.as_mut().unwrap().obstruction_m = 0.;
+    n.add_opening(other);
+    n.compartments[0].water = 24.;
+    n.step(1. / 120.);
+    assert_eq!(n.openings[2].door_seal.unwrap().jam_m, 0.);
+    n.panels[0].pitch_m = 1.;
+    n.run(1., 1. / 120.);
+    let first = n.openings[0].door_seal.unwrap();
+    let second = n.openings[2].door_seal.unwrap();
+    assert!(first.jam_m > 0. && first.jam_m == second.jam_m);
+    assert_eq!(first.gap_m(), 0.06);
+}
+
+#[test]
+fn rejects_broken_links_and_illegal_dimensions() {
+    for k in 0..6 {
+        let mut n = setup(1.);
+        match k {
+            0 => n.panels[0].door = Some(3),
+            1 => n.panels[0].axis = 2,
+            2 => n.panels[0].gauge_m = 0.,
+            3 => n.panels[0].seam = 0,
+            4 => n.panels.push(n.panels[0].clone()),
+            _ => n.openings[0].door_seal.as_mut().unwrap().cabin = true,
+        }
+        assert!(n.validate().is_err());
+    }
+}
+
+#[test]
+fn design_compiler_links_steel_wall_and_door_without_cutting_a_dry_path() {
+    let mut hull = Hull::barge("Корпус", 10., 4., 3., 5);
+    hull.parts = vec![
+        Part {
+            kind: Tool::Wall,
+            a: [0., -2., 0.],
+            b: [0., 2., 3.],
+            material: Stock::Steel,
+        },
+        Part {
+            kind: Tool::Door,
+            a: [0., -0.5, 0.1],
+            b: [0., 0.5, 2.],
+            material: Stock::Steel,
+        },
+    ];
+    let n = FloodingNetwork::from_design(&hull, 0.).unwrap();
+    let panel = n.panels.iter().find(|p| p.door.is_some()).unwrap();
+    assert_eq!(panel.gauge_m, 0.004);
+    assert_eq!(n.openings[panel.door.unwrap()].kind, OpeningKind::Door);
+    assert!(n
+        .panels
+        .iter()
+        .all(|p| n.opening_sample(p.seam).unwrap()[1] == 0.));
+    hull.parts[0].material = Stock::Wood;
+    assert!(FloodingNetwork::from_design(&hull, 0.)
+        .unwrap()
+        .panels
+        .is_empty());
+}

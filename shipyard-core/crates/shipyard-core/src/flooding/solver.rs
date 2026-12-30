@@ -384,6 +384,7 @@ impl FloodingNetwork {
                 }
             }
             self.update_glazing();
+            self.advance_panels(dt);
             self.update_door_strain();
         }
         self.cache_vents();

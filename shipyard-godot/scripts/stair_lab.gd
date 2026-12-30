@@ -66,8 +66,6 @@ func reset() -> void:
 	opened=false
 	running=false
 	remainder=0.
-	gate=-1
-	lower_gate = -1
 	lower_open = false
 	peak = 0.
 	offset = [0., -1.2, 1.2][mode.selected]
@@ -89,6 +87,24 @@ func reset() -> void:
 			c.water=0.16*c.breadth*c.length
 		if absf(c.x_start-1.2)<0.00001 and absf(c.base_z-1.44)<0.00001:
 			c.water=0.32*c.breadth*c.length
+	prepare_openings(net)
+	if gate<0 or (offset != 0. and lower_gate<0) or not ship.attach_flooding(JSON.stringify(net)):
+		push_error("Дверь или загрузка "+ship.last_error())
+		report.text=ship.last_error()
+		return
+	boxes=ship.flood_render_boxes()
+	ship.advance_ticks(120)
+	refresh()
+
+# После JSON.parse_string индексы Godot представлены числами с плавающей точкой.
+func prepare_openings(net: Dictionary) -> void:
+	gate = -1
+	lower_gate = -1
+	for panel in net.get("panels", []):
+		panel.seam = int(panel.seam)
+		panel.axis = int(panel.axis)
+		if panel.door != null:
+			panel.door = int(panel.door)
 	for i in net.openings.size():
 		var o: Dictionary=net.openings[i]
 		for port in [o.a,o.b]:
@@ -102,13 +118,6 @@ func reset() -> void:
 			else:
 				gate=i
 			net.openings[i].open=false
-	if gate<0 or (offset != 0. and lower_gate<0) or not ship.attach_flooding(JSON.stringify(net)):
-		push_error("Дверь или загрузка "+ship.last_error())
-		report.text=ship.last_error()
-		return
-	boxes=ship.flood_render_boxes()
-	ship.advance_ticks(120)
-	refresh()
 
 func set_gate(on:bool) -> void:
 	if gate<0 or not ship.order_opening(gate,on,0.):

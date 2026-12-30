@@ -2205,6 +2205,46 @@ impl ShipSim {
             .map_or_else(PackedFloat64Array::new, |v| PackedFloat64Array::from(&v[..]))
     }
 
+    /// Перепад давления, набег, напряжение, полный и остаточный прогиб,
+    /// щель рамы, раскрытие шва, действительные расходы и запасы воды. СИ.
+    #[func]
+    fn panel_sample(&self, index: i64) -> PackedFloat64Array {
+        use shipyard_core::flooding::Port;
+        let Some(n) = self.world.as_ref().and_then(|w| w.flooding.as_ref()) else {
+            return PackedFloat64Array::new();
+        };
+        let Some(p) = n.panels.get(index as usize) else {
+            return PackedFloat64Array::new();
+        };
+        let o = &n.openings[p.seam];
+        let (Port::Compartment(a), Port::Compartment(b)) = (o.a, o.b) else {
+            return PackedFloat64Array::new();
+        };
+        let door = p.door.map(|k| &n.openings[k]);
+        let gap = door
+            .filter(|d| !d.open)
+            .and_then(|d| d.door_seal)
+            .map_or(0., |s| s.gap_m());
+        PackedFloat64Array::from(
+            &[
+                p.pressure_pa,
+                p.contact_pa,
+                p.stress_pa,
+                p.bow_m,
+                p.set_m,
+                gap,
+                o.span * o.patch_factor,
+                door.map_or(0., |d| if d.a == o.a { d.moved } else { -d.moved }),
+                o.moved,
+                n.compartments[a].water,
+                n.compartments[b].water,
+                n.surface(a).elevation,
+                n.surface(b).elevation,
+                door.is_some_and(|d| d.open) as u8 as f64,
+            ][..],
+        )
+    }
+
     /// Бортовые пробоины для отрисовки, в том числе сухие и заделанные.
     /// На каждую две записи: центр в локальной СК Godot и исходная площадь,
     /// затем высота, доля оставшегося просвета, индекс и резерв.

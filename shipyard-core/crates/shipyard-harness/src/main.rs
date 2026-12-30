@@ -7,6 +7,7 @@
 //! Запуск: `cargo run -p shipyard-harness`
 
 mod deck_front;
+mod flex;
 mod meeting;
 mod ports;
 mod reflection;
@@ -84,6 +85,7 @@ fn main() {
     wide::check(&mut add);
     ports::check(&mut add);
     rollover::check(&mut add);
+    flex::check(&mut add);
     if std::env::args().any(|a| a == "--deck-front") {
         return report(&cases);
     }

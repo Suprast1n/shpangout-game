@@ -106,7 +106,7 @@ impl FloodingNetwork {
             let Some(seal) = o.door_seal else {
                 continue;
             };
-            if o.open || seal.cabin || seal.jam_m > 0. {
+            if o.open || seal.cabin || seal.jam_m > 0. || self.panel_door(k) {
                 continue;
             }
             let point = self.opening_center(o);
