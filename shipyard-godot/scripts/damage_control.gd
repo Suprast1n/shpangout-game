@@ -81,6 +81,7 @@ var _open_rows: Array = []   # [{state: Label, button: Button, patch: Button, ki
 var _pump_rows: Array = []   # [{state: Label, button: Button}]
 var _open_count := -1
 var _pump_count := -1
+var repairs := preload("res://scripts/repair_console.gd").new()
 
 # ---- ПАКЕТ 010 (Фаза 5) ----
 const SeaOptics := preload("res://scripts/sea_optics.gd")
@@ -207,8 +208,17 @@ func _ready() -> void:
 		else:
 			_update_hud())
 	summary.get_parent().move_child(flood_plan, summary.get_index()+1)
+	# На узком экране консоль перекрывается кнопками рейса.
+	var console_box := summary.get_parent()
+	console_box.add_child(repairs)
+	console_box.move_child(repairs, summary.get_index() + 1)
+	$HUD/DCC/Scroll/DCCBox/Heading/Close.pressed.connect(dcc.hide)
 	add_child(passing)
 	_build_trial_controls()
+	if not TrialSession.free_sail:
+		dcc.visibility_changed.connect(_fit_console)
+		dcc.resized.connect(_fit_console)
+		get_viewport().size_changed.connect(_fit_console)
 	_build_strength_panel()
 	_sync_ocean()
 	_build_compartment_rows()
@@ -987,6 +997,12 @@ func _style_panel(panel: PanelContainer) -> void:
 	panel.add_theme_stylebox_override("panel", style)
 
 
+# В свободном рейсе положением окон управляет VoyagePanels.
+func _fit_console() -> void:
+	if not is_inside_tree() or not is_instance_valid(_voyage_controls):
+		return
+	_voyage_controls.visible = not (dcc.visible and dcc.get_rect().intersects(_voyage_controls.get_rect()))
+
 func _build_trial_controls() -> void:
 	var panel := PanelContainer.new()
 	_style_panel(overview_panel)
@@ -1178,9 +1194,16 @@ func _sync_ocean() -> void:
 	mat.set_shader_parameter("phase", p[2])
 	mat.set_shader_parameter("wave_count", count)
 	if _spectral:
-		mat.set_shader_parameter("waves_a", _uniforms(ship.wave_uniforms_a()))
+		var waves := _uniforms(ship.wave_uniforms_a())
+		mat.set_shader_parameter("waves_a", waves)
 		mat.set_shader_parameter("waves_b", _uniforms(ship.wave_uniforms_b()))
 		mat.set_shader_parameter("sim_time", ship.simulation_time())
+		# В старой записи с одной поперечной волной нет параметров спектра.
+		if not settings.has("height"):
+			var amplitude := absf(waves[0].z)
+			mat.set_shader_parameter("height_scale", amplitude)
+			weather_label.text = "Регулярная волна · %.2f м" % (2. * amplitude)
+			return
 		mat.set_shader_parameter("height_scale", settings.height * 0.5)
 		weather_label.text = "Ветер %d м/с · Hs %.2f м\nВолны %d° · seed %s" % [
 			settings.wind, settings.height, roundi(settings.direction), settings.seed]
@@ -1249,7 +1272,7 @@ func _rebuild_opening_rows(openings: Array) -> void:
 			row.add_child(name_l)
 			row.add_child(st)
 		open_box.add_child(row)
-		_open_rows.append({"state": st, "button": btn, "patch": patch, "kind": kind})
+		_open_rows.append({"state": st, "button": btn, "patch": patch, "kind": kind, "index": idx})
 	_open_count = openings.size()
 
 func _rebuild_pump_rows(pumps: Array) -> void:
@@ -1616,6 +1639,8 @@ static func brace_summary(members: Array) -> String:
 	return lines
 
 func _update_dcc(s: Dictionary) -> void:
+	if dcc.visible:
+		repairs.sync(ship)
 	var f = JSON.parse_string(ship.flooding_report())
 	if typeof(f) != TYPE_DICTIONARY:
 		summary.text = "[i]Граф затопления не подключён[/i]"
@@ -1681,7 +1706,14 @@ func _update_dcc(s: Dictionary) -> void:
 				continue
 			seen[group]=true
 		openings.append(o)
-	if openings.size() != _open_count:
+	# Один шов может закрыться в тот же такт, когда открылся другой.
+	var rebuild := openings.size() != _open_count
+	if not rebuild:
+		for i in openings.size():
+			if int(openings[i].index) != _open_rows[i].index:
+				rebuild = true
+				break
+	if rebuild:
 		_rebuild_opening_rows(openings)
 	for i in range(mini(openings.size(), _open_rows.size())):
 		var o: Dictionary = openings[i]
@@ -1710,7 +1742,10 @@ func _update_dcc(s: Dictionary) -> void:
 				row["state"].text="выбито" if o.get("shattered",false) else ("открыто" if is_open else ("трещина" if o.cracked else "закрыто"))
 			_rebind(row["button"].pressed, _on_opening.bind(idx, row["kind"], is_open))
 		elif row["kind"] == "bulkhead_rupture":
-			row["state"].text = "раскрытие %.2f см²" % (10000.0 * o.effective_area_m2)
+			if o.effective_area_m2 < 0.0001:
+				row["state"].text = "раскрытие %.3f мм²" % (1e6 * o.effective_area_m2)
+			else:
+				row["state"].text = "раскрытие %.2f см²" % (10000.0 * o.effective_area_m2)
 		elif row["kind"] == "window":
 			row["state"].text = "выбито" if is_open else ("трещина" if o.get("cracked", false) else "целое")
 		else:
@@ -1781,6 +1816,10 @@ func _order_text(order: Dictionary) -> String:
 	if order.has("SetPump"):
 		var d: Dictionary = order["SetPump"]
 		return "насос #%d → %s" % [int(d.get("index", 0)), "вкл" if d.get("on", false) else "выкл"]
+	if order.has("PanelWork"):
+		var work: Dictionary = order.PanelWork
+		var tool := "пластырь" if work.patch else "распорку"
+		return "%s %s · лист №%d" % ["Установить" if work.install else "Снять", tool, int(work.index) + 1]
 	if order.has("PatchBreach"):
 		var d: Dictionary = order["PatchBreach"]
 		return "пластырь #%d ×%.2f" % [int(d.get("index", 0)), d.get("factor", 1.0)]

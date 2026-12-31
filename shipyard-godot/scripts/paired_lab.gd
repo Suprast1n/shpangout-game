@@ -83,9 +83,11 @@ func _ready() -> void:
 	button(reset,"Сначала",452,642,124)
 	reset.pressed.connect(restart)
 	button(gate,"",939,642,231)
-	gate.pressed.connect(func():
-		variant = not variant
-		restart())
+	gate.pressed.connect(switch_variant)
+	restart()
+
+func switch_variant() -> void:
+	variant = not variant
 	restart()
 
 func fit() -> void:

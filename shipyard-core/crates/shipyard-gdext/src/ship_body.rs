@@ -2297,6 +2297,86 @@ impl ShipSim {
         GString::from(export::to_json(&report).as_str())
     }
 
+    /// Перечень листов в порядке расчётных индексов. Положение в СК судна.
+    #[func]
+    fn panel_directory(&self) -> GString {
+        let Some(n) = self.world.as_ref().and_then(|w| w.flooding.as_ref()) else {
+            return "[]".into();
+        };
+        let report: Vec<_> = n
+            .panels
+            .iter()
+            .map(|p| {
+                let o = &n.openings[p.seam];
+                serde_json::json!({
+                    "name": o.name, "xy": o.xy, "z": o.z,
+                    "torn": p.torn(), "patched": p.patched, "shore": p.shore.is_some(),
+                    "risk": p.weld.as_ref().is_some_and(|w| w.depth_m >= 0.5 * p.gauge_m)
+                })
+            })
+            .collect();
+        GString::from(export::to_json(&report).as_str())
+    }
+
+    /// Распорка, усилие (Н), пластырь, сквозной дефект, две задержки (с,
+    /// −1 без приказа), действующая площадь, расход и пределы креплений.
+    #[func]
+    fn panel_work_sample(&self, index: i64) -> PackedFloat64Array {
+        use shipyard_core::flooding::SteelPanel;
+        let Some(w) = self.world.as_ref() else {
+            return PackedFloat64Array::new();
+        };
+        let Some(n) = &w.flooding else {
+            return PackedFloat64Array::new();
+        };
+        let Some(p) = n.panels.get(index as usize) else {
+            return PackedFloat64Array::new();
+        };
+        let mut left = [-1., -1.];
+        for job in &w.pending_orders {
+            if let Order::PanelWork {
+                index: i, patch, ..
+            } = job.order
+            {
+                if i == index as usize {
+                    left[patch as usize] = (job.time_s - w.clock.time()).max(0.);
+                }
+            }
+        }
+        let o = &n.openings[p.seam];
+        PackedFloat64Array::from(
+            &[
+                f64::from(p.shore.is_some()),
+                p.shore_force_n(o),
+                f64::from(p.patched),
+                f64::from(p.torn()),
+                left[0],
+                left[1],
+                o.effective_area(),
+                o.moved,
+                SteelPanel::SHORE_LIMIT,
+                SteelPanel::PATCH_LIMIT,
+            ][..],
+        )
+    }
+
+    /// Аварийная работа с обычной задержкой экипажа, через общую запись приказов.
+    #[func]
+    fn order_panel_work(&mut self, index: i64, patch: bool, install: bool) -> bool {
+        if index < 0 {
+            self.last_error = "неверный номер листа".to_string();
+            return false;
+        }
+        self.queue_order_checked(
+            Order::PanelWork {
+                index: index as usize,
+                patch,
+                install,
+            },
+            -1.,
+        )
+    }
+
     /// Глубина дефекта, толщина, циклы роста, длина сквозной
     /// трещины, её площадь и напряжение изгиба. СИ.
     #[func]

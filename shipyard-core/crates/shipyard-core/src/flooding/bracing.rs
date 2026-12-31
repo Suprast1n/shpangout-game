@@ -288,7 +288,13 @@ impl Bracing {
         time: f64,
         history: &mut Vec<(f64, String)>,
     ) {
+        let share = |panels: &mut [SteelPanel], history: &mut Vec<(f64, String)>| {
+            for p in panels.iter_mut().filter(|p| p.shore.is_some()) {
+                p.share_load(&openings[p.seam], time, history);
+            }
+        };
         if self.is_empty() {
+            share(panels, history);
             return;
         }
         // Все отказы при одном распределении одновременны. Повторяем только
@@ -297,11 +303,13 @@ impl Bracing {
             let links = self.links.get_or_insert_with(|| {
                 transfer::build(&self.walls, &self.members, panels, openings)
             });
+            // После отказа стойки изменяется пролёт и доля нагрузки распорки.
+            share(panels, history);
             for m in &mut self.members {
                 m.force_n = 0.;
             }
             for link in links.iter() {
-                self.members[link.member].force_n += panels[link.panel].load_pa() * link.area;
+                self.members[link.member].force_n += panels[link.panel].residual_pa() * link.area;
             }
             let mut changed = false;
             for m in &mut self.members {

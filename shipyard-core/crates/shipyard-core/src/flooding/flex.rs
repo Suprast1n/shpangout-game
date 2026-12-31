@@ -29,6 +29,13 @@ pub struct SteelPanel {
     /// У старых рецептов и изолированных испытаний нет истории шва.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weld: Option<super::Weld>,
+    /// Знак нагрузки, при котором брус упирается в распорку.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shore: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub patched: bool,
+    #[serde(skip)]
+    pub(super) reaction_pa: f64,
     /// Знак плюс соответствует изгибу от первого помещения ко второму.
     #[serde(default)]
     pub set_m: f64,
@@ -68,6 +75,9 @@ impl SteelPanel {
             pitch_m,
             gauge_m,
             weld: None,
+            shore: None,
+            patched: false,
+            reaction_pa: 0.,
             set_m: 0.,
             peak_set_m: 0.,
             pressure_pa: 0.,
@@ -115,17 +125,21 @@ impl SteelPanel {
         ((self.peak_set_m - FRAME_CLEARANCE) * 0.5).clamp(0., 0.2)
     }
 
+    pub(super) fn stiffness(&self) -> f64 {
+        32. * Material::STEEL.young * self.gauge_m.powi(3) / self.pitch_m.powi(4)
+    }
+
     // Полоса единичной высоты, заделка по обоим краям. Остаточный изгиб
     // следует за превышением предела с линейным кинематическим упрочнением.
     fn advance(&mut self, pressure: f64, contact: f64, dt: f64) {
         let t = self.gauge_m;
         let l = self.pitch_m;
         let steel = Material::STEEL;
-        let k = 32. * steel.young * t.powi(3) / l.powi(4);
+        let k = self.stiffness();
         let limit = 2. * steel.yield_strength * (t / l).powi(2);
         let hardening = 0.5 * k;
         self.pressure_pa = pressure;
-        let load = self.load_pa();
+        let load = self.residual_pa();
         let trial = load - hardening * self.set_m;
         let excess = trial - trial.clamp(-limit, limit);
         let cap = 0.05 * l;
@@ -174,6 +188,7 @@ impl FloodingNetwork {
                     .is_some_and(|w| !w.valid(p.gauge_m, o.area / o.span))
                 || !(0. ..=0.05 * p.pitch_m).contains(&p.peak_set_m)
                 || !(0. ..=p.peak_set_m).contains(&p.set_m.abs())
+                || (p.patched && !p.torn())
                 || p.door.is_some_and(|i| {
                     !self.openings.get(i).is_some_and(|d| {
                         d.door_seal.is_some_and(|s| !s.cabin && s.axis != p.axis)
@@ -202,6 +217,13 @@ impl FloodingNetwork {
             }
             if let Some(weld) = &p.weld {
                 weld.hash(&mut mix);
+            }
+            if let Some(side) = p.shore {
+                mix(0x73686f726531);
+                mix(side as u64);
+            }
+            if p.patched {
+                mix(0x7061643031);
             }
             mix(0x666c65783031);
             mix(p.seam as u64);
@@ -326,7 +348,9 @@ impl FloodingNetwork {
             &mut self.history,
         );
         for i in 0..self.panels.len() {
+            self.check_patch(i);
             let p = &mut self.panels[i];
+            let was_torn = p.torn();
             p.advance(p.pressure_pa, p.contact_pa, dt);
             let (door, jam) = (p.door, p.jam());
             let o = &mut self.openings[p.seam];
@@ -345,8 +369,8 @@ impl FloodingNetwork {
                     gap = gap.max(weld.area_m2(p.stress_pa) / width);
                 }
             }
-            let gap = gap.min(o.span);
-            if gap > 0. && !o.open && !p.weld.as_ref().is_some_and(|w| w.half_m > 0.) {
+            let gap = if p.patched { 0. } else { gap.min(o.span) };
+            if gap > 0. && !was_torn && !p.weld.as_ref().is_some_and(|w| w.half_m > 0.) {
                 self.history
                     .push((self.time, format!("Раскрылся шов «{}»", o.name)));
             }

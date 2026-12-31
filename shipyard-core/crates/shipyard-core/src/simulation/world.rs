@@ -713,6 +713,19 @@ impl ShipWorld {
                     return Err(CoreError::Invalid("индекс приказа вне диапазона графа"));
                 }
             }
+            Order::PanelWork {
+                index,
+                patch,
+                install,
+            } => {
+                net.check_work(index, patch, install)?;
+                if self.pending_orders.iter().any(|o| {
+                    matches!(o.order,
+                    Order::PanelWork { index: i, patch: p, .. } if (i, p) == (index, patch))
+                }) {
+                    return Err(CoreError::Invalid("работы на шве уже назначены"));
+                }
+            }
             Order::PatchBreach { index, factor } => {
                 let o = net
                     .openings

@@ -236,3 +236,103 @@ fn old_panel_has_no_weld_state_and_a_new_one_hashes_unfinished_cycles() {
     n.panels[0].weld = Some(Weld::new(0.005));
     assert!(n.validate().is_err());
 }
+
+fn work(patch: bool, install: bool) -> Order {
+    Order::PanelWork {
+        index: 0,
+        patch,
+        install,
+    }
+}
+
+#[test]
+fn compression_shore_lifts_off_and_breaks_without_buffering_the_overload() {
+    let mut n = setup(0.6);
+    let dt = 1. / 120.;
+    n.step(dt);
+    let bare = n.panels[0].stress_pa;
+    work(false, true).apply(&mut n).unwrap();
+    n.step(dt);
+    let p = &n.panels[0];
+    assert!(p.stress_pa < bare && p.stress_pa > 0.);
+    let force = p.shore_force_n(&n.openings[p.seam]);
+    assert!(force > 0. && force < SteelPanel::SHORE_LIMIT);
+    assert!((force / SteelPanel::SHORE_STIFFNESS - p.bow_m).abs() < 1e-14);
+
+    n.compartments[0].water = 0.;
+    n.compartments[1].water = 19.2;
+    n.step(dt);
+    assert_eq!(n.panels[0].shore, Some(true));
+    assert_eq!(n.panels[0].stress_pa, -bare);
+    assert_eq!(n.panels[0].reaction_pa, 0.);
+    n.compartments[1].water = 0.;
+    n.compartments[0].water = 19.2;
+    n.panels[0].pitch_m = 1.5;
+    let mut control = n.clone();
+    work(false, false).apply(&mut control).unwrap();
+    control.step(dt);
+    n.step(dt);
+    assert_eq!(n.panels[0], control.panels[0]);
+    assert!(n.history.iter().any(|e| e.1.contains("Срыв распорки")));
+}
+
+#[test]
+fn clamped_seam_holds_water_but_keeps_fatigue_and_reopens_under_reversed_head() {
+    let dt = 1. / 120.;
+    let mut n = setup(0.6);
+    assert!(n.check_work(0, true, true).is_err());
+    let mut w = crate::flooding::Weld::new(0.004);
+    w.half_m = 0.01;
+    n.panels[0].weld = Some(w);
+    n.step(dt);
+    assert!(n.openings[1].moved > 0.);
+    let wet = n.compartments[1].water;
+    work(true, true).apply(&mut n).unwrap();
+    n.step(dt);
+    assert_eq!(n.compartments[1].water, wet);
+    assert_eq!(n.openings[1].effective_area(), 0.);
+    assert_eq!(n.openings[1].moved, 0.);
+    assert!(n.panels[0].torn());
+    assert!(
+        n.panels[0]
+            .weld
+            .as_ref()
+            .unwrap()
+            .area_m2(n.panels[0].stress_pa)
+            > 0.
+    );
+    for i in 0..4 {
+        n.compartments[i % 2].water = wet;
+        n.compartments[1 - i % 2].water = 19.2 - wet;
+        n.step(dt);
+        assert!(n.panels[0].patched);
+        assert_eq!(n.openings[1].moved, 0.);
+    }
+    assert!(n.panels[0].weld.as_ref().unwrap().half_m > 0.01);
+    let mut copy: FloodingNetwork =
+        serde_json::from_str(&serde_json::to_string(&n).unwrap()).unwrap();
+    copy.validate().unwrap();
+    assert!(copy.panels[0].patched);
+    copy.compartments[0].water = wet;
+    copy.compartments[1].water = 19.2 - wet;
+    work(true, false).apply(&mut copy).unwrap();
+    copy.step(dt);
+    assert!(copy.openings[1].moved < 0.);
+    assert!((copy.total_water() - 19.2).abs() < 1e-12);
+}
+
+#[test]
+fn local_head_can_strip_patch_in_either_direction_and_restore_flow_immediately() {
+    for source in 0..2 {
+        let mut n = setup(0.6);
+        n.panels[0].peak_set_m = 0.009;
+        n.compartments[source].water = 23.99;
+        n.compartments[1 - source].water = 0.;
+        work(true, true).apply(&mut n).unwrap();
+        n.step(1. / 120.);
+        assert!(!n.panels[0].patched);
+        assert!(n.openings[1].moved.abs() > 0.);
+        assert!(n.history.iter().any(|e| e.1.contains("сорвало пластырь")));
+        assert!((n.total_water() - 23.99).abs() < 1e-12);
+    }
+}

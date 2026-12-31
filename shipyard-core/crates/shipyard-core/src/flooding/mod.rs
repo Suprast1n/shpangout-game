@@ -23,6 +23,7 @@ mod doors;
 mod fatigue;
 pub use fatigue::Weld;
 mod flex;
+mod repair;
 pub use flex::SteelPanel;
 mod deck_flow;
 pub use deck_flow::levels::FlowLevel;

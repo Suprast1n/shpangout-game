@@ -15,3 +15,9 @@ func _init() -> void:
 	gate_titles = ["Вернуть волну","Перейти в штиль"]
 	gate.tooltip_text = "Заново провести оба опыта с тем же запасом воды и другим волнением."
 	yard.tooltip_text = "Открыть сухую баржу на верфи. Исходный дефект относится только к испытанию."
+
+func _ready() -> void:
+	super()
+	var repairs := Button.new()
+	button(repairs, "Аварийный ремонт", 333, 32, 200)
+	repairs.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/repair_lab.tscn"))

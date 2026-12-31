@@ -32,6 +32,12 @@ pub enum Order {
     /// Пластырь на пробоину (ПАКЕТ 008): множитель остающейся площади `factor` ∈ [0, 1]
     /// (0 = полностью заделано, 1 = без пластыря). Задержка по умолчанию ~60 с.
     PatchBreach { index: usize, factor: f64 },
+    /// Аварийные работы на листе. patch=false — распорка, true — пластырь.
+    PanelWork {
+        index: usize,
+        patch: bool,
+        install: bool,
+    },
 }
 
 impl Order {
@@ -48,6 +54,9 @@ impl Order {
             }
             Order::SetPump { .. } => 10.0,
             Order::PatchBreach { .. } => 60.0,
+            Order::PanelWork { install: false, .. } => 5.,
+            Order::PanelWork { patch: true, .. } => 10.,
+            Order::PanelWork { .. } => 15.,
         }
     }
 
@@ -55,6 +64,11 @@ impl Order {
     /// «чёрного ящика»/журнала, либо `None`, если индекс вне диапазона (защита от паники).
     pub fn apply(&self, net: &mut FloodingNetwork) -> Option<String> {
         match self {
+            Order::PanelWork {
+                index,
+                patch,
+                install,
+            } => net.panel_work(*index, *patch, *install),
             Order::SetOpening { index, open } => {
                 if net.panel_blocks_order(*index, *open) {
                     return Some(format!(
@@ -158,6 +172,11 @@ impl Order {
     /// Компактный код для `state_hash` (вариант + индекс + флаг).
     pub fn hash_code(&self) -> u64 {
         match self {
+            Order::PanelWork {
+                index,
+                patch,
+                install,
+            } => 0x10 | ((*index as u64) << 8) | ((*patch as u64) << 1) | (*install as u64),
             Order::SetOpening { index, open } => 0x01 ^ ((*index as u64) << 8) ^ (*open as u64),
             Order::SetIntake {
                 index,
@@ -744,5 +763,34 @@ mod tests {
             (after / before - 0.3).abs() < 1e-9,
             "DTO приток должен снизиться до 0.3"
         );
+    }
+}
+
+#[cfg(test)]
+mod repair_tests {
+    use super::*;
+    #[test]
+    fn work_codes_separate_patch_shore_and_removal() {
+        let mut codes = std::collections::BTreeSet::new();
+        for index in 0..2 {
+            for patch in [true, false] {
+                for install in [true, false] {
+                    let order = Order::PanelWork {
+                        index,
+                        patch,
+                        install,
+                    };
+                    assert!(codes.insert(order.hash_code()));
+                    let seconds = if !install {
+                        5.
+                    } else if patch {
+                        10.
+                    } else {
+                        15.
+                    };
+                    assert_eq!(order.default_delay_s(), seconds);
+                }
+            }
+        }
     }
 }

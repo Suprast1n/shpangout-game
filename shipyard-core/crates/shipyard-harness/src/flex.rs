@@ -33,6 +33,76 @@ fn wall(a: f64, b: f64, l: f64, t: f64) -> FloodingNetwork {
 }
 
 pub(super) fn check(add: &mut impl FnMut(&'static str, &str, &'static str, f64, f64, f64)) {
+    // Панель 4×2,4 м под треугольником давления высотой 1 м.
+    // Два параллельных пути передачи силы. Жёсткость листа по прогибу
+    // заделанной полосы EI, второе слагаемое — распорка с прокладками.
+    use shipyard_core::simulation::Order;
+    let mut supported = wall(1., 0., 0.6, 0.004);
+    let shore = Order::PanelWork {
+        index: 0,
+        patch: false,
+        install: true,
+    };
+    shore.apply(&mut supported);
+    supported.step(1. / 120.);
+    let p = &supported.panels[0];
+    let inertia = 0.004_f64.powi(3) / 12.;
+    let stiffness = 384. * 210e9 * inertia * 4. * 2.4 / 0.6_f64.powi(4);
+    let force = RHO_SEAWATER * GRAVITY * 4. / 2.;
+    let deflection = force / (stiffness + 1.4e6);
+    let reaction = p.shore_force_n(&supported.openings[0]);
+    add(
+        "Ремонт",
+        "Совместность прогиба у упора",
+        "м",
+        p.bow_m,
+        deflection,
+        1e-14,
+    );
+    add(
+        "Ремонт",
+        "Реакция распорки",
+        "Н",
+        reaction,
+        1.4e6 * deflection,
+        1e-8,
+    );
+    let sheet = p.stress_pa * 2. * (0.004_f64 / 0.6).powi(2) * 4. * 2.4;
+    add(
+        "Ремонт",
+        "Распорка и набор вместе",
+        "Н",
+        sheet + reaction,
+        force,
+        1e-8,
+    );
+    // По обе стороны предела накладки на шве оставляем 1 Па запаса.
+    for sign in [-1., 1.] {
+        let d = (30_000. + sign) / (RHO_SEAWATER * GRAVITY);
+        let mut n = wall(d, 0., 0.6, 0.004);
+        n.panels[0].peak_set_m = 0.009;
+        Order::PanelWork {
+            index: 0,
+            patch: true,
+            install: true,
+        }
+        .apply(&mut n);
+        n.step(1. / 120.);
+        let (label, area) = if sign < 0. {
+            ("Пластырь держит напор", 0.)
+        } else {
+            ("Срыв открывает прежний шов", 4. * 0.003 * 0.2)
+        };
+        add(
+            "Ремонт",
+            label,
+            "м²",
+            n.openings[0].effective_area(),
+            area,
+            1e-14,
+        );
+    }
+
     // Полоса SE(B) с надрезом на половину толщины. При a/t=1/2
     // K = 1,775 σ √(2a). Точки 120→20→120 дают один замкнутый
     // размах 100 МПа, крайний участок 0→120 пока не завершается.

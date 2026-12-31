@@ -398,3 +398,26 @@ fn local_storage_never_fills_a_dry_floor_or_loses_trapped_water() {
         assert_eq!(n.total_water(), wet);
     }
 }
+
+#[test]
+fn shore_takes_load_off_both_posts_without_reducing_external_pressure() {
+    let mut n = wall(vec![post(1, -100, 8), post(2, 0, 8), post(3, 100, 8)]);
+    press(&mut n, 2000.);
+    let i = n
+        .panels
+        .iter()
+        .position(|p| {
+            let xy = n.openings[p.seam].xy.unwrap();
+            xy[1] > 0. && xy[1] < 1.
+        })
+        .unwrap();
+    n.panels[i].shore = Some(true);
+    press(&mut n, 2000.);
+    let p = &n.panels[i];
+    let load = p.shore_force_n(&n.openings[p.seam]);
+    assert!(load > 0.);
+    assert_eq!(p.load_pa(), 2000.);
+    assert!((n.bracing.members[0].force_n - 6000.).abs() < 1e-8);
+    let sum: f64 = n.bracing.members.iter().map(|m| m.force_n).sum();
+    assert!((sum + load - 18000.).abs() < 1e-8);
+}
