@@ -207,7 +207,7 @@ func _ready() -> void:
 		cladding = _check(view,"Листы и заклёпки",stage.set_cladding_visible)
 		cladding.name = "RivetedPlating"
 		cladding.set_pressed_no_signal(true)
-		cladding.tooltip_text = "Автоматическая раскладка на стальном корпусе по шпангоутам. Вид обшивки, не отдельные игровые детали."
+		cladding.tooltip_text = "Показать стыки, накладки и заклёпки. Скрытие не меняет прочность."
 	_button(view,"Вписать",_fit)
 	var camera_mode := OptionButton.new()
 	camera_mode.name="CameraMode"

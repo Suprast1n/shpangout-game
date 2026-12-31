@@ -23,6 +23,9 @@ impl Hull {
             }
             self.lofted_shell = Some(true);
         }
+        if mm == 0. || material != 1 {
+            self.rivets.remove(&(bay * 11 + row));
+        }
         if mm == 0. {
             self.outlines.remove(&(bay * 11 + row));
         }

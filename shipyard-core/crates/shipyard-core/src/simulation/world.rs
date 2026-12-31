@@ -96,6 +96,10 @@ pub struct StructuralEvent {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StructureState {
     pub beam: BeamModel,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joints: Vec<crate::geometry::Joint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bare: Vec<crate::structure::StructuralProperties>,
     /// Постоянный план груза (точечные грузы), Н.
     pub cargo: Vec<PointLoad>,
     /// Сухой погонный вес (конструкция + груз), Н/м — масса обломков (ПАКЕТ 005).
@@ -363,7 +367,21 @@ impl ShipWorld {
             self.rule,
         )?;
         let dry_weight_per_m = beam.stations.iter().map(|s| s.weight_per_m).collect();
+        let joints = self.hull.rivet_layout()?;
+        let bare = if joints.is_empty() {
+            Vec::new()
+        } else {
+            let mut hull = self.hull.clone();
+            hull.rivets.clear();
+            BeamModel::from_hull_profile(&hull, &plane, &elevations, &cargo, self.rho, self.rule)?
+                .stations
+                .into_iter()
+                .map(|s| s.structural)
+                .collect()
+        };
         self.structure = Some(StructureState {
+            joints,
+            bare,
             beam,
             cargo,
             dry_weight_per_m,
@@ -491,23 +509,27 @@ impl ShipWorld {
             beam
         } else {
             // С водой сохраняем прежний расчёт, включая порядок сложения.
-            match BeamModel::from_sections(&self.hull, &sections, &loads, self.rho, self.rule) {
+            match BeamModel::with_joints(
+                &self.hull, &sections, &loads, self.rho, self.rule, &state.joints,
+            ) {
                 Ok(beam) => beam,
                 Err(_) => return,
             }
         };
         let t = self.clock.time();
         let mut new_ruptures: Vec<f64> = Vec::new();
+        let mut holes = Vec::new();
         {
             let st = self.structure.as_mut().unwrap();
             // Повреждения переживают пересборку нагрузки.
             for (new, old) in beam.stations.iter_mut().zip(&st.beam.stations) {
                 new.damage = old.damage;
             }
-            let report = match beam.analyze(self.rule) {
-                Ok(r) => r,
-                Err(_) => return,
-            };
+            let report =
+                match beam.analyze_joints(self.rule, &st.bare, &mut st.joints, t, &mut holes) {
+                    Ok(r) => r,
+                    Err(_) => return,
+                };
             beam.apply_damage(&report);
             for e in &report.events {
                 st.log.push(StructuralEvent {
@@ -524,6 +546,15 @@ impl ShipWorld {
             }
             st.beam = beam;
             st.last_report = Some(report);
+        }
+        if let Some(net) = self.flooding.as_mut() {
+            for (p, area) in holes {
+                if let Some(cell) = super::joints::nearest(net, p) {
+                    let k = net.breach(cell, area, p[2]);
+                    net.openings[k].xy = Some([p[0], p[1]]);
+                    net.openings[k].name = format!("Срез заклёпки x={:.2}", p[0]);
+                }
+            }
         }
         // Разрыв → обломки (ПАКЕТ 005, если разрешено) или пробоина по линии разрыва (004).
         if !new_ruptures.is_empty() && self.debris.is_none() {
@@ -637,7 +668,23 @@ impl ShipWorld {
             return None;
         }
         let net = self.flooding.as_ref()?;
-        let outcome = compute_impacts(net, &event, &self.impact_field, &self.impact_materials);
+        let mut event = event;
+        let mut materials = self.impact_materials.clone();
+        let on_joint = self
+            .structure
+            .as_mut()
+            .is_some_and(|st| super::joints::shield(&mut st.joints, &mut event, &mut materials));
+        let outcome = if on_joint {
+            crate::flooding::compute_local_impact(
+                net,
+                &event,
+                &self.impact_field,
+                &materials,
+                super::joints::nearest(net, event.position.into()),
+            )
+        } else {
+            compute_impacts(net, &event, &self.impact_field, &materials)
+        };
         // Область повреждения ограничена радиусом основной пробоины.
         // У отложенного попадания муфта разрушается только в момент удара.
         if let Some(hit) = outcome.breaches.iter().find(|b| b.primary) {
@@ -922,7 +969,7 @@ impl ShipWorld {
         let traffic = self.near_traffic_wake();
         if let Some(net) = self.flooding.as_mut() {
             for b in &opened {
-                net.add_opening(
+                let opening = net.add_opening(
                     Opening::new(
                         format!("Пробоина (удар t={:.2})", b.time_s),
                         Port::Sea,
@@ -933,6 +980,7 @@ impl ShipWorld {
                     )
                     .with_cd(0.7),
                 );
+                net.openings[opening].xy = b.xy;
                 net.impact_log.push(ImpactRecord {
                     time_s: b.time_s,
                     compartment: b.compartment,
@@ -2250,6 +2298,13 @@ impl ShipWorld {
             };
             for s in &st.beam.stations {
                 mix(s.damage as u64);
+            }
+            for j in &st.joints {
+                mix(j.key as u64);
+                mix(j.limit_n.to_bits());
+                mix(j.force_n.to_bits());
+                mix(j.failed_at.unwrap_or(-1.).to_bits());
+                mix(j.impact_at.unwrap_or(-1.).to_bits());
             }
             mix(st.log.len() as u64);
         }

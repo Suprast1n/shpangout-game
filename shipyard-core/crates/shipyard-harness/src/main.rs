@@ -12,6 +12,7 @@ mod meeting;
 mod ports;
 mod reflection;
 mod rollover;
+mod rivets;
 mod wide;
 
 use shipyard_core::flooding::{
@@ -88,6 +89,7 @@ fn main() {
     flex::check(&mut add);
     flex::check_build(&mut add);
     flex::check_braces(&mut add);
+    rivets::check(&mut add);
     if std::env::args().any(|a| a == "--deck-front") {
         return report(&cases);
     }

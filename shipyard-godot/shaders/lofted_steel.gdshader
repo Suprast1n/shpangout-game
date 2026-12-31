@@ -29,7 +29,7 @@ void fragment() {
 		base = local_point.z < hull_paint_line ? hull_lower.rgb : hull_upper.rgb;
 	}
 	if(UV.x>0.5) base=vec3(0.35,0.39,0.43);
-	ALBEDO = steel_cladding(base,local_point,local_normal,VERTEX,UV.x,NORMAL,ROUGHNESS);
+	ALBEDO = shell_plate(base,local_point,local_normal,VERTEX,UV.x,UV2,NORMAL,ROUGHNESS);
 	METALLIC = 0.36;
 	float water_wet=1.0-smoothstep(-0.04,0.40,world_height);
 	vec2 sheet_uv=vec2(local_point.x+local_point.y*0.25,local_point.z);

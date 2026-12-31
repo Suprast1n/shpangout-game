@@ -242,6 +242,7 @@ pub fn submerged_sections_with_profile(
     plane: &WaterPlane,
     elevations: &[f64],
 ) -> Result<Vec<SubmergedSection>> {
+    hull.rivet_layout()?;
     sections_with_slopes(hull, plane, elevations, None)
 }
 
@@ -252,7 +253,7 @@ pub(crate) fn sections_with_slopes(
     elevations: &[f64],
     slopes: Option<&[f64]>,
 ) -> Result<Vec<SubmergedSection>> {
-    hull.validate()?;
+    hull.validate_for_water()?;
     if elevations.len() != hull.frames.len() || slopes.is_some_and(|s| s.len() != elevations.len())
     {
         return Err(CoreError::Invalid(

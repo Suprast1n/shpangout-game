@@ -251,10 +251,11 @@ pub(super) fn reinforce(
     hull: &Hull,
     stations: &mut [super::BeamStation],
     rule: crate::hydrostatics::IntegrationRule,
+    joints: &[crate::geometry::Joint],
 ) -> Result<()> {
-    let Some(w) = &hull.workbench else {
+    if hull.workbench.is_none() && joints.is_empty() {
         return Ok(());
-    };
+    }
     let n = stations.len();
     let mut weights = vec![0.; n];
     for (i, pair) in stations.windows(2).enumerate() {
@@ -275,6 +276,17 @@ pub(super) fn reinforce(
                 };
         }
     }
+    for joint in joints {
+        let i = joint.key / 11;
+        let u = (joint.center[0] - stations[i].x) / (stations[i + 1].x - stations[i].x);
+        for (k, fraction) in [(i, 1. - u), (i + 1, u)] {
+            stations[k].weight_per_m += joint.mass * crate::GRAVITY * fraction / weights[k];
+        }
+        joint.stiffen(stations);
+    }
+    let Some(w) = &hull.workbench else {
+        return Ok(());
+    };
     let distribute = |lo: f64, hi: f64, stations: &[super::BeamStation]| {
         let mut shares = vec![0.; n];
         shares[0] = (hi.min(stations[0].x) - lo).max(0.);

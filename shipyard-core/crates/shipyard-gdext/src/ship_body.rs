@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 const ARRAY_VERTEX: usize = 0;
 const ARRAY_NORMAL: usize = 1;
 const ARRAY_TEX_UV: usize = 4;
+const ARRAY_TEX_UV2: usize = 5;
 const ARRAY_INDEX: usize = 12;
 const ARRAY_MAX: usize = 13;
 const LIVE_FRAME_BUDGET: Duration = Duration::from_millis(6);
@@ -589,6 +590,37 @@ impl ShipSim {
     }
 
     /// Серый меш корпуса из лофта ядра. Конверсия осей + наружные нормали.
+    /// Развёртка крепежа на действительных треугольниках листа, координаты судовые.
+    #[func]
+    fn rivet_layout(&self, json: GString) -> GString {
+        let Ok(h) = Self::parse_hull(&json.to_string()) else {
+            return "[]".into();
+        };
+        let Ok(items) = h.rivet_layout() else {
+            return "[]".into();
+        };
+        export::to_json(&items).as_str().into()
+    }
+
+    /// На ходу передаём только ключ пролёта, усилие, предел и время срыва.
+    #[func]
+    fn rivet_report(&self) -> PackedFloat64Array {
+        let mut data = PackedFloat64Array::new();
+        if let Some(st) = self.world.as_ref().and_then(|w| w.structure.as_ref()) {
+            for j in &st.joints {
+                for v in [
+                    j.key as f64,
+                    j.force_n,
+                    j.limit_n,
+                    j.failed_at.unwrap_or(-1.),
+                ] {
+                    data.push(v);
+                }
+            }
+        }
+        data
+    }
+
     #[func]
     fn design_mesh(&mut self, json:GString)->Option<Gd<ArrayMesh>>{
         let hull=Self::parse_hull(&json.to_string()).ok()?;
@@ -3246,6 +3278,30 @@ impl ShipSim {
                     }
                 }
             }
+            "rivets" => {
+                let Some(batch) = edit["panels"].as_array().filter(|v| !v.is_empty()) else {
+                    self.last_error = "Выберите стальной лист".into();
+                    return GString::new();
+                };
+                for item in batch {
+                    let Some(key) = item["key"]
+                        .as_u64()
+                        .filter(|k| *k < hull.frames.len() as u64 * 11)
+                    else {
+                        self.last_error = "Нет такого листа".into();
+                        return GString::new();
+                    };
+                    let key = key as usize;
+                    if item.get("joint").is_some_and(|j| j.is_null()) {
+                        hull.rivets.remove(&key);
+                    } else if let Ok(joint) = serde_json::from_value(item["joint"].clone()) {
+                        hull.rivets.insert(key, joint);
+                    } else {
+                        self.last_error = "Проверьте параметры клёпки".into();
+                        return GString::new();
+                    }
+                }
+            }
             "steel_wear" => {
                 let Some(wear) = edit["percent"].as_u64().filter(|v| *v<=100) else {
                     self.last_error="Износ от 0 до 100".into();
@@ -3277,6 +3333,7 @@ impl ShipSim {
                         return GString::new();
                     }
                 }
+                hull.rivets.clear();
                 hull.sheets.clear();
                 hull.outlines.clear();
                 hull.lofted_shell = Some(!plate);
@@ -3454,7 +3511,10 @@ impl ShipSim {
                 hull.frames.sort_by(|a, b| a.station.total_cmp(&b.station));
             }
             "remove_frame" => {
-                if !hull.sheets.is_empty() || !hull.outlines.is_empty(){self.last_error="Перед удалением шпангоута снимите ручную обшивку".into();return GString::new();}
+                if !hull.sheets.is_empty() || !hull.outlines.is_empty() || !hull.rivets.is_empty() {
+                    self.last_error = "Перед удалением шпангоута снимите ручную обшивку".into();
+                    return GString::new();
+                }
                 if hull.frames.len() <= 2 {
                     self.last_error = "нужно минимум 2 шпангоута".to_string();
                     return GString::new();
@@ -3719,6 +3779,47 @@ impl ShipSim {
             let n = norms[i];
             normals.push(if n.length_squared() > 1e-20 { n.normalized() } else { Vector3::UP });
         }
+        // Вторая пара координат сохраняет реальные границы пролётов и поясов.
+        // Для вершин вырезов восстанавливаем доли исходного треугольника.
+        let mut bands = godot::builtin::PackedVector2Array::new();
+        if let Some(h) = hull.filter(|h| h.lofted_shell == Some(true)) {
+            let stride = 1usize << h.lofted_refinements.unwrap_or(0).min(2);
+            let n = h.frames[0].section.len();
+            if n == 11 * stride {
+                let original = h.frames.len() * n;
+                for i in 0..verts.len() {
+                    let edge = i % n;
+                    bands.push(Vector2::new(
+                        (1 + i / n) as f32,
+                        edge.min(n - edge) as f32 / stride as f32,
+                    ));
+                }
+                for (tri, src) in m.indices.chunks_exact(3).zip(&m.sources) {
+                    if tri.iter().all(|i| (*i as usize) < original) {
+                        continue;
+                    }
+                    let [a, b, c] = src.map(|i| i as usize);
+                    let u = verts[b] - verts[a];
+                    let v = verts[c] - verts[a];
+                    let norm = u.cross(v);
+                    let d = norm.length_squared();
+                    if d < 1e-20 {
+                        continue;
+                    }
+                    for &idx in tri {
+                        let i = idx as usize;
+                        if i < original {
+                            continue;
+                        }
+                        let p = verts[i] - verts[a];
+                        let x = p.cross(v).dot(norm) / d;
+                        let y = u.cross(p).dot(norm) / d;
+                        let uv = bands[a] * (1. - x - y) + bands[b] * x + bands[c] * y;
+                        bands[i] = uv;
+                    }
+                }
+            }
+        }
         // Duplicate only aluminium faces so their alloy marker never bleeds into steel.
         let mut uv = godot::builtin::PackedVector2Array::new();
         let painted = hull.filter(|h| h.sheets.values().any(|v| v.0==2));
@@ -3739,6 +3840,10 @@ impl ShipSim {
                     vertices.push(verts[id as usize]);
                     let normal = normals[id as usize];
                     normals.push(normal);
+                    if !bands.is_empty() {
+                        let band = bands[id as usize];
+                        bands.push(band);
+                    }
                     uv.push(Vector2::RIGHT);
                 } else {
                     indices.push(id as i32);
@@ -3748,7 +3853,12 @@ impl ShipSim {
 
         let mut arrays: Array<Variant> = Array::new();
         arrays.resize_default(ARRAY_MAX);
-        if painted.is_some() { arrays.set(ARRAY_TEX_UV, &uv.to_variant()); }
+        if painted.is_some() {
+            arrays.set(ARRAY_TEX_UV, &uv.to_variant());
+        }
+        if !bands.is_empty() {
+            arrays.set(ARRAY_TEX_UV2, &bands.to_variant());
+        }
         let v_verts = vertices.to_variant();
         let v_norms = normals.to_variant();
         let v_idx = indices.to_variant();

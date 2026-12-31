@@ -38,10 +38,18 @@ func run() -> void:
 	tool.fold.folded=false
 	await tree.process_frame
 	tool.layer.select(3)
+	tool.fields["Длина палубы"].value=1100 # Свободная площадка и проход за пределами рубки.
 	tool.rails.button_pressed=false
-	tool._build()
+	# Кнопка прежней панели скрыта. Ставим сгенерированный настил в тот же чертёж.
+	if not _expect(tool._generate().is_empty(), "generate deck"):
+		tree.quit(1)
+		return
+	var deck_data: Dictionary = b.data.duplicate(true)
+	b.Select.paste(deck_data, {"blocks":tool.parts, "links":[]}, Vector3i(b.Select.bounds(tool.parts).position))
+	b._commit(deck_data)
 	b.ids.clear()
 	b._update()
+	e.yard.open_page(4) # Инструмент каркаса доступен на странице «Надстройка».
 	var manual=b.manual
 	manual.fold.folded=false
 	await tree.process_frame

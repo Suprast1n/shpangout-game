@@ -241,6 +241,15 @@ impl Hull {
                 "сначала сбросьте контур листа в этом пролёте",
             ));
         }
+        if self.rivets.keys().any(|k| k / 11 + 1 == i) {
+            return Err(CoreError::Invalid(
+                "перед разрезом снимите крепёж в этом пролёте",
+            ));
+        }
+        self.rivets = std::mem::take(&mut self.rivets)
+            .into_iter()
+            .map(|(k, v)| (if k / 11 >= i { k + 11 } else { k }, v))
+            .collect();
         self.outlines = std::mem::take(&mut self.outlines)
             .into_iter()
             .map(|(key, v)| (if key / 11 >= i { key + 11 } else { key }, v))
@@ -435,6 +444,14 @@ impl Hull {
                 mass += density * f.area;
                 for (sum, m) in moment.iter_mut().zip(f.moment.iter()) {
                     *sum += density * m;
+                }
+            }
+        }
+        if let Ok(joints) = self.rivet_layout() {
+            for joint in joints {
+                mass += joint.mass;
+                for (sum, p) in moment.iter_mut().zip(joint.center) {
+                    *sum += joint.mass * p;
                 }
             }
         }

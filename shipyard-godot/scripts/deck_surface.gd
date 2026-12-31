@@ -116,6 +116,7 @@ func rebuild(design: Dictionary, json: String, ship: Node) -> void:
 			var inner := ShaderMaterial.new()
 			inner.shader = INNER_DECK
 			inner.set_shader_parameter("deck_tint",tint)
+			inner.set_shader_parameter("hold_floor", true)
 			node.material_override = inner
 			clipped_decks.append(inner)
 		else:

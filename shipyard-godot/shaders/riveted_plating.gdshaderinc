@@ -75,3 +75,47 @@ vec3 steel_cladding(vec3 base, vec3 point, vec3 local_normal,vec3 pos,float allo
 	}
 	return paint;
 }
+
+// Координаты UV2 заданы по исходным станциям и поясам. Метровую ширину
+// кромки восстанавливаем из градиента на криволинейной поверхности.
+vec3 shell_plate(vec3 base, vec3 point, vec3 axis, vec3 pos, float alloy, vec2 panel, inout vec3 normal, inout float rough) {
+	vec3 dx = dFdx(pos), dy = dFdy(pos);
+	vec3 a = cross(dy,normal), b = cross(normal,dx);
+	float det = dot(dx,a);
+	float scale = sign(det)/max(abs(det),1e-10);
+	vec2 du = dFdx(panel), dv = dFdy(panel);
+	vec2 grad = vec2(length(du.x*a+dv.x*b),length(du.y*a+dv.y*b))*abs(scale);
+	vec2 size = 1./max(grad,vec2(.0001));
+	vec2 edge = abs(fract(panel+.5)-.5)*size;
+	vec2 px = min(vec2(1.),fwidth(panel)*size);
+	// Торцевая заглушка или старый корпус без разметки.
+	if (min(grad.x,grad.y)<.0001) {
+		edge=vec2(1.);
+	}
+	float bevel = max(plate_band(edge.x,.019,px.x),plate_band(edge.y,.019,px.y));
+	float joint = max(plate_band(edge.x,.0045,px.x),plate_band(edge.y,.0045,px.y));
+	float lip = plate_band(edge.y,.046,px.y);
+	float id = steel_hash(floor(panel)+vec2(4.,1.))-.5;
+	vec2 p = vec2(point.x+.32*point.y,point.z+.53*point.y);
+	float near_detail = 1.-smoothstep(.004,.028,length(fwidth(p)));
+	float roll = steel_noise(p*vec2(.95,4.8));
+	float mill = steel_noise(p*vec2(8.,146.))*near_detail;
+	float fleck = steel_noise(p*vec2(84.,95.))*near_detail;
+	float rain = steel_noise(p*vec2(16.,.66));
+	float bloom = steel_noise(p*vec2(2.1,1.66)+rain*.07);
+	float fade = steel_noise(p*vec2(.33,.56)+vec2(id,0.));
+	float level = .99+.23*id+.13*roll+.082*mill+.1*fleck+.27*bloom+.18*fade+.12*rain;
+	float relief = .00095*lip-.00155*joint-.00065*bevel+.00027*mill+.00016*fleck+.003*roll;
+	normal = normalize(normal - (dFdx(relief)*a+dFdy(relief)*b)*scale);
+	float grime = clamp(.45*joint+.16*bevel+.07*lip,0.,.75);
+	vec3 coating = base*level*(1.-grime);
+	float exposed = smoothstep(.19,.62,roll+fleck+mill+.3*bevel);
+	rough=clamp(.54+.14*id+.18*fade+.19*mill+.12*rain+.1*joint-.09*exposed,.32,.88);
+	if(alloy<.5){
+		float rust = smoothstep(.33,.72,bloom+.5*rain+fleck*.32+grime*.72+steel_wear*.45);
+		coating=mix(coating,vec3(.29,.32,.33),exposed*steel_wear*.18);
+		coating=mix(coating,mix(vec3(.09,.033,.016),vec3(.34,.119,.037),.5+roll),rust*steel_wear);
+		rough=mix(rough,.94,rust*steel_wear);
+	}
+	return coating;
+}

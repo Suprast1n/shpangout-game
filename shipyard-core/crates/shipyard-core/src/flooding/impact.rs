@@ -250,6 +250,8 @@ fn cone_basis(axis: Vec3) -> (Vec3, Vec3) {
 /// Запланированная пробоина: отсек, момент, радиус, площадь, отметка.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ScheduledBreach {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xy: Option<[f64; 2]>,
     pub compartment: usize,
     pub time_s: f64,
     pub radius_m: f64,
@@ -357,10 +359,20 @@ pub fn compute_impacts(
     field: &ImpactField,
     materials: &ImpactMaterials,
 ) -> ImpactOutcome {
+    compute_local_impact(net, event, field, materials, None)
+}
+
+pub(crate) fn compute_local_impact(
+    net: &FloodingNetwork,
+    event: &ImpactEvent,
+    field: &ImpactField,
+    materials: &ImpactMaterials,
+    cell: Option<usize>,
+) -> ImpactOutcome {
     let mut breaches: Vec<ScheduledBreach> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
 
-    let hit = compartment_at(net, event.position.x);
+    let hit = cell.or_else(|| compartment_at(net, event.position.x));
     let e_normal = event.normal_energy();
 
     if let Some(comp) = hit {
@@ -381,6 +393,7 @@ pub fn compute_impacts(
                 radius_m: r0,
                 area_m2: std::f64::consts::PI * r0 * r0,
                 z,
+                xy: cell.map(|_| [event.position.x, event.position.y]),
                 primary: true,
             });
         } else {
@@ -446,6 +459,7 @@ pub fn compute_impacts(
                     radius_m: r,
                     area_m2: area,
                     z,
+                    xy: None,
                     primary: false,
                 });
             }

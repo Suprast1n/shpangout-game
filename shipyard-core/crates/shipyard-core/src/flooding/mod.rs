@@ -55,6 +55,7 @@ pub use layout::Layout;
 pub use surface::WaterSurface;
 pub use view::WaterVertex;
 
+pub(crate) use impact::compute_local_impact;
 pub use impact::{
     apply_impacts, compute_impacts, Fragment, HullStatus, ImpactEvent, ImpactField,
     ImpactMaterials, ImpactOutcome, ImpactRecord, ImpactShape, ScheduledBreach,

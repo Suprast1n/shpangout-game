@@ -42,7 +42,7 @@ func run() -> void:
 	frames.dialog.confirmed.emit()
 	if not _check(editor.hull.get("profiled_keel",false) and bench.data.blocks.is_empty()
 			and editor.hull.frames[-1].section[0].y>editor.hull.frames[0].section[0].y
-			and bench.stage.frame_profiles.get_child_count()==2,"draw keel before building frames without duplicate straight block"):
+			and bench.stage.frame_profiles.get_children().filter(func(node): return node is MultiMeshInstance3D).size()==2,"draw keel before building frames without duplicate straight block"):
 		printerr(editor._status.text)
 		tree.quit(1)
 		return
@@ -68,7 +68,7 @@ func run() -> void:
 	ok = _check(bench.stage.is_shell_preview and bench.stage.shell.mesh!=null,
 		"preview exists before installing the sheets") and ok
 	editor.stringer_button.pressed.emit()
-	ok = _check(editor.hull.lofted_stringers and bench.stage.frame_profiles.get_child_count()==2,
+	ok = _check(editor.hull.lofted_stringers and bench.stage.frame_profiles.get_children().filter(func(node): return node is MultiMeshInstance3D).size()==2,
 		"longitudinals follow the edited section points") and ok
 	editor._edit_plan({"kind":"sheet","frame":1,"row":3,"material":1,"mm":6})
 	ok = _check(editor.hull.get("sheets",{}).size()==(editor.hull.frames.size()-1)*10 and editor.undo() and not editor.hull.lofted_shell,"install first panel on open frame and undo") and ok
@@ -285,6 +285,10 @@ func run() -> void:
 	cutter._apply()
 	ok = _check(bench.stage.fittings.leaves.size()==4,"copy arched windows across bays") and ok
 	ok = _check(editor.undo() and editor.current_json()==before_row and editor.redo(),"one undo restores row") and ok
+	# Нужен настоящий настил для прогулки. Привязка плоскости его не строит.
+	var deck_plan := preload("res://scripts/bench/yard_parts.gd")
+	editor._edit_plan(deck_plan.deck(0,"Верхняя",editor.hull.frames[0].station,editor.hull.frames[-1].station,editor._depth(),true))
+	ok = _check(not editor.hull.get("decks",[]).is_empty(),"walkable deck installed") and ok
 	var launched: String = editor.current_json()
 	cutter.edit(Vector2i(4,7),handles)
 	cutter.repeat.value=1

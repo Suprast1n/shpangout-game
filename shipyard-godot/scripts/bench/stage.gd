@@ -10,6 +10,7 @@ var model := Grid.new()
 var shell := MeshInstance3D.new()
 var skin := ShaderMaterial.new()
 var opaque := ShaderMaterial.new()
+var fasteners := preload("res://scripts/bench/rivet_view.gd").new()
 var guides := MeshInstance3D.new()
 var decks := preload("res://scripts/deck_surface.gd").new()
 var fittings := preload("res://scripts/bench/fixtures.gd").new()
@@ -73,6 +74,7 @@ func _ready() -> void:
 	sun.light_energy = 1.24
 	for node in [camera,sun,shell,model,spans,grid,guides,decks,fittings,frame_profiles,ghost,selected,links,dots,marks]:
 		viewport.add_child(node)
+	shell.add_child(fasteners)
 	var shader := Shader.new()
 	shader.code = """
 shader_type spatial;
@@ -97,7 +99,7 @@ void fragment(){
 	else if(abs(ship.z-1.0)<0.035) ALBEDO=vec3(0.92,0.65,0.26);
 	ROUGHNESS = 0.6;
 	if(UV.x>0.5) ALBEDO=vec3(0.35,0.39,0.43);
-	if(riveted_steel){ ALBEDO=steel_cladding(ALBEDO,ship,shell_normal,VERTEX,UV.x,NORMAL,ROUGHNESS); METALLIC=0.36; }
+	if(riveted_steel){ ALBEDO=shell_plate(ALBEDO,ship,shell_normal,VERTEX,UV.x,UV2,NORMAL,ROUGHNESS); METALLIC=0.36; }
 	ALPHA = opacity;
 }
 """
@@ -222,6 +224,7 @@ func update_grid() -> void:
 
 func set_cladding_visible(visible_in_editor: bool) -> void:
 	show_cladding = visible_in_editor
+	fasteners.visible = show_cladding
 	spans.plating(show_cladding)
 	skin.set_shader_parameter("riveted_steel",show_cladding and has_steel_shell)
 	opaque.set_shader_parameter("riveted_steel",show_cladding and has_steel_shell)
@@ -239,6 +242,7 @@ func geometry(hull: Dictionary, mesh: ArrayMesh, bridge=null, json := "") -> voi
 	frame_profiles.rebuild(hull,bridge,json)
 	model.beams=frame_profiles.beams
 	fittings.rebuild(hull)
+	fasteners.rebuild(hull, bridge, json)
 	is_shell_preview = hull.has("lofted_shell") and not hull.lofted_shell
 	has_steel_shell = not is_shell_preview and mesh != null and has_all_steel_frames(hull)
 	set_cladding_visible(show_cladding)
@@ -300,11 +304,12 @@ func update_model(data: Dictionary, ids: Array, channel: String) -> void:
 	spans.section(cut,xray or channel!="")
 	model.xray(xray or channel!="")
 	shell.material_override = skin if (handles and handles.toggle.button_pressed) or is_shell_preview or xray or channel!="" or plane < deck_cm else opaque
+	fasteners.clip(Vector3(cut)*0.01)
 	opaque.set_shader_parameter("cut",Vector3(cut)*0.01)
 	skin.set_shader_parameter("cut", Vector3(cut)*0.01)
 	skin.set_shader_parameter("opacity", 0.19 if is_shell_preview else 0.15)
 	guides.visible = xray
-	frame_profiles.visible = is_shell_preview or xray or (handles and (handles.toggle.button_pressed or handles.plating.button_pressed))
+	frame_profiles.visible = is_shell_preview or xray or (handles and (handles.toggle.button_pressed or (handles.plating.button_pressed and not handles.rivet.toggle.button_pressed)))
 	var pts := PackedVector3Array()
 	var group := blocks.filter(func(b):return int(b.id) in ids)
 	if group.size()==1 and model.beams.has(str(int(group[0].id))):

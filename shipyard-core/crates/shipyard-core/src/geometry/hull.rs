@@ -61,6 +61,8 @@ impl Frame {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Hull {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub rivets: std::collections::BTreeMap<usize, super::Rivets>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub outlines: std::collections::BTreeMap<usize, super::Outline>,
     #[serde(default, skip_serializing_if = "is_fresh")]
     pub steel_wear: u8,
@@ -120,6 +122,7 @@ impl Hull {
             lofted_stringers: false,
             profiled_keel: false,
             steel_wear: 0,
+            rivets: Default::default(),
             outlines: Default::default(),
             sheets: Default::default(),
             lofted_refinements: None,
@@ -150,6 +153,14 @@ impl Hull {
 
     /// Проверка чертежа. Ошибки формулируются так, чтобы UI показал их человеку.
     pub fn validate(&self) -> Result<()> {
+        self.validate_for_water()?;
+        self.rivet_layout()?;
+        Ok(())
+    }
+
+    /// Крепёж проверен при загрузке и не изменяет обводы. Внутреннему
+    /// шагу гидростатики не нужна повторная раскладка всех стержней.
+    pub(crate) fn validate_for_water(&self) -> Result<()> {
         self.validate_base(false)?;
         self.check_rails()?;
         self.deck_beams()?;
@@ -247,6 +258,9 @@ impl Hull {
                     "качество шва должно быть в диапазоне 0..1",
                 ));
             }
+        }
+        if refitting && !self.rivets.is_empty() {
+            self.rivet_layout()?;
         }
         self.check_decks()?;
         self.check_plant(None)

@@ -109,6 +109,8 @@ func _step(delta: int) -> void:
 	_focus_frame()
 
 func sync() -> void:
+	if rivet.toggle.button_pressed:
+		rivet.refresh()
 	wear.set_value_no_signal(editor.hull.get("steel_wear",0))
 	cancel()
 	visible = editor.hull.has("lofted_shell") and not editor.hull.frames.is_empty()
@@ -548,6 +550,8 @@ func _draw_extension() -> void:
 var cutter := preload("res://scripts/bench/plate_outline.gd").new()
 var contour := Button.new()
 var plating := Button.new()
+var rivet := preload("res://scripts/bench/rivet_tool.gd").new()
+var pin_uv := Vector2.ZERO
 var alloy := OptionButton.new()
 var gauge: SpinBox
 var sheet_hint := Label.new()
@@ -590,7 +594,9 @@ func _sheet_setup(bar: HBoxContainer) -> void:
 	contour.toggle_mode=true
 	extra.add_child(contour)
 	cutter.setup(editor,contour)
+	rivet.setup(self, options, extra)
 	plating.toggled.connect(func(on):
+		rivet.toggle.button_pressed = false
 		editor.bench._update()
 		stage.cancel_drag()
 		patch.clear()
@@ -628,6 +634,10 @@ func _pick_sheet(pixel: Vector2) -> Vector2i:
 				if p!=null and o.distance_squared_to(p)<best:
 					best = o.distance_squared_to(p)
 					hit = Vector2i(n,row)
+					var bary := Geometry3D.get_triangle_barycentric_coords(p, q[0], q[k], q[k+1])
+					var u := bary.z if k == 1 else bary.y + bary.z
+					var v := bary.y + bary.z if k == 1 else bary.y
+					pin_uv = Vector2(u, (float(j % stride) + v) / stride).clamp(Vector2.ZERO, Vector2.ONE)
 	return hit
 
 func _sheet_input(event: InputEvent) -> bool:
@@ -643,14 +653,23 @@ func _sheet_input(event: InputEvent) -> bool:
 		if contour.button_pressed and sheet_hit.x>=0:
 			cutter.edit(sheet_hit,self)
 			return true
-		if sheet_hit.x>=0 and event.ctrl_pressed:
+		rivet.start = pin_uv
+		if not rivet.toggle.button_pressed and sheet_hit.x>=0 and event.ctrl_pressed:
 			var n := sheet_hit.x
 			var x := lerpf(editor.hull.frames[n].station,editor.hull.frames[n+1].station,split.value/100.0)
 			editor._edit_plan({"kind":"local_station","frame":n,"station":x})
 			return true
 		paint_start = sheet_hit
 	if paint_start.x>=0 and sheet_hit.x>=0:
-		if event.shift_pressed:
+		if rivet.toggle.button_pressed:
+			patch.clear()
+			if (paint_start.y < 5) == (sheet_hit.y < 5):
+				if rivet.mode.selected == 0:
+					patch[paint_start] = true
+				else:
+					for n in range(mini(paint_start.x, sheet_hit.x), maxi(paint_start.x, sheet_hit.x) + 1):
+						patch[Vector2i(n, paint_start.y)] = true
+		elif event.shift_pressed:
 			patch[sheet_hit] = true
 		else:
 			patch.clear()
@@ -660,6 +679,12 @@ func _sheet_input(event: InputEvent) -> bool:
 						patch[Vector2i(n,j)] = true
 		sheet_hint.text = "Участков: %d · Esc — отмена" % patch.size()
 	if click and not event.pressed:
+		if rivet.toggle.button_pressed:
+			if not patch.is_empty() and sheet_hit.x >= 0 and Rect2(Vector2.ZERO, size).has_point(event.position):
+				rivet.install(patch.duplicate(), paint_start.x)
+			cancel()
+			rivet.hover(sheet_hit)
+			return true
 		var panels := []
 		for cell in patch:
 			panels.append([cell.x,cell.y])
@@ -667,6 +692,9 @@ func _sheet_input(event: InputEvent) -> bool:
 		if not panels.is_empty() and sheet_hit.x>=0 and Rect2(Vector2.ZERO,size).has_point(event.position) and (alloy.selected!=2 or editor.hull.lofted_shell):
 			editor._edit_plan({"kind":"sheet","frame":sheet_hit.x,"panels":panels,
 				"material":2 if alloy.selected==1 else 1,"mm":0.0 if alloy.selected==2 else gauge.value})
+	if paint_start.x < 0 and rivet.toggle.button_pressed:
+		rivet.hover(sheet_hit)
+		return true
 	if paint_start.x<0:
 		sheet_hint.text = "ЛКМ — тянуть по корпусу"
 		if sheet_hit.x>=0:
@@ -687,6 +715,8 @@ func _draw_sheet() -> void:
 func _outline(cell: Vector2i) -> void:
 	if cell.x<0 or cell.x+1>=editor.hull.frames.size():
 		return
+	if rivet.toggle.button_pressed:
+		rivet.preview(cell)
 	var stride := 1 << int(editor.hull.get("lofted_refinements",0))
 	for k in stride:
 		var line := PackedVector2Array()
@@ -695,4 +725,5 @@ func _outline(cell: Vector2i) -> void:
 				return
 			line.append(stage.camera.unproject_position(p))
 		line.append(line[0])
-		draw_polyline(line,Color("ff856b") if alloy.selected==2 else Color("59efd4"),2,true)
+		var removing: bool = rivet.mode.selected == 3 if rivet.toggle.button_pressed else alloy.selected == 2
+		draw_polyline(line, Color("ff856b") if removing else Color("59efd4"), 2, true)

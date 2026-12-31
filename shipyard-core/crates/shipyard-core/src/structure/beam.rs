@@ -263,6 +263,17 @@ impl BeamModel {
         rho: f64,
         rule: IntegrationRule,
     ) -> Result<Self> {
+        Self::with_joints(hull, sections, loads, rho, rule, &hull.rivet_layout()?)
+    }
+
+    pub(crate) fn with_joints(
+        hull: &Hull,
+        sections: &[crate::hydrostatics::SubmergedSection],
+        loads: &[PointLoad],
+        rho: f64,
+        rule: IntegrationRule,
+        joints: &[crate::geometry::Joint],
+    ) -> Result<Self> {
         let buoy = buoyancy_per_meter(sections, rho);
         let xs = hull.stations();
         // Проверяем сетку станций под выбранное правило интегрирования заранее,
@@ -288,7 +299,7 @@ impl BeamModel {
                 damage: SectionDamage::Intact,
             });
         }
-        super::framing::reinforce(hull, &mut stations, rule)?;
+        super::framing::reinforce(hull, &mut stations, rule, joints)?;
         Ok(Self { stations })
     }
 

@@ -67,6 +67,7 @@ var reactive_water := preload("res://scripts/reactive_water.gd").new()
 var bow_wave := preload("res://scripts/bow_wave.gd").new()
 var slam_spray := preload("res://scripts/slam_spray.gd").new()
 var has_loft_mask := false
+var frame_steel: ShaderMaterial
 var sea_mask := preload("res://scripts/sea_mask.gd").new()
 var wall_skin := preload("res://scripts/wall_skin.gd").new()
 var inside := preload("res://scripts/flood_view.gd").new()
@@ -88,6 +89,7 @@ const SeaOptics := preload("res://scripts/sea_optics.gd")
 const PlotScript := preload("res://scripts/plot.gd")
 var strength_panel: PanelContainer = null
 var strength_label: RichTextLabel = null
+var rivet_probe
 var replay_label: Label = null
 var report_window: Window = null
 var _debris_root: Node3D = null
@@ -123,6 +125,7 @@ func _ready() -> void:
 	slam_spray.setup(sea_material)
 	hull.add_child(blocks)
 	hull.add_child(fittings)
+	hull.add_child(fasteners)
 	legacy_hull_skin=hull.material_override
 	var design: Dictionary = {} if TrialSession.blueprint.is_empty() else JSON.parse_string(TrialSession.blueprint)
 	if not design.get("block_hull",false):
@@ -138,9 +141,17 @@ func _ready() -> void:
 		hull.add_child(profiles)
 		profiles.name="LoftMembers"
 		profiles.rebuild(design,ship,TrialSession.blueprint)
+		# Вспомогательные цвета стапеля и выступающие половины профиля
+		# иначе видны сквозь наружные листы в свободном рейсе.
+		frame_steel = ShaderMaterial.new()
+		frame_steel.shader = preload("res://shaders/inside_framing.gdshader")
+		for batch in profiles.get_children():
+			if batch is MultiMeshInstance3D:
+				batch.material_override = frame_steel
 		blocks.beams=profiles.beams
 		onboard.fitted_walls=profiles.walls.mesh
 		fittings.rebuild(design)
+		fasteners.rebuild(design, ship, TrialSession.blueprint)
 	elif not design.get("block_hull",false) and WorkbenchStage.has_all_steel_frames(design):
 		# Контурные стальные корпуса используют тот же базовый цвет, что верстак.
 		# Не включаем листы и заклёпки: эта сетка не размечена на листы.
@@ -154,6 +165,8 @@ func _ready() -> void:
 	var rings := LoftVolume.rings_for(design,hull.mesh,MESH_SAMPLES)
 	has_loft_mask=not rings.is_empty()
 	var materials: Array[ShaderMaterial] = [sea_material,inside.water]
+	if frame_steel:
+		materials.append(frame_steel)
 	LoftVolume.bind(rings,materials)
 	if not design.is_empty():
 		# Запасной вариант только для блочного корпуса, у которого нет лофта.
@@ -668,10 +681,14 @@ func _sync_sea_mask(bind: bool = false) -> void:
 		mat.set_shader_parameter("ship_water_boxes",sea_mask.texture)
 	mat.set_shader_parameter("ship_water_nodes",0 if ship.is_broken() else sea_mask.count)
 	if has_loft_mask or sea_mask.count > 0:
-		mat.set_shader_parameter("ship_world_to_local",hull.global_transform.affine_inverse())
+		var ship_from_world := hull.global_transform.affine_inverse()
+		mat.set_shader_parameter("ship_world_to_local", ship_from_world)
+		if frame_steel:
+			frame_steel.set_shader_parameter("ship_world_to_local", ship_from_world)
 
 var fittings := preload("res://scripts/bench/fixtures.gd").new()
 var trial_lighting := preload("res://scripts/trial_lighting.gd").new()
+var fasteners := preload("res://scripts/bench/rivet_view.gd").new()
 var skin_steel: ShaderMaterial
 var initial_wear := 0.0
 var last_hit_json := ""
@@ -679,6 +696,8 @@ var last_hit_json := ""
 func _steel_state() -> void:
 	if skin_steel==null:
 		return
+	if fasteners.count > 0:
+		fasteners.update_damage(ship.rivet_report())
 	skin_steel.set_shader_parameter("steel_wear",minf(1,initial_wear+ship.simulation_time()/31536000.0))
 	var report: String = ship.last_impact_report()
 	if report==last_hit_json:
@@ -1902,6 +1921,10 @@ func _build_strength_panel() -> void:
 	strength_label.fit_content = true
 	strength_label.custom_minimum_size = Vector2(310, 72)
 	box.add_child(strength_label)
+	if fasteners.count > 0 and not ship.rivet_report().is_empty():
+		rivet_probe = preload("res://scripts/rivet_probe.gd").new()
+		box.add_child(rivet_probe)
+		rivet_probe.setup(ship, fasteners)
 	var btns := HFlowContainer.new()
 	box.add_child(btns)
 	var b_plots := Button.new()
@@ -1955,6 +1978,25 @@ func _update_strength() -> void:
 	if ship.is_broken():
 		txt += "[color=#FF8986]КОРПУС РАЗЛОМЛЕН: %d обломков[/color]\n" % ship.debris_count()
 	txt += "[i]%s[/i]" % st.get("explain", "")
+	if fasteners.count > 0:
+		var joints: PackedFloat64Array = ship.rivet_report()
+		if rivet_probe:
+			rivet_probe.refresh(joints)
+			if slipway and slipway.phase != Slipway.Phase.AFLOAT:
+				rivet_probe.strike.disabled = true
+		var failed := 0
+		var critical := -1
+		var highest := -1.
+		for i in range(0, joints.size(), 4):
+			if joints[i+3] >= 0.:
+				failed += 1
+			elif joints[i+1] / joints[i+2] > highest:
+				highest = joints[i+1] / joints[i+2]
+				critical = i
+		txt += "\nКлёпка · сорвано соединений %d из %d" % [failed, joints.size()/4]
+		if critical >= 0 and highest > 0.:
+			var key := int(joints[critical])
+			txt += "\nШп. %d–%d · %s · %.1f / %.1f кН" % [key/11, key/11+1, "ПБ" if key%11 < 5 else "ЛБ", joints[critical+1]/1000., joints[critical+2]/1000.]
 	strength_label.text = txt
 
 func _build_debris_nodes() -> void:
@@ -2039,6 +2081,7 @@ func _load_weak_demo() -> void:
 		profiles.queue_free()
 	hull.material_override=legacy_hull_skin
 	inside.original=legacy_hull_skin
+	fasteners.rebuild({}, null, "")
 	skin_steel=null
 	has_loft_mask=false
 	sea_material.set_shader_parameter("loft_frames",0)

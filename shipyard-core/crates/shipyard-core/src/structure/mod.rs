@@ -12,6 +12,7 @@
 
 mod beam;
 mod framing;
+mod joints;
 #[cfg(test)]
 mod framing_tests;
 pub use framing::MemberCheck;
