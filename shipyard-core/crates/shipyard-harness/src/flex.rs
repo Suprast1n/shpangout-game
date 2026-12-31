@@ -395,6 +395,63 @@ pub(super) fn check_braces(add: &mut impl FnMut(&'static str, &str, &'static str
     let n = trial(0.8);
     let b = &n.bracing.members;
     let force = RHO_SEAWATER * GRAVITY * 0.8 * 0.8 / 2.;
+    // Четыре равные полосы, две внутренние потеряли половину
+    // длины нижнего шва. В каждую сторону уходит 1/8 силы.
+    // G=F+G/8, то есть G=8F/7. На двух средних полосах остаётся
+    // 6F/7, на каждой торцевой получается 8F/7.
+    let mut broken = FloodingNetwork::from_design(&h, 0.).unwrap();
+    for room in &mut broken.compartments {
+        if room.x_start >= 0. {
+            room.water = room.length * room.breadth * 0.8;
+        }
+    }
+    for p in &mut broken.panels {
+        let o = &broken.openings[p.seam];
+        if o.xy.unwrap()[1].abs() < 1. {
+            let w = p.weld.as_mut().unwrap();
+            w.depth_m = p.gauge_m;
+            w.half_m = 0.25;
+            p.patched = true;
+        }
+    }
+    broken.step(1. / 120.);
+    let mut total = 0.;
+    let mut moment = 0.;
+    let mut error = 0_f64;
+    for p in &broken.panels {
+        let x = broken.openings[p.seam].xy.unwrap()[1];
+        let f = p.distributed_pa().abs() * 3.;
+        total += f;
+        moment += f * x;
+        let expected = if x.abs() < 1. { 6. } else { 8. } * force / 7.;
+        error = error.max((f - expected).abs());
+    }
+    add("Кромка", "Два соседних разрыва", "Н", error, 0., 1e-8);
+    add("Кромка", "Сумма сил", "Н", total, 4. * force, 1e-8);
+    add(
+        "Кромка",
+        "Момент относительно середины",
+        "Н·м",
+        moment,
+        0.,
+        1e-8,
+    );
+    add(
+        "Кромка",
+        "Средняя стойка",
+        "Н",
+        broken.bracing.members[1].force_n.abs(),
+        6. * force / 7.,
+        1e-8,
+    );
+    add(
+        "Кромка",
+        "Распределение без потери воды",
+        "м³",
+        broken.total_water(),
+        4. * 5. * 0.8,
+        1e-10,
+    );
     let i = 2. * (0.16 * 0.002_f64.powi(3) / 12. + 0.16 * 0.002 * 0.059_f64.powi(2))
         + 0.002 * 0.116_f64.powi(3) / 12.;
     let q = force / 3.;

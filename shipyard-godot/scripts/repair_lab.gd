@@ -20,6 +20,9 @@ func _init() -> void:
 
 func _ready() -> void:
 	super()
+	var chain := Button.new()
+	button(chain, "Цепная авария", 360, 32, 173)
+	chain.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/seam_lab.tscn"))
 	button(jobs.shore, "", 840, 322, 305)
 	button(jobs.patch, "", 840, 376, 305, true)
 	jobs.changed.connect(refresh)

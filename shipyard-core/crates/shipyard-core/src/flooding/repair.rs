@@ -21,7 +21,7 @@ impl SteelPanel {
     pub(super) fn share_load(&mut self, o: &Opening, time: f64, history: &mut Vec<(f64, String)>) {
         self.reaction_pa = 0.;
         let Some(positive) = self.shore else { return };
-        let q = self.load_pa();
+        let q = self.distributed_pa();
         if (q > 0.) != positive || q == 0. {
             return;
         }
@@ -38,7 +38,7 @@ impl SteelPanel {
     }
 
     pub(super) fn residual_pa(&self) -> f64 {
-        self.load_pa() - self.reaction_pa
+        self.distributed_pa() - self.reaction_pa
     }
 }
 
@@ -75,7 +75,7 @@ impl FloodingNetwork {
         } else {
             // Сторона выбирается один раз, при закреплении. После разворота
             // напора распорка сама на другую сторону не переходит.
-            p.shore = install.then_some(p.load_pa() >= 0.);
+            p.shore = install.then_some(p.distributed_pa() >= 0.);
             p.reaction_pa = 0.;
             if install {
                 "распорка установлена"

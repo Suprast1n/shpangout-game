@@ -36,6 +36,9 @@ pub struct SteelPanel {
     pub patched: bool,
     #[serde(skip)]
     pub(super) reaction_pa: f64,
+    /// Знаковая добавка от соседних швов, приведённая к площади полосы.
+    #[serde(skip)]
+    pub transfer_pa: f64,
     /// Знак плюс соответствует изгибу от первого помещения ко второму.
     #[serde(default)]
     pub set_m: f64,
@@ -78,6 +81,7 @@ impl SteelPanel {
             shore: None,
             patched: false,
             reaction_pa: 0.,
+            transfer_pa: 0.,
             set_m: 0.,
             peak_set_m: 0.,
             pressure_pa: 0.,
@@ -93,6 +97,11 @@ impl SteelPanel {
     /// Перепад и динамическая добавка, действующие на лист и опоры.
     pub fn load_pa(&self) -> f64 {
         self.pressure_pa + self.strike_pa
+    }
+
+    /// Нагрузка на участок после обхода повреждённой кромки и до распорки.
+    pub fn distributed_pa(&self) -> f64 {
+        self.load_pa() + self.transfer_pa
     }
 
     /// Эквивалентное давление изгиба при постоянной добавке q за dt.
@@ -217,6 +226,10 @@ impl FloodingNetwork {
             }
             if let Some(weld) = &p.weld {
                 weld.hash(&mut mix);
+                // До сквозного дефекта старый и новый опыты идентичны.
+                if self.bracing.weld_paths && weld.half_m > 0. {
+                    mix(0x7365616d3031);
+                }
             }
             if let Some(side) = p.shore {
                 mix(0x73686f726531);

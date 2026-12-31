@@ -9,6 +9,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod seams;
 mod skin;
 pub use skin::SkinLayout;
 mod transfer;
@@ -117,6 +118,11 @@ pub struct Bracing {
     /// Отдельный признак для повторов до совместного расчёта с настилом.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) local: bool,
+    /// В прежних рецептах трещина определяла только расход воды.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) weld_paths: bool,
+    #[serde(skip)]
+    runs: Option<Vec<Vec<seams::Strip>>>,
     /// Коэффициенты влияния постоянны между отказами.
     #[serde(skip)]
     links: Option<Vec<transfer::Link>>,
@@ -169,6 +175,7 @@ impl Bracing {
             });
         }
         data.coupled = !data.walls.is_empty();
+        data.weld_paths = data.coupled;
         Ok(data)
     }
 
@@ -288,6 +295,23 @@ impl Bracing {
         time: f64,
         history: &mut Vec<(f64, String)>,
     ) {
+        // Берём состояние кромок на начало такта. Рост новой трещины
+        // учитывается на следующем такте, даже если стойки отказали каскадом.
+        if self.weld_paths {
+            let mut torn = false;
+            for p in &mut *panels {
+                p.transfer_pa = 0.;
+                torn |= p.weld.as_ref().is_some_and(|w| w.half_m > 0.);
+            }
+            if torn {
+                for run in self
+                    .runs
+                    .get_or_insert_with(|| seams::compile(&self.walls, panels, openings))
+                {
+                    seams::solve(run, panels);
+                }
+            }
+        }
         let share = |panels: &mut [SteelPanel], history: &mut Vec<(f64, String)>| {
             for p in panels.iter_mut().filter(|p| p.shore.is_some()) {
                 p.share_load(&openings[p.seam], time, history);

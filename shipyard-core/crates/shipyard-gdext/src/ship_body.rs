@@ -2434,6 +2434,22 @@ impl ShipSim {
         GString::from(format!("{} · {message}", net.openings[p.seam].name).as_str())
     }
 
+    /// Передача нагрузки по швам, Н. Знак по направлению давления
+    /// от первого помещения ко второму. Пластырь не восстанавливает сталь.
+    #[func]
+    fn panel_transfers_n(&self) -> PackedFloat64Array {
+        let Some(n) = self.world.as_ref().and_then(|w| w.flooding.as_ref()) else {
+            return PackedFloat64Array::new();
+        };
+        n.panels
+            .iter()
+            .map(|p| {
+                let o = &n.openings[p.seam];
+                p.transfer_pa * (o.area / o.span) * p.height_m
+            })
+            .collect()
+    }
+
     /// Добавка от отражения на каждом листе, Па. Знак как у перепада в panel_sample.
     #[func]
     fn panel_strikes_pa(&self) -> PackedFloat64Array {

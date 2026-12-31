@@ -421,3 +421,142 @@ fn shore_takes_load_off_both_posts_without_reducing_external_pressure() {
     let sum: f64 = n.bracing.members.iter().map(|m| m.force_n).sum();
     assert!((sum + load - 18000.).abs() < 1e-8);
 }
+
+fn slotted() -> FloodingNetwork {
+    let mut n = wall(vec![post(1, -100, 8), post(2, 0, 8), post(3, 100, 8)]);
+    assert_eq!(n.panels.len(), 4);
+    let p = &mut n.panels[1];
+    let w = p.weld.as_mut().unwrap();
+    w.depth_m = p.gauge_m;
+    w.half_m = 0.25;
+    p.patched = true;
+    n
+}
+
+#[test]
+fn patch_stops_water_not_redistribution_and_shore_takes_its_share() {
+    let mut n = slotted();
+    n.validate().unwrap();
+    press(&mut n, 2000.);
+    let shift = |n: &FloodingNetwork| n.panels.iter().map(|p| p.transfer_pa).collect::<Vec<_>>();
+    assert_eq!(shift(&n), [250., -500., 250., 0.]);
+    let reaction = n.bracing.members[2].force_n;
+    assert!((reaction - 6375.).abs() < 1e-8);
+    n.panels[1].patched = false;
+    press(&mut n, -2000.);
+    assert_eq!(shift(&n), [-250., 500., -250., 0.]);
+    n.panels[2].shore = Some(true);
+    press(&mut n, 2000.);
+    let target = &n.panels[2];
+    let diverted = target.shore_force_n(&n.openings[target.seam]);
+    assert!(diverted > 0.);
+    assert!((n.bracing.members[2].force_n + 0.5 * diverted - reaction).abs() < 1e-9);
+    press(&mut n, 0.);
+    assert_eq!(shift(&n), [0.; 4]);
+}
+
+#[test]
+fn coupled_breaks_preserve_force_and_moment_for_unequal_widths_and_mixed_signs() {
+    let mut n = wall(vec![post(1, -130, 8), post(2, -40, 8), post(3, 80, 8)]);
+    for (i, p) in n.panels.iter_mut().enumerate() {
+        p.pressure_pa = [10., 2400., -2000., 300.][i];
+        let o = &n.openings[p.seam];
+        let w = p.weld.as_mut().unwrap();
+        w.depth_m = p.gauge_m;
+        w.half_m = 0.5 * o.area / o.span;
+    }
+    let mut copy = n.clone();
+    copy.bracing.walls[0].panels.reverse();
+    for net in [&mut n, &mut copy] {
+        net.bracing
+            .resolve(&mut net.panels, &net.openings, 0., &mut net.history);
+        let mut force = 0.;
+        let mut moment = 0.;
+        for p in &net.panels {
+            let o = &net.openings[p.seam];
+            let f = p.transfer_pa * p.height_m * o.area / o.span;
+            force += f;
+            moment += f * o.xy.unwrap()[1];
+        }
+        assert!(force.abs() < 1e-9 && moment.abs() < 1e-9);
+        assert!(net.panels[0].transfer_pa > 0. && net.panels[3].transfer_pa < 0.);
+    }
+    for (a, b) in n.panels.iter().zip(&copy.panels) {
+        assert_eq!(a.transfer_pa, b.transfer_pa);
+    }
+}
+
+#[test]
+fn transfer_stops_at_openings_fixtures_levels_and_other_walls() {
+    for case in 0..7 {
+        let mut n = slotted();
+        let k = n.panels[2].seam;
+        match case {
+            0 => n.panels[2].door = Some(0),
+            1 => n.openings[k].xy.as_mut().unwrap()[1] += 0.01,
+            2 => n.openings[k].z += 0.1,
+            3 => n.bracing.walls[0].fixed.insert(1, 0.),
+            4 => n.openings[k].xy.as_mut().unwrap()[0] += 1.,
+            5 => n.openings[k].b = crate::flooding::Port::Compartment(10),
+            _ => n.panels[2].height_m -= 0.5,
+        }
+        press(&mut n, 1500.);
+        assert!(
+            n.panels.iter().all(|p| p.transfer_pa == 0.),
+            "случай {case}"
+        );
+    }
+}
+
+#[test]
+fn previous_recipes_and_recompiled_runs_are_distinct() {
+    let mut n = slotted();
+    let mut old = serde_json::to_value(&n).unwrap();
+    old["bracing"].as_object_mut().unwrap().remove("weld_paths");
+    let mut old: FloodingNetwork = serde_json::from_value(old).unwrap();
+    press(&mut old, 1000.);
+    assert!(old.panels.iter().all(|p| p.transfer_pa == 0.));
+    press(&mut n, 1000.);
+    assert!(n.panels[1].transfer_pa < 0.);
+    let mut restored: FloodingNetwork =
+        serde_json::from_str(&serde_json::to_string(&n).unwrap()).unwrap();
+    restored.validate().unwrap();
+    assert!(restored.bracing.runs.is_none());
+    press(&mut restored, 1000.);
+    assert_eq!(n.panels, restored.panels);
+    let hash = |net: &FloodingNetwork| {
+        let mut values = vec![];
+        net.hash_panels(|v| values.push(v));
+        values
+    };
+    assert_eq!(hash(&n), hash(&restored));
+    assert_ne!(hash(&n), hash(&old));
+}
+
+#[test]
+fn new_rupture_changes_the_next_step_only_and_does_not_change_volume() {
+    let mut n = slotted();
+    let w = n.panels[1].weld.as_mut().unwrap();
+    w.depth_m = 0.00399;
+    w.half_m = 0.;
+    n.panels[1].patched = false;
+    for c in &mut n.compartments {
+        if c.x_start >= 0. {
+            c.water = c.length * c.breadth * 0.8;
+        }
+    }
+    let water = n.total_water();
+    n.step(1. / 120.);
+    assert!(n.panels[1].torn());
+    assert_eq!(n.panels[2].transfer_pa, 0.);
+    n.step(1. / 120.);
+    assert!(n.panels[2].transfer_pa.abs() > 0.);
+    assert!((n.total_water() - water).abs() < 1e-10);
+    assert_eq!(
+        n.history
+            .iter()
+            .filter(|e| e.1.contains("Сквозная трещина"))
+            .count(),
+        1
+    );
+}

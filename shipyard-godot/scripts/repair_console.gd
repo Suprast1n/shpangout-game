@@ -83,6 +83,11 @@ func show_panel() -> void:
 		text += "   ·   упор %.2f / %.0f кН" % [v[1] / 1000., v[8] / 1000.]
 	if v[3] > 0.:
 		text += "   ·   %.2f мл/с" % (absf(v[7]) * 1e6)
+	var delta: float = ship.panel_transfers_n()[picker.selected]
+	if absf(delta) >= 1.:
+		var load_pa: float = sheet[0] + ship.panel_strikes_pa()[picker.selected]
+		var label := "От соседей" if delta * load_pa >= 0. else "Передано соседям"
+		text += "\n%s %.2f кН" % [label, absf(delta) * .001]
 	if not jobs.notice.is_empty():
 		text += "\n" + jobs.notice
 	info.text = text.replace(".", ",")
