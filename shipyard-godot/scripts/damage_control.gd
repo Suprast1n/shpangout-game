@@ -683,6 +683,8 @@ func _sync_sea_mask(bind: bool = false) -> void:
 	if has_loft_mask or sea_mask.count > 0:
 		var ship_from_world := hull.global_transform.affine_inverse()
 		mat.set_shader_parameter("ship_world_to_local", ship_from_world)
+		if fasteners.count > 0:
+			fasteners.plate.set_shader_parameter("ship_from_world", ship_from_world)
 		if frame_steel:
 			frame_steel.set_shader_parameter("ship_world_to_local", ship_from_world)
 
@@ -697,7 +699,7 @@ func _steel_state() -> void:
 	if skin_steel==null:
 		return
 	if fasteners.count > 0:
-		fasteners.update_damage(ship.rivet_report())
+		fasteners.update_damage(ship.rivet_report(), ship.rivet_cuts())
 	skin_steel.set_shader_parameter("steel_wear",minf(1,initial_wear+ship.simulation_time()/31536000.0))
 	var report: String = ship.last_impact_report()
 	if report==last_hit_json:
@@ -1291,7 +1293,7 @@ func _rebuild_opening_rows(openings: Array) -> void:
 			row.add_child(name_l)
 			row.add_child(st)
 		open_box.add_child(row)
-		_open_rows.append({"state": st, "button": btn, "patch": patch, "kind": kind, "index": idx})
+		_open_rows.append({"name": name_l, "state": st, "button": btn, "patch": patch, "kind": kind, "index": idx})
 	_open_count = openings.size()
 
 func _rebuild_pump_rows(pumps: Array) -> void:
@@ -1716,6 +1718,9 @@ func _update_dcc(s: Dictionary) -> void:
 	for o in f.get("openings",[]):
 		if o.kind in ["passage","gunwale","scupper"]:
 			continue
+		# Поглощённый более крупной пробоиной отрезок сохраняет индекс для приказов.
+		if o.kind == "breach" and o.get("area_m2", 1.) <= 0.:
+			continue
 		# В списке повреждений показываем только раскрывшиеся швы.
 		if o.kind == "bulkhead_rupture" and not o.open:
 			continue
@@ -1741,6 +1746,7 @@ func _update_dcc(s: Dictionary) -> void:
 		var pf: float = o.get("patch_factor", 1.0)
 		var idx: int = int(o.get("index", i))
 		if row["kind"] == "breach":
+			row["name"].tooltip_text = "Площадь %.2f см², отметка %.2f м" % [o.get("area_m2", 0.)*10000., o.get("z_m", 0.)]
 			row["state"].text = "заделана" if pf <= 0.0 else ("×%.2f" % pf if pf < 1.0 else "открыта")
 			row["patch"].text = "Снять пластырь" if pf < 1.0 else "Пластырь ×0.3"
 			_rebind(row["patch"].pressed, _on_patch.bind(idx, pf))
@@ -1977,7 +1983,10 @@ func _update_strength() -> void:
 	txt += "Трещины: %d · Разрывы: %d\n" % [n_crack, n_rup]
 	if ship.is_broken():
 		txt += "[color=#FF8986]КОРПУС РАЗЛОМЛЕН: %d обломков[/color]\n" % ship.debris_count()
-	txt += "[i]%s[/i]" % st.get("explain", "")
+	if fasteners.missing.is_empty():
+		txt += "[i]%s[/i]" % st.get("explain", "")
+	else:
+		txt += "[color=#ffc47d]Срезано заклёпок %d из %d[/color]" % [fasteners.missing.size(), fasteners.count]
 	if fasteners.count > 0:
 		var joints: PackedFloat64Array = ship.rivet_report()
 		if rivet_probe:
@@ -1990,13 +1999,13 @@ func _update_strength() -> void:
 		for i in range(0, joints.size(), 4):
 			if joints[i+3] >= 0.:
 				failed += 1
-			elif joints[i+1] / joints[i+2] > highest:
+			elif joints[i+2] > 0. and joints[i+1] / joints[i+2] > highest:
 				highest = joints[i+1] / joints[i+2]
 				critical = i
-		txt += "\nКлёпка · сорвано соединений %d из %d" % [failed, joints.size()/4]
-		if critical >= 0 and highest > 0.:
+		txt += "\nОтказ соединений · %d из %d" % [failed, joints.size()/4]
+		if critical >= 0 and highest > 0.0001:
 			var key := int(joints[critical])
-			txt += "\nШп. %d–%d · %s · %.1f / %.1f кН" % [key/11, key/11+1, "ПБ" if key%11 < 5 else "ЛБ", joints[critical+1]/1000., joints[critical+2]/1000.]
+			txt += "\nМакс. · шп. %d–%d · %s · %.1f / %.1f кН" % [key/11, key/11+1, "ПБ" if key%11 < 5 else "ЛБ", joints[critical+1]/1000., joints[critical+2]/1000.]
 	strength_label.text = txt
 
 func _build_debris_nodes() -> void:

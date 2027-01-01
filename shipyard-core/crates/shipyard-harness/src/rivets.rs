@@ -153,6 +153,102 @@ pub(super) fn check(add: &mut impl FnMut(&'static str, &str, &'static str, f64, 
         1e-12,
     );
     world.step();
+    let joint = &world.structure.as_ref().unwrap().joints[0];
+    add(
+        "Клёпка",
+        "Остаток после местного среза",
+        "шт",
+        joint.grips.as_ref().unwrap().remaining as f64,
+        3.,
+        0.,
+    );
+    add(
+        "Клёпка",
+        "После среза одного из двух",
+        "Н",
+        joint.limit_n,
+        pin * 240e6,
+        1e-8,
+    );
+    add(
+        "Клёпка",
+        "Относительная жёсткость",
+        "доля",
+        joint.engagement(),
+        2. / 3.,
+        1e-12,
+    );
+
+    // Испытание без движения корпуса, под швом с z=0.5 м напор ровно 0.5 м.
+    let mut shape = h.clone();
+    let mut near = shape.rivets.remove(&15).unwrap();
+    near.v = 0.;
+    shape.rivets.insert(14, near);
+    let mut hold = FloodingNetwork::new(1.);
+    hold.spatial = true;
+    hold.add_compartment(Compartment::new("Трюм", 4., 2., 0., 2.).at_x(-2.));
+    let dt = 1. / 120.;
+    let mut slit = ShipWorld::at_equilibrium(
+        shape,
+        MassProperties::new(8200., 0.4),
+        RHO_SEAWATER,
+        dt,
+        rule,
+    )
+    .unwrap()
+    .with_flooding(hold, ImpactMaterials::default())
+    .with_structure(vec![])
+    .unwrap();
+    let tap = ImpactEvent {
+        position: Vec3::new(-0.62, 1., 0.54),
+        mass_kg: 10.,
+        ..hit
+    };
+    slit.queue_impact(tap).unwrap();
+    slit.tick_structure();
+    slit.tick_damage(dt);
+    let net = slit.flooding.as_ref().unwrap();
+    let p = RHO_SEAWATER * GRAVITY * 0.5;
+    let inertia = 0.01_f64.powi(3) / 12.;
+    let width = 0.0016 + p * 0.24_f64.powi(4) / (120. * 210e9 * inertia);
+    let flow = 0.7 * 0.24 * width * GRAVITY.sqrt();
+    add(
+        "Кромка",
+        "Длина снятого шага",
+        "м",
+        net.openings[0].slit_length,
+        0.24,
+        1e-10,
+    );
+    add(
+        "Кромка",
+        "Раскрытие полосы",
+        "м²",
+        net.openings[0].area,
+        0.24 * width,
+        1e-10,
+    );
+    add(
+        "Кромка",
+        "Реакция одной опоры",
+        "Н",
+        slit.structure.as_ref().unwrap().joints[0]
+            .grips
+            .as_ref()
+            .unwrap()
+            .pins[0]
+            .peel_n,
+        0.5 * p * 0.08 * 0.24,
+        1e-5,
+    );
+    add(
+        "Кромка",
+        "Объём одного шага",
+        "м³",
+        net.compartments[0].water,
+        flow * dt,
+        1e-10,
+    );
     let again = world.queue_impact(hit).unwrap();
     add(
         "Клёпка",

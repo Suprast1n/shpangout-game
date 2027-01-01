@@ -367,7 +367,10 @@ impl ShipWorld {
             self.rule,
         )?;
         let dry_weight_per_m = beam.stations.iter().map(|s| s.weight_per_m).collect();
-        let joints = self.hull.rivet_layout()?;
+        let mut joints = self.hull.rivet_layout()?;
+        for joint in &mut joints {
+            joint.prepare_grips(&self.hull);
+        }
         let bare = if joints.is_empty() {
             Vec::new()
         } else {
@@ -526,7 +529,7 @@ impl ShipWorld {
                 new.damage = old.damage;
             }
             let report =
-                match beam.analyze_joints(self.rule, &st.bare, &mut st.joints, t, &mut holes) {
+                match beam.analyze_joints(self.rule, &st.bare, &mut st.joints, t, self.clock.dt, &mut holes) {
                     Ok(r) => r,
                     Err(_) => return,
                 };
@@ -555,6 +558,9 @@ impl ShipWorld {
                     net.openings[k].name = format!("Срез заклёпки x={:.2}", p[0]);
                 }
             }
+        }
+        if let (Some(st), Some(net)) = (&mut self.structure, &mut self.flooding) {
+            super::slits::release(&mut st.joints, net);
         }
         // Разрыв → обломки (ПАКЕТ 005, если разрешено) или пробоина по линии разрыва (004).
         if !new_ruptures.is_empty() && self.debris.is_none() {
@@ -673,8 +679,8 @@ impl ShipWorld {
         let on_joint = self
             .structure
             .as_mut()
-            .is_some_and(|st| super::joints::shield(&mut st.joints, &mut event, &mut materials));
-        let outcome = if on_joint {
+            .and_then(|st| super::joints::shield(&mut st.joints, &mut event, &mut materials));
+        let outcome = if on_joint.is_some() {
             crate::flooding::compute_local_impact(
                 net,
                 &event,
@@ -688,6 +694,9 @@ impl ShipWorld {
         // Область повреждения ограничена радиусом основной пробоины.
         // У отложенного попадания муфта разрушается только в момент удара.
         if let Some(hit) = outcome.breaches.iter().find(|b| b.primary) {
+            if let Some(grips) = on_joint.and_then(|i| self.structure.as_mut()?.joints[i].grips.as_mut()) {
+                grips.holes.push((event.position.into(), hit.radius_m, hit.time_s));
+            }
             for (index, pump) in net.pumps.iter().enumerate() {
                 for (branch, intake) in pump.intakes.iter().enumerate() {
                     if (Vec3::from(intake.joint) - event.position).norm() <= hit.radius_m {
@@ -969,18 +978,33 @@ impl ShipWorld {
         let traffic = self.near_traffic_wake();
         if let Some(net) = self.flooding.as_mut() {
             for b in &opened {
-                let opening = net.add_opening(
-                    Opening::new(
-                        format!("Пробоина (удар t={:.2})", b.time_s),
-                        Port::Sea,
-                        Port::Compartment(b.compartment),
-                        b.area_m2,
-                        b.z,
-                        OpeningKind::Breach,
-                    )
-                    .with_cd(0.7),
-                );
-                net.openings[opening].xy = b.xy;
+                // Повторный удар в тот же центр расширяет существующую
+                // пробоину. Старые записи сохраняют прежнее число проёмов.
+                let repeated = if b.primary && b.xy.is_some() && self.structure.as_ref()
+                    .is_some_and(|st| st.joints.iter().any(|j| j.grips.is_some())) {
+                    net.openings.iter_mut().find(|o| o.kind == OpeningKind::Breach
+                        && o.slit_length == 0. && o.area > 0. && o.xy == b.xy
+                        && (o.z-b.z).abs() < 1e-6 && o.b == Port::Compartment(b.compartment))
+                } else {
+                    None
+                };
+                if let Some(o) = repeated {
+                    o.area = o.area.max(b.area_m2);
+                    o.patch_factor = 1.;
+                } else {
+                    let opening = net.add_opening(
+                        Opening::new(
+                            format!("Пробоина (удар t={:.2})", b.time_s),
+                            Port::Sea,
+                            Port::Compartment(b.compartment),
+                            b.area_m2,
+                            b.z,
+                            OpeningKind::Breach,
+                        )
+                        .with_cd(0.7),
+                    );
+                    net.openings[opening].xy = b.xy;
+                }
                 net.impact_log.push(ImpactRecord {
                     time_s: b.time_s,
                     compartment: b.compartment,
@@ -989,6 +1013,11 @@ impl ShipWorld {
                     area_m2: b.area_m2,
                     primary: b.primary,
                 });
+            }
+            if opened.iter().any(|b| b.xy.is_some()) {
+                if let Some(st) = &mut self.structure {
+                    super::slits::retrim(&mut st.joints, net);
+                }
             }
             // 2. Синхронизация уровня моря с осадкой.
             net.sea_level = draft;
@@ -1005,6 +1034,9 @@ impl ShipWorld {
                         base
                     }
                 });
+            }
+            if let Some(st) = &mut self.structure {
+                super::slits::pressure(&mut st.joints, net);
             }
             // 3. Резерв пара по текущему давлению. Списываем только фактическую откачку.
             if let Some(plant) = &mut self.steam {
@@ -2305,6 +2337,9 @@ impl ShipWorld {
                 mix(j.force_n.to_bits());
                 mix(j.failed_at.unwrap_or(-1.).to_bits());
                 mix(j.impact_at.unwrap_or(-1.).to_bits());
+                if let Some(g) = &j.grips {
+                    g.hash_into(&mut mix);
+                }
             }
             mix(st.log.len() as u64);
         }

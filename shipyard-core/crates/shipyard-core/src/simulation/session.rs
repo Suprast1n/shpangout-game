@@ -11,6 +11,8 @@ pub struct WorldRecipe {
     pub flooding_json: Option<String>,
     pub cargo_json: Option<String>,
     pub breakup: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub progressive_rivets: bool,
     // Старые файлы испытаний, где этого поля нет, сохраняют прежнюю динамику.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hull_resistance: bool,

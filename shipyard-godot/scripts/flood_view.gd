@@ -38,6 +38,8 @@ func setup(scene, panels: Array) -> void:
 		breaches=BreachView.new()
 		add_child(breaches)
 		breaches.setup(trial.hull,shell_material)
+		if trial.fasteners.count > 0:
+			breaches.bind_strap(trial.fasteners.plate)
 	painted.shader=SHELL_SHADER
 	painted.set_shader_parameter("painted",true)
 	shell_material.set_shader_parameter("opacity",0.2)
@@ -119,6 +121,7 @@ func _sync_mode() -> void:
 func clear_view() -> void:
 	if breaches:
 		breaches.sync(PackedVector4Array())
+		breaches.update_edges(PackedVector4Array())
 	_outside_surface=false
 	button.button_pressed=false
 	button.disabled=true
@@ -165,6 +168,8 @@ func refresh(force := false) -> void:
 		interval=1
 	if not force and tick-last_tick<interval and tick>=last_tick:
 		return
+	if breaches and trial.fasteners.count > 0:
+		breaches.update_edges(trial.ship.rivet_slits())
 	if breaches and breaches.sync(trial.ship.side_breach_marks()):
 		last_tick=-1
 	if tick!=last_tick or button.button_pressed:

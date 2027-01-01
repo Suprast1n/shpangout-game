@@ -36,15 +36,15 @@ pub(super) fn shield(
     joints: &mut [Joint],
     event: &mut ImpactEvent,
     materials: &mut ImpactMaterials,
-) -> bool {
+) -> Option<usize> {
     let e = event.normal_energy();
     if e <= 0. {
-        return false;
+        return None;
     }
     let p = event.position;
     let mut best = None;
     let mut distance = f64::INFINITY;
-    let mut contact = false;
+    let mut contact = None;
     for (i, j) in joints.iter().enumerate() {
         let r = 5. * j.diameter;
         let mut count = 0;
@@ -62,8 +62,10 @@ pub(super) fn shield(
         }
         // После срыва защита исчезает, но удар по тому же месту не
         // должен «перепрыгнуть» в другой трюм из-за выбора только по X.
-        contact = true;
-        if j.failed_at.is_some() || j.impact_at.is_some_and(|t| t <= event.timestamp_s) {
+        contact = Some(i);
+        if (j.failed_at.is_some() && j.grips.is_none())
+            || j.impact_at.is_some_and(|t| t <= event.timestamp_s)
+        {
             continue;
         }
         if nearest < distance {
@@ -75,6 +77,41 @@ pub(super) fn shield(
         return contact;
     };
     let j = &mut joints[i];
+    if let Some(g) = &mut j.grips {
+        let t = event.timestamp_s;
+        let mut live: Vec<_> = j
+            .pins
+            .iter()
+            .enumerate()
+            .filter_map(|(k, pin)| {
+                let d = (p - Vec3::from(pin[0])).norm();
+                let state = &g.pins[k];
+                (d <= 5. * j.diameter && !state.cut && !state.impact.is_some_and(|at| at <= t))
+                    .then_some((d, k))
+            })
+            .collect();
+        live.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let work = j.pin_n * j.diameter * 0.25;
+        let mut left = e;
+        for (_, k) in live {
+            if left >= work {
+                g.pins[k].impact = Some(t);
+            }
+            left = (left - work).max(0.);
+            if left == 0. {
+                break;
+            }
+        }
+        let pierced = g
+            .holes
+            .iter()
+            .any(|&(center, r, when)| when <= t && (p - Vec3::from(center)).norm() <= r);
+        if belt && !pierced && j.failed_at.is_none() {
+            materials.hull_thickness_m += j.thickness;
+        }
+        event.mass_kg *= left / e;
+        return Some(i);
+    }
     let work = (j.pin_n * count as f64).min(j.limit_n) * j.diameter * 0.25;
     // Базовый пакет тот же, что при попадании рядом. Толщина самого
     // листа уже ограничивает смятие стержня в расчёте pin_n.
@@ -87,5 +124,5 @@ pub(super) fn shield(
     if e >= j.limit_n * j.diameter * 0.25 && count > 0 {
         j.impact_at = Some(event.timestamp_s);
     }
-    true
+    Some(i)
 }

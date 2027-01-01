@@ -24,12 +24,15 @@ void vertex() {
 }
 void fragment() {
 	if (cut_side(vec3(local_point.x,local_point.z,-local_point.y))) { discard; }
+	float edge = plate_edge_damage(vec3(local_point.x,local_point.z,-local_point.y));
 	vec3 base = FRONT_FACING ? vec3(0.05286,0.06125,0.07036) : vec3(0.19,0.23,0.26);
 	if (custom_paint && FRONT_FACING) {
 		base = local_point.z < hull_paint_line ? hull_lower.rgb : hull_upper.rgb;
 	}
 	if(UV.x>0.5) base=vec3(0.35,0.39,0.43);
 	ALBEDO = shell_plate(base,local_point,local_normal,VERTEX,UV.x,UV2,NORMAL,ROUGHNESS);
+	if(edge<0.) ALBEDO=vec3(.39,.17,.065);
+	else ALBEDO=mix(ALBEDO,vec3(.42,.39,.33),edge*.74);
 	METALLIC = 0.36;
 	float water_wet=1.0-smoothstep(-0.04,0.40,world_height);
 	vec2 sheet_uv=vec2(local_point.x+local_point.y*0.25,local_point.z);

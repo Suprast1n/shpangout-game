@@ -76,21 +76,30 @@ impl WaterJet {
     }
 
     pub(super) fn draw(&self, out: &mut Vec<WaterVertex>) {
-        self.draw_slot(out, None);
+        self.draw_slot(out, None, None);
     }
 
-    pub(super) fn draw_slot(&self, out: &mut Vec<WaterVertex>, width: Option<f64>) {
+    pub(super) fn draw_slot(
+        &self,
+        out: &mut Vec<WaterVertex>,
+        width: Option<f64>,
+        tangent: Option<Vec3>,
+    ) {
         // Сечение сужается при разгоне: A(s) |v(s)| = |Q|.
         if self.seconds <= 1e-4 {
             return;
         }
         const N: usize = 16;
         let mut last = None;
-        let across = self
-            .velocity
-            .cross(&self.gravity)
-            .try_normalize(1e-8)
-            .unwrap_or_else(Vec3::x);
+        let across = tangent.unwrap_or_else(|| {
+            self.velocity
+                .cross(&self.gravity)
+                .try_normalize(1e-8)
+                .unwrap_or_else(Vec3::x)
+        });
+        // Участки разошедшегося шва примыкают к соседним. Прямоугольное
+        // сечение сохраняет толщину на стыках. Нормали там не заворачиваем.
+        let ribbon = tangent.is_some() && width.is_some_and(|w| w > 0.);
         for k in 0..=12 {
             let time = self.seconds * k as f64 / 12.;
             let v = self.velocity + self.gravity * time;
@@ -100,7 +109,16 @@ impl WaterJet {
                 let s = i as f64 / N as f64;
                 let (a, b) = (std::f64::consts::TAU * s).sin_cos();
                 // У прорези вместо круглой струи эллипс той же площади.
-                let (offset, normal) = if let Some(w) = width.filter(|w| *w > 0.) {
+                let (offset, normal) = if ribbon {
+                    let half = 0.5 * width.unwrap();
+                    let speed = across.cross(&v).norm().max(1e-4);
+                    let depth = self.flow.abs() / (4. * half * speed);
+                    let (x, sign) = match i % N {
+                        k @ 0..=7 => (k as f64 / 3.5 - 1., 1.),
+                        k => (1. - (k - 8) as f64 / 3.5, -1.),
+                    };
+                    (across * (half * x) + cross * (sign * depth), cross * sign)
+                } else if let Some(w) = width.filter(|w| *w > 0.) {
                     let side = 0.5 * w;
                     let height = radius * radius / side;
                     (
@@ -117,7 +135,8 @@ impl WaterJet {
                     // UV.x в секундах даёт скорость движения бликов вдоль струи.
                     uv: [
                         time as f32,
-                        (if self.outside { 12. } else { 10. }) + s as f32,
+                        // 11,25 и 13,25 отделяют полосу от круглой струи.
+                        (if self.outside { 12. } else { 10. }) + if ribbon { 1.25 } else { s as f32 },
                     ],
                 }
             });
@@ -266,7 +285,7 @@ impl FloodingNetwork {
         let dy = 0.5 * c.breadth - offset.y.abs();
         let hatch = o.kind == OpeningKind::Hatch;
         let turning = self.turning.normal(i).is_some();
-        if (!hatch && dx.min(dy) > 0.15) || (!turning && self.up.z < 0.1) {
+        if (!hatch && o.slit_frame.is_none() && dx.min(dy) > 0.15) || (!turning && self.up.z < 0.1) {
             return None;
         }
         let axis = if let Some((axis, shift)) = wall {
@@ -279,6 +298,10 @@ impl FloodingNetwork {
         };
         let mut direction = Vec3::zeros();
         direction[axis] = offset[axis].signum() * if outside { 1. } else { -1. };
+        // На скуле шов может оказаться далеко от вертикальной стенки ячейки.
+        if let Some(frame) = &o.slit_frame {
+            direction = if outside { frame[0] } else { -frame[0] };
+        }
         let mut area = o.effective_area();
         if !hatch && o.span > 1e-6 {
             let depth = self.opening_heads(o)[usize::from(o.moved < 0.)].0;
@@ -370,6 +393,43 @@ mod tests {
         n.add_compartment(Compartment::new("А", 4., 4., 0., 3.));
         n.side_breach(0, 0.1, 1.2, 0.4, true).unwrap();
         n
+    }
+
+    #[test]
+    fn inclined_seam_directs_its_actual_flow_across_the_lip() {
+        let mut n = room();
+        let o = &mut n.openings[0];
+        o.xy = Some([0., 0.8]);
+        o.z = 0.5;
+        o.span = 0.;
+        o.area = 0.0004;
+        o.slit_length = 0.24;
+        o.slit_frame = Some(Box::new([Vec3::new(0., 0.6, -0.8), Vec3::x()]));
+        n.step(1. / 120.);
+        let o = &n.openings[0];
+        let jet = n.jet(o).unwrap();
+        assert_eq!(jet.lip, n.opening_center(o));
+        assert!(jet.velocity.y < 0. && jet.velocity.z > 0.);
+        assert!((jet.velocity.norm() * o.area - o.moved).abs() < 1e-12);
+        let mut vertices = vec![];
+        jet.draw_slot(&mut vertices, Some(o.slit_length), Some(Vec3::x()));
+        assert!(vertices.iter().all(|v| v.position.x.abs() <= 0.120001));
+        let lip: Vec<_> = vertices.iter().filter(|v| v.uv == [0., 11.25]).collect();
+        let depth = o.area / o.slit_length;
+        for side in [-0.12, 0.12] {
+            let at_end = lip
+                .iter()
+                .filter(|v| (v.position.x - side).abs() < 1e-8)
+                .collect::<Vec<_>>();
+            assert!(at_end.len() >= 2);
+            assert!(at_end
+                .iter()
+                .any(|v| ((v.position - at_end[0].position).norm() - depth).abs() < 1e-10));
+        }
+
+        n.openings[0].patch_factor = 0.;
+        n.step(1. / 120.);
+        assert!(n.jet(&n.openings[0]).is_none());
     }
 
     #[test]

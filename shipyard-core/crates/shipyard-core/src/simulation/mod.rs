@@ -7,6 +7,7 @@ mod bar_trial;
 mod blackbox;
 mod body;
 mod joints;
+mod slits;
 mod clock;
 mod cape_moorings;
 pub use cape_moorings::CapeMoorings;

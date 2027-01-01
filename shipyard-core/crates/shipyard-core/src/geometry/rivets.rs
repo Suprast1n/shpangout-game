@@ -18,6 +18,8 @@ pub struct Rivets {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Joint {
+    #[serde(skip)]
+    pub grips: Option<Box<crate::structure::Fasteners>>,
     pub key: usize,
     pub diameter: f64,
     pub plate: f64,
@@ -231,6 +233,7 @@ impl Rivets {
             pin_n * pins.len() as f64
         };
         Ok(Joint {
+            grips: None,
             key,
             diameter: d,
             plate,

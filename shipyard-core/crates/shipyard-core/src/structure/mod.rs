@@ -13,6 +13,8 @@
 mod beam;
 mod framing;
 mod joints;
+mod fasteners;
+pub use fasteners::{Fasteners, Slit};
 #[cfg(test)]
 mod framing_tests;
 pub use framing::MemberCheck;

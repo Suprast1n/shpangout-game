@@ -294,6 +294,7 @@ impl ShipSim {
             flooding_json: None,
             cargo_json: None,
             breakup: false,
+            progressive_rivets: true,
             hull_resistance,
             dynamic_resistance: hull_resistance,
             distributed_resistance: hull_resistance,
@@ -615,6 +616,100 @@ impl ShipSim {
                     j.failed_at.unwrap_or(-1.),
                 ] {
                     data.push(v);
+                }
+            }
+        }
+        data
+    }
+
+    /// Индексы фактически срезанных стержней по листам, без пересылки всего чертежа.
+    #[func]
+    fn rivet_cuts(&self) -> PackedInt32Array {
+        let mut cuts = PackedInt32Array::new();
+        if let Some(st) = self.world.as_ref().and_then(|w| w.structure.as_ref()) {
+            for j in &st.joints {
+                let Some(g) = &j.grips else {
+                    // В старых повторах вместе с накладкой исчезала вся группа.
+                    if j.failed_at.is_some() {
+                        for i in 0..j.pins.len() {
+                            cuts.push(j.key as i32);
+                            cuts.push(i as i32);
+                        }
+                    }
+                    continue;
+                };
+                if g.remaining == g.pins.len() {
+                    continue;
+                }
+                for (i, _) in g.pins.iter().enumerate().filter(|(_, p)| p.cut) {
+                    cuts.push(j.key as i32);
+                    cuts.push(i as i32);
+                }
+            }
+        }
+        cuts
+    }
+
+    /// Число целых, наибольшая нагрузка на стержень, предел, длина щели,
+    /// проходная площадь, фактический расход и признак примыкания к стыку.
+    #[func]
+    fn rivet_detail(&self, key: i64) -> PackedFloat64Array {
+        let mut data = PackedFloat64Array::new();
+        let Some(w) = &self.world else { return data };
+        let Some(st) = &w.structure else { return data };
+        let Some(j) = st.joints.iter().find(|j| j.key == key as usize) else {
+            return data;
+        };
+        let Some(g) = &j.grips else { return data };
+        let (mut length, mut area, mut flow) = (0., 0., 0.);
+        if let Some(net) = &w.flooding {
+            for o in g
+                .lips
+                .iter()
+                .flat_map(|e| &e.parts)
+                .filter_map(|part| net.openings.get(part.opening))
+            {
+                length += o.slit_length;
+                area += o.effective_area();
+                flow += o.moved;
+            }
+        }
+        let peak = g.pins.iter().map(|p| p.load_n).fold(0., f64::max);
+        for value in [
+            g.remaining as f64,
+            peak,
+            j.pin_n,
+            length,
+            area,
+            flow,
+            g.lips.len() as f64,
+        ] {
+            data.push(value);
+        }
+        data
+    }
+
+    /// Отрезки раскрытых кромок в локальных координатах Godot. Концы,
+    /// полуширина щели после ремонта и номер проёма для консоли живучести.
+    #[func]
+    fn rivet_slits(&self) -> PackedVector4Array {
+        let mut data = PackedVector4Array::new();
+        let Some(w) = &self.world else { return data };
+        let (Some(st), Some(net)) = (&w.structure, &w.flooding) else {
+            return data;
+        };
+        for g in st.joints.iter().filter_map(|j| j.grips.as_ref()) {
+            if g.remaining == g.pins.len() {
+                continue;
+            }
+            for edge in g.lips.iter().flat_map(|e| &e.parts) {
+                let k = edge.opening;
+                let Some(o) = net.openings.get(k) else {
+                    continue;
+                };
+                let half = (0.5 * o.effective_area() / o.slit_length) as f32;
+                for (p, value) in [(edge.a, half), (edge.b, k as f32)] {
+                    data.push(Vector4::new(p[0] as f32, p[2] as f32, -p[1] as f32, value));
                 }
             }
         }
@@ -2540,7 +2635,7 @@ impl ShipSim {
         let mut marks = PackedVector4Array::new();
         if let Some(net) = self.world.as_ref().and_then(|w| w.flooding.as_ref()) {
             for (index, o) in net.openings.iter().enumerate() {
-                if o.kind != OpeningKind::Breach || o.xy.is_none() || o.area <= 0.0
+                if o.slit_length > 0. || o.kind != OpeningKind::Breach || o.xy.is_none() || o.area <= 0.0
                     || !matches!((o.a, o.b), (Port::Sea, Port::Compartment(_)) | (Port::Compartment(_), Port::Sea))
                 {
                     continue;
@@ -3708,6 +3803,12 @@ impl ShipSim {
             world = world
                 .with_structure(cargo)
                 .map_err(|e| format!("прочность: {e}"))?;
+        }
+        // Старые ленты записаны со срывом группы целиком.
+        if !r.progressive_rivets {
+            if let Some(st) = &mut world.structure {
+                for j in &mut st.joints { j.grips = None; }
+            }
         }
         if r.breakup {
             world = world.with_breakup();

@@ -351,6 +351,12 @@ pub struct Opening {
     pub wave: f64,
     #[serde(skip)]
     pub seal_moved: [f64; 4],
+    /// Длина освобождённой кромки, отрисовываемой вместо круглого пробоя.
+    #[serde(skip)]
+    pub slit_length: f64,
+    /// Наружная нормаль листа и касательная к стыку для свободной струи.
+    #[serde(skip)]
+    pub(crate) slit_frame: Option<Box<[Vec3; 2]>>,
     #[serde(skip)]
     pub moved: f64,
     #[serde(skip)]
@@ -393,6 +399,8 @@ impl Opening {
             component_id: None,
             wave: 0.,
             seal_moved: [0.; 4],
+            slit_length: 0.,
+            slit_frame: None,
             moved: 0.,
             first_flow: false,
         }

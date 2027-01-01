@@ -12,6 +12,35 @@ func setup(hull: MeshInstance3D, inspection: ShaderMaterial) -> void:
 	_hull = hull
 	_skins = [hull.material_override, inspection]
 
+var _edges := PackedVector4Array()
+var _edge_image: ImageTexture
+
+func bind_strap(material: ShaderMaterial) -> void:
+	_skins.append(material)
+
+func update_edges(edges: PackedVector4Array) -> void:
+	if edges == _edges:
+		return
+	_edges = edges
+	var count := edges.size() / 2
+	if count:
+		var pixels := PackedFloat32Array()
+		pixels.resize(count * 8)
+		for i in edges.size():
+			var base := ((i / 2) + (i % 2)*count)*4
+			for c in 4:
+				pixels[base+c] = edges[i][c]
+		var img := Image.create_from_data(count,2,false,Image.FORMAT_RGBAF,pixels.to_byte_array())
+		if _edge_image and _edge_image.get_width() == count:
+			_edge_image.update(img)
+		else:
+			_edge_image = ImageTexture.create_from_image(img)
+	else:
+		_edge_image = null
+	for skin in _skins:
+		skin.set_shader_parameter("opened_edges", _edge_image)
+		skin.set_shader_parameter("opened_edge_count", count)
+
 func sync(marks: PackedVector4Array) -> bool:
 	if marks == _last:
 		return false

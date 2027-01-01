@@ -47,7 +47,12 @@ void vertex() {
 		VERTEX += transpose(mat3(MODELVIEW_MATRIX)) * vec3(offset, 0.0);
 		spray_disk = vec4(corner, forward);
 	}
-	if (UV.y >= 9.5 && UV.y < 13.5) {
+	if (abs(UV.y-11.25)<.01 || abs(UV.y-13.25)<.01) {
+		// Общая волнистость вдоль шва. Обе стороны плёнки смещаем вместе.
+		float phase = 37.0*(UV.x-sim_time);
+		float flutter = sin(VERTEX.x*84.+phase)+.6*cos(VERTEX.x*35.-phase*1.7);
+		VERTEX.y += .003*flutter*smoothstep(.0,.13,UV.x);
+	} else if (UV.y >= 9.5 && UV.y < 13.5) {
 		// Небольшие неровности едут с потоком. У горловины радиус задан сечением.
 		float wave = sin(31.41593*UV.y + 44.0*(UV.x-sim_time));
 		float edge = cos(50.26548*UV.y - 61.0*(UV.x-sim_time));
@@ -151,6 +156,34 @@ void fragment() {
 		EMISSION = mix(vec3(0.085,0.23,0.28),vec3(0.59,0.71,0.75),spray);
 		SPECULAR = 0.18;
 		ROUGHNESS = 0.43;
+	} else if (jet && ((UV.y > 11.1 && UV.y < 11.4) || UV.y > 13.1)) {
+		// Вода уходит со всего края полосой. Время полёта и продольная
+		// координата непрерывны при переходе между шагами клёпки.
+		float age = UV.x;
+		float launch = age-sim_time;
+		vec2 q = vec2(local.x*32.0,launch*18.0);
+		float eddy = noise2(q*vec2(.24,.56)+local.zy*5.0);
+		q.x += 2.8*eddy;
+		float thread = noise2(q)+.37*noise2(q*vec2(4.5,2.1));
+		float fine = noise2(q*vec2(9.8,4.0)+thread*2.7);
+		float fold = clamp(.68*thread+.32*fine,0.,1.);
+		float air = smoothstep(.57,1.05,fold+.29*age);
+		NORMAL = normalize(NORMAL+(thread-.68)*.38*along_x+(eddy-.5)*.24*along_z);
+		float glint = pow(1.-abs(dot(NORMAL,VIEW)),3.);
+		float scatter = clamp(.12+.54*air+.4*glint,.1,.94);
+		vec3 light = mix(vec3(.085,.20,.225),vec3(.66,.79,.81),air+.16*glint);
+		EMISSION = light*(.5+.25*glint);
+#ifdef HOLD_REFRACTION
+		vec2 uv = SCREEN_UV + NORMAL.xy*(.003+fold*.011);
+		float raw = textureLod(hold_z,uv,0.).r;
+		if (raw > .000001 && surface_only && sea_view_position(uv,raw,INV_PROJECTION_MATRIX).z < VERTEX.z) {
+			vec3 behind = textureLod(hold_scene,uv,0.).rgb*exp(-WATER_SIGMA*.08);
+			EMISSION = mix(behind,light,scatter);
+		}
+#endif
+		ALBEDO = light*.13;
+		SPECULAR = .21;
+		ROUGHNESS = .16+.22*air;
 	} else if (jet) {
 		float s = UV.y - (UV.y >= 11.5 ? 12.0 : 10.0);
 		vec2 q = vec2(s*42.0,(UV.x-sim_time)*29.0);

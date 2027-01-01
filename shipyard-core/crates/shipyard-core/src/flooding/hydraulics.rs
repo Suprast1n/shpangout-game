@@ -90,7 +90,7 @@ impl FloodingNetwork {
         }
     }
 
-    pub(super) fn opening_heads(&self, o: &Opening) -> [(f64, f64); 2] {
+    pub(crate) fn opening_heads(&self, o: &Opening) -> [(f64, f64); 2] {
         // Детальный настил строится только в вентилируемых помещениях.
         if let Some(pair) = self.wall_columns(o) {
             return pair.map(|c| (c.depth, 0.));

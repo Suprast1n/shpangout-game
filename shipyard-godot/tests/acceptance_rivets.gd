@@ -68,12 +68,22 @@ func bending() -> void:
 		sim.advance_ticks(1)
 		var data: PackedFloat64Array = sim.rivet_report()
 		var stress: Array = JSON.parse_string(sim.structural_report()).sigma_keel_mpa
-		sim.advance_ticks(119)
+		var initial := int(sim.rivet_detail(43)[0])
+		var whole := initial
+		var phases := []
+		for tick in range(2,121):
+			sim.advance_ticks(1)
+			var left := int(sim.rivet_detail(43)[0])
+			if left < whole:
+				phases.append([tick,left])
+			whole = left
+		print("Остаток [тик, шт] ",phases)
 		var leaks: Array = JSON.parse_string(sim.flooding_report()).openings.filter(func(o): return o.name.begins_with("Срез"))
 		print("BEND ",pitch," ",data," keel MPa ",stress[4]," holes ",leaks.size()," m3 ",sim.flood_volume_m3())
 		var lost: bool = pitch == 240
-		check(data.size() == 4 and (data[3] >= 0.) == lost and (data[1] > data[2]) == lost, "Предел при шаге %d мм" % pitch)
-		check(leaks.size() == int(lost) and (sim.flood_volume_m3() > 0.) == lost,"Отверстие и вода при шаге %d мм" % pitch)
+		check(data.size() == 4 and data[3] < 0. and (sim.rivet_report()[3] >= 0.) == lost and (data[1] > data[2]) == lost, "Предел при шаге %d мм" % pitch)
+		check((phases.size() >= 2 if lost else phases.is_empty()), "Последовательность среза %d мм" % pitch)
+		check(leaks.size() == initial-whole and (sim.flood_volume_m3() > 0.) == lost,"Отверстие и вода при шаге %d мм" % pitch)
 		check(JSON.parse_string(sim.replay_verify()).ok, "Повтор изгиба %d мм" % pitch)
 		sim.free()
 		editor.undo()
@@ -185,7 +195,7 @@ func run() -> void:
 	var marks: PackedVector4Array = ship.side_breach_marks()
 	check(marks.size() == 2 and Vector3(marks[0].x, marks[0].y, marks[0].z).distance_to(pos) < .001 and game.skin_steel.get_shader_parameter("breach_count") == 1, "Пробоина на обшивке в точке удара")
 	print("AFTER ", ship.rivet_report(), " ", game.fasteners.failed)
-	check(game.fasteners.failed.size() == 1 and game.fasteners.failed.has(begin*11+7), "Местный срыв без потери противоположного пояса")
+	check(game.fasteners.failed.is_empty() and game.fasteners.missing.size() == 2 and game.fasteners.missing.has(Vector2i(begin*11+7,1)), "Местный срыв без потери противоположного пояса")
 	var end: String = ship.state_hash()
 	var damaged: String = ship.trial_save()
 	check(JSON.parse_string(ship.replay_verify()).ok, "Покадровый повтор")
@@ -194,12 +204,13 @@ func run() -> void:
 	check(ship.state_hash() == end, "Тот же исход")
 	check(ship.load_trial(damaged) and ship.state_hash() == end, "Срыв переживает загрузку")
 	game._update_strength()
-	check(probe.load_label.text.begins_with("Срыв"), "Состояние соединения в приборах")
+	check(probe.detail.text.begins_with("Целы 34 из 36"), "Состояние соединения в приборах")
 	probe.strike.pressed.emit()
 	var repeated := primary_area(ship.last_impact_report())
 	print("HIT AGAIN cm² ", repeated * 10000.)
 	check(is_equal_approx(repeated, unprotected), "Повторный удар по сорванному участку")
 	ship.advance_ticks(8)
+	check(ship.side_breach_marks().size() == 2, "Повторный удар расширяет ту же пробоину")
 	check(JSON.parse_string(ship.replay_verify()).ok, "Два попадания воспроизводятся")
 	game.queue_free()
 	await tree.process_frame

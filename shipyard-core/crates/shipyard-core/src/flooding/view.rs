@@ -117,19 +117,21 @@ impl FloodingNetwork {
                 if let Some(distance) = sea.as_ref().filter(|_| j.outside) {
                     j.meet_sea(distance);
                 }
-                if o.span > 0.
+                if let Some(frame) = &o.slit_frame {
+                    j.draw_slot(&mut out, Some(o.slit_length), Some(frame[1]));
+                } else if o.span > 0.
                     && (o.kind == super::OpeningKind::BulkheadRupture
                         || (o.area >= o.span * o.span
                             && self.openings[index].has_door_seal()
                             && self.skin_lip(index, j.lip).is_some()))
                 {
-                    j.draw_slot(&mut out, Some(o.area / o.span));
+                    j.draw_slot(&mut out, Some(o.area / o.span), None);
                 } else if let Some(strip) = crest::Strip::new(self, o, j) {
                     crests.push(strip);
                 } else {
                     j.draw(&mut out);
                 }
-            } else if matches!(
+            } else if o.slit_frame.is_some() || matches!(
                 o.kind,
                 super::OpeningKind::BulkheadRupture | super::OpeningKind::Door
             ) && self.skin_lip(index, self.opening_center(o)).is_some()

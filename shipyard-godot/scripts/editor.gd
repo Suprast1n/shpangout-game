@@ -49,12 +49,13 @@ const LINER_LESSON := "Учебный лайнер с чертежом"
 const LEGACY_LINER_LESSON := "Лайнер · по чертежу"
 const LINER_SECTION := 48
 var liner_guide := preload("res://scripts/liner_lesson.gd").new()
+const RIVET_SAMPLE := "Клёпка · проба шва"
 const MAIN_SAMPLE := "Ладога · осушительная магистраль"
 const BILGE_SAMPLE := "Ладога · осушение"
 const STEAM_SAMPLE := "Ладога · паровая проба"
 const SAMPLE := "Ладога · 48 м"
 var yard := preload("res://scripts/bench/yard.gd").new()
-const BUILDS := {STEAM_SAMPLE:"steam_trial",BILGE_SAMPLE:"bilge_trial",MAIN_SAMPLE:"bilge_main",SAMPLE:"ladoga","Грузовой пароход · 136 м":"cargo_steamer","Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Палубы · проба":"deck_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors", LINER_LESSON:"liner_lesson"}
+const BUILDS := {RIVET_SAMPLE:"rivet_seam",STEAM_SAMPLE:"steam_trial",BILGE_SAMPLE:"bilge_trial",MAIN_SAMPLE:"bilge_main",SAMPLE:"ladoga","Грузовой пароход · 136 м":"cargo_steamer","Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Палубы · проба":"deck_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors", LINER_LESSON:"liner_lesson"}
 var plan := preload("res://scripts/interior_plan.gd").new()
 var hull_controls: Array[Control] = []
 const UNDO_CAP := 100
@@ -175,7 +176,7 @@ func _build_ui() -> void:
 	_preset_menu.hide()
 	var fresh:=MenuButton.new()
 	fresh.text="Создать  ▾"
-	var samples := ["Пустой стапель", SAMPLE, STEAM_SAMPLE, BILGE_SAMPLE, MAIN_SAMPLE]
+	var samples := ["Пустой стапель", SAMPLE, STEAM_SAMPLE, BILGE_SAMPLE, MAIN_SAMPLE, RIVET_SAMPLE]
 	for title in samples:
 		fresh.get_popup().add_item(title)
 	fresh.get_popup().id_pressed.connect(func(i): _replace_project(samples[i]))
@@ -753,6 +754,9 @@ func load_preset(name: String) -> bool:
 	if name=="Грузовой пароход · 136 м":
 		_set_mode(4)
 		_status.text="Грузовой пароход: корпус и палубные детали можно править."
+	if name==RIVET_SAMPLE:
+		_set_mode(4)
+		_status.text="Для пробы спустите судно и откройте F7. Выберите ЛБ, шп. 3–4, Z 0.66 м и удар 0,5 кДж."
 	if name=="Пустой стапель":
 		bench.choose(6)
 		yard._help()
