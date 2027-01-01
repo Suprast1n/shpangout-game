@@ -51,7 +51,9 @@ void vertex() {
 		// Общая волнистость вдоль шва. Обе стороны плёнки смещаем вместе.
 		float phase = 37.0*(UV.x-sim_time);
 		float flutter = sin(VERTEX.x*84.+phase)+.6*cos(VERTEX.x*35.-phase*1.7);
-		VERTEX.y += .003*flutter*smoothstep(.0,.13,UV.x);
+		float loose = smoothstep(.02,.23,UV.x);
+		VERTEX.y += .008*flutter*loose;
+		VERTEX.x += .005*sin(phase+VERTEX.x*37.)*loose;
 	} else if (UV.y >= 9.5 && UV.y < 13.5) {
 		// Небольшие неровности едут с потоком. У горловины радиус задан сечением.
 		float wave = sin(31.41593*UV.y + 44.0*(UV.x-sim_time));
@@ -167,7 +169,13 @@ void fragment() {
 		float thread = noise2(q)+.37*noise2(q*vec2(4.5,2.1));
 		float fine = noise2(q*vec2(9.8,4.0)+thread*2.7);
 		float fold = clamp(.68*thread+.32*fine,0.,1.);
-		float air = smoothstep(.57,1.05,fold+.29*age);
+		// В полёте тонкая плёнка разделяется на отдельные нити. У самой
+		// кромки она непрерывна, её ширина и толщина заданы расходом.
+		float loose = smoothstep(.055,.275,age);
+		float strands = noise2(vec2(local.x*156.+1.4*eddy,launch*8.));
+		float packing = .4*fold+.46*strands+.14*fine;
+		if (packing < .49*loose) { discard; }
+		float air = smoothstep(.57,1.05,fold+.29*age+.15*loose*strands);
 		NORMAL = normalize(NORMAL+(thread-.68)*.38*along_x+(eddy-.5)*.24*along_z);
 		float glint = pow(1.-abs(dot(NORMAL,VIEW)),3.);
 		float scatter = clamp(.12+.54*air+.4*glint,.1,.94);

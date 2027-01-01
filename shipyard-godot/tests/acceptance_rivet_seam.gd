@@ -33,6 +33,7 @@ func exercise() -> void:
 	var game = tree.current_scene
 	game.slipway.start.pressed.emit()
 	game.slipway._process(game.slipway.duration)
+	game.slipway.effects.stop(true)
 	game.process_mode = Node.PROCESS_MODE_DISABLED
 	var ship = game.ship
 	ship.advance_ticks(8)

@@ -1,6 +1,7 @@
 //! Плоская накладка на борту квадратного короба с ребром 2 м.
 use shipyard_core::flooding::{
-    Compartment, FloodingNetwork, ImpactEvent, ImpactMaterials, ImpactShape,
+    Compartment, DoorSeal, FloodingNetwork, ImpactEvent, ImpactMaterials, ImpactShape, Opening,
+    OpeningKind, Port,
 };
 use shipyard_core::geometry::{Hull, Point2D, Rivets};
 use shipyard_core::hydrostatics::{IntegrationRule, SeaSurface, WaterPlane};
@@ -276,5 +277,121 @@ pub(super) fn check(add: &mut impl FnMut(&'static str, &str, &'static str, f64, 
         h.rivet_layout().unwrap()[0].limit_n,
         0.06 * 0.01 * 400e6,
         1e-8,
+    );
+    // Обратная задача. Подбираем работу на остаточный ход 40 мм, затем
+    // сверяем состояние и пробой при превышении запаса на 10 кДж.
+    let mut box_hull = h.clone();
+    box_hull.rivets.clear();
+    let mut tank = FloodingNetwork::new(1.);
+    tank.add_compartment(Compartment::new("Трюм", 4., 2., 0., 2.).at_x(-2.));
+    let mut crush = ShipWorld::at_equilibrium(
+        box_hull,
+        MassProperties::new(8200., 0.4),
+        RHO_SEAWATER,
+        1. / 120.,
+        rule,
+    )
+    .unwrap()
+    .with_flooding(tank, ImpactMaterials::default())
+    .with_structure(vec![])
+    .unwrap();
+    let load = PI * 12500. + 16000.;
+    let spring = 250e6 * 0.25 / (2. * 210e9 * 0.01);
+    let work = |z: f64| load * (0.5 * spring + z) + PI * 625000. * z * z;
+    let press = ImpactEvent {
+        shape: ImpactShape::Ice,
+        position: Vec3::new(0., 1., 1.),
+        mass_kg: work(0.04) / 50.,
+        ..hit
+    };
+    let mut strong = crush.clone();
+    let mut quay = crush.clone();
+    // Короб подходит торцом со скоростью 5 м/с, в контакте две точки.
+    // Работа на одну точку 0,10 × 8200 × (25 − 2,25) / 4 Дж.
+    assert!(quay.set_free_quay(&[[2.35, -3.], [2.35, 3.]]));
+    quay.body.velocity.x = 5.;
+    quay.step();
+    quay.step();
+    add(
+        "Вмятина",
+        "Работа при навале на причал",
+        "Дж",
+        work(quay.shell_damage.dents[0].depth),
+        4663.75,
+        1e-8,
+    );
+    // Середина наружной стойки находится под центром удара. Вторая
+    // стойка неподвижна. Из разности 40 мм уплотнение выбирает 3 мм.
+    let mut door = Opening::new(
+        "Дверь",
+        Port::Compartment(0),
+        Port::Compartment(1),
+        2.,
+        1.,
+        OpeningKind::Door,
+    )
+    .closed();
+    door.span = 2.;
+    door.xy = Some([0., 0.5]);
+    door.door_seal = Some(DoorSeal::new(false, 1, [0., 1., 0., 2.]));
+    let net = crush.flooding.as_mut().unwrap();
+    net.compartments[0] = Compartment::new("А", 2., 2., 0., 2.).at_x(-2.);
+    net.add_compartment(Compartment::new("Б", 2., 2., 0., 2.).at_x(0.));
+    net.add_opening(door);
+    crush.queue_impact(press).unwrap();
+    crush.step();
+    add(
+        "Вмятина",
+        "Остаточная щель у двери",
+        "м",
+        crush.flooding.as_ref().unwrap().openings[0]
+            .door_seal
+            .unwrap()
+            .jam_m,
+        0.00925,
+        1e-10,
+    );
+    let dent = crush.shell_damage.dents[0];
+    add(
+        "Вмятина",
+        "Остаточная стрелка",
+        "м",
+        dent.depth,
+        0.04,
+        1e-10,
+    );
+    add("Вмятина", "Прогиб рамы", "м", dent.rib_depth, 0.04, 1e-10);
+    let midway = crush.shell_damage.displacement(Vec3::new(0., 1., 1.25));
+    add(
+        "Вмятина",
+        "Смещение на половине радиуса",
+        "м",
+        -midway.y,
+        0.0225,
+        1e-10,
+    );
+    add(
+        "Вмятина",
+        "Остаточный предел станции",
+        "Па",
+        crush.structure.as_ref().unwrap().beam.stations[2]
+            .material
+            .yield_strength,
+        250e6 * (1. - 0.3 * 4. / 9.),
+        1e-5,
+    );
+    let pierced = strong
+        .queue_impact(ImpactEvent {
+            mass_kg: (work(0.09) + 10000.) / 50.,
+            ..press
+        })
+        .unwrap();
+    add(
+        "Вмятина",
+        "Пробой по оставшейся энергии",
+        "м²",
+        pierced.breaches.iter().find(|x| x.primary).unwrap().area_m2,
+        6500. / (1.4 * 400e6 * 0.01),
+        1e-12,
     );
 }

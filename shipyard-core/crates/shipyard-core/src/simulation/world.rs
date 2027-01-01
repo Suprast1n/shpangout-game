@@ -178,6 +178,9 @@ pub struct ShipWorld {
     /// Граф затопления (ПАКЕТ 003). `None` — судно без отсеков/повреждений
     /// (обратная совместимость: Фаза 2 не использует затопление).
     pub flooding: Option<FloodingNetwork>,
+    /// В старых повторах широкие удары сразу передавались в расчёт пробоя.
+    pub plastic_skin: bool,
+    pub shell_damage: super::ShellDamage,
     /// Параметры поля осколков для попаданий.
     pub impact_field: ImpactField,
     /// Материалы обшивки/переборок для расчёта пробоя.
@@ -323,6 +326,8 @@ impl ShipWorld {
             clock: FixedClock::new(dt),
             last_hydro: st.hydro,
             flooding: None,
+            plastic_skin: true,
+            shell_damage: super::ShellDamage::default(),
             impact_field: ImpactField::default(),
             impact_materials: ImpactMaterials::default(),
             pending_impacts: Vec::new(),
@@ -456,6 +461,8 @@ impl ShipWorld {
             clock: FixedClock::new(dt),
             last_hydro: Hydrostatics::default(),
             flooding: None,
+            plastic_skin: true,
+            shell_damage: super::ShellDamage::default(),
             impact_field: ImpactField::default(),
             impact_materials: ImpactMaterials::default(),
             pending_impacts: Vec::new(),
@@ -520,6 +527,7 @@ impl ShipWorld {
             }
         };
         let t = self.clock.time();
+        self.shell_damage.weaken(&self.hull, &mut beam.stations);
         let mut new_ruptures: Vec<f64> = Vec::new();
         let mut holes = Vec::new();
         {
@@ -680,7 +688,10 @@ impl ShipWorld {
             .structure
             .as_mut()
             .and_then(|st| super::joints::shield(&mut st.joints, &mut event, &mut materials));
-        let outcome = if on_joint.is_some() {
+        let plate = self.plastic_skin && self.shell_damage.absorb(
+            &self.hull, &mut event, &mut materials, self.impact_materials.hull_thickness_m,
+        );
+        let outcome = if on_joint.is_some() || plate {
             crate::flooding::compute_local_impact(
                 net,
                 &event,
@@ -962,6 +973,9 @@ impl ShipWorld {
         if self.flooding.is_none() {
             return;
         }
+        if let Some(net) = &mut self.flooding {
+            self.shell_damage.apply(t, net);
+        }
         // 1. Отложенные пробоины, чьё время пришло.
         let mut opened: Vec<ScheduledBreach> = Vec::new();
         self.pending_impacts.retain(|b| {
@@ -980,8 +994,8 @@ impl ShipWorld {
             for b in &opened {
                 // Повторный удар в тот же центр расширяет существующую
                 // пробоину. Старые записи сохраняют прежнее число проёмов.
-                let repeated = if b.primary && b.xy.is_some() && self.structure.as_ref()
-                    .is_some_and(|st| st.joints.iter().any(|j| j.grips.is_some())) {
+                let repeated = if b.primary && b.xy.is_some() && (!self.shell_damage.dents.is_empty()
+                    || self.structure.as_ref().is_some_and(|st| st.joints.iter().any(|j| j.grips.is_some()))) {
                     net.openings.iter_mut().find(|o| o.kind == OpeningKind::Breach
                         && o.slit_length == 0. && o.area > 0. && o.xy == b.xy
                         && (o.z-b.z).abs() < 1e-6 && o.b == Port::Compartment(b.compartment))
@@ -1932,7 +1946,8 @@ impl ShipWorld {
             torque += m;
         }
         if let Some(quay) = &self.free_quay {
-            let c = quay.contact(&self.body, self.origin_world());
+            let (c, strike) = quay.contact_detail(&self.body, self.origin_world());
+            self.quay_crush(strike);
             force += c.force;
             torque.z += c.yaw;
         }
@@ -2083,6 +2098,10 @@ impl ShipWorld {
     /// Хеш полного состояния — для тестов детерминизма и replay.
     pub fn state_hash(&self) -> u64 {
         let mut h = self.body.state_hash();
+        self.shell_damage.hash_into(|v| {
+            h ^= v;
+            h = h.wrapping_mul(0x100000001b3);
+        });
         if let Some(plant) = &self.steam {
             plant.hash_into(|v| { h ^= v; h = h.wrapping_mul(0x100000001b3); });
         }

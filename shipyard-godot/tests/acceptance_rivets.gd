@@ -176,6 +176,7 @@ func run() -> void:
 	var game = tree.current_scene
 	game.slipway.start.pressed.emit()
 	game.slipway._process(game.slipway.duration)
+	game.slipway.effects.stop(true)
 	game.process_mode = Node.PROCESS_MODE_DISABLED
 	var ship = game.ship
 	check(game.free_sail != null and game.fasteners.count == count and ship.rivet_report().size() == 24, "Клёпка при спуске в рейсе")

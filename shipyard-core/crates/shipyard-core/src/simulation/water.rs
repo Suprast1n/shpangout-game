@@ -176,7 +176,21 @@ impl ShipWorld {
             side_y,
             hold,
             Some(&self.hull),
+            Some(&|p| self.shell_damage.displacement(p)),
         ))
+    }
+
+    /// Для ряби в месте падения используем тот же перенос кромки, что для меша.
+    pub fn visible_streams(
+        &self,
+        mut visit: impl FnMut(&crate::flooding::Opening, Option<crate::flooding::WaterJet>),
+    ) {
+        if let Some(net) = &self.flooding {
+            net.indexed_streams(
+                Some(&|p| self.shell_damage.displacement(p)),
+                |_, o, j| visit(o, j),
+            );
+        }
     }
 
     pub fn local_height(&self, x: f64, y: f64) -> f64 {

@@ -47,7 +47,7 @@ func rebuild(design: Dictionary, bridge, json: String) -> void:
 		mat.set_shader_parameter("age", design.get("steel_wear", 0) * .01)
 	render()
 
-func update_damage(report: PackedFloat64Array, cuts: PackedInt32Array) -> void:
+func update_damage(report: PackedFloat64Array, cuts: PackedInt32Array) -> bool:
 	var lost := {}
 	for i in range(0, report.size(), 4):
 		if report[i+3] >= 0.:
@@ -59,6 +59,8 @@ func update_damage(report: PackedFloat64Array, cuts: PackedInt32Array) -> void:
 		for i in range(0,cuts.size(),2):
 			missing[Vector2i(cuts[i],cuts[i+1])] = true
 		render()
+		return true
+	return false
 
 # След от сорванной головки на обеих поверхностях. Вырванное отверстие
 # вырезается общей маской повреждений. Срез сам по себе не пробивает лист.

@@ -35,6 +35,9 @@ fn projected_side(o: &shipyard_core::flooding::Opening, points: &[Vector4]) -> O
     if points.is_empty() || o.kind != shipyard_core::flooding::OpeningKind::Breach {
         return None;
     }
+    if o.slit_length > 0. {
+        return None;
+    }
     let [x, y] = o.xy?;
     points.iter().find(|p| p.x == x as f32 && p.y == o.z as f32 && p.z == -y as f32)
         .map(|p| -f64::from(p.w))
@@ -295,6 +298,7 @@ impl ShipSim {
             cargo_json: None,
             breakup: false,
             progressive_rivets: true,
+            plastic_skin: true,
             hull_resistance,
             dynamic_resistance: hull_resistance,
             distributed_resistance: hull_resistance,
@@ -620,6 +624,43 @@ impl ShipSim {
             }
         }
         data
+    }
+
+    #[func]
+    fn can_dent_skin(&self, point: Vector3, normal: Vector3) -> bool {
+        let local = |v: Vector3| {
+            shipyard_core::hydrostatics::Vec3::new(v.x as f64, -(v.z as f64), v.y as f64)
+        };
+        self.world.as_ref().is_some_and(|w| w.can_dent_skin(local(point), local(normal)))
+    }
+
+    /// Пары в системе Godot. Центр и радиус, наружная нормаль и остаточная стрелка.
+    #[func]
+    fn skin_dents(&self) -> PackedVector4Array {
+        let mut data = PackedVector4Array::new();
+        if let Some(w) = &self.world {
+            for d in &w.shell_damage.dents {
+                for (p, value) in [(d.center, d.radius), (d.outward, d.depth)] {
+                    data.push(Vector4::new(p.x as f32, p.z as f32, -p.y as f32, value as f32));
+                }
+            }
+        }
+        data
+    }
+
+    #[func]
+    fn skin_damage(&self) -> PackedFloat64Array {
+        let Some(w) = &self.world else { return PackedFloat64Array::new() };
+        if !w.plastic_skin || w.hull.lofted_shell != Some(true) {
+            return PackedFloat64Array::new();
+        }
+        let d = &w.shell_damage;
+        PackedFloat64Array::from(&[
+            d.dents.len() as f64,
+            d.dents.iter().map(|x| x.depth).fold(0., f64::max),
+            d.dents.iter().map(|x| x.rib_depth).fold(0., f64::max),
+            d.jammed as f64,
+        ][..])
     }
 
     /// Индексы фактически срезанных стержней по листам, без пересылки всего чертежа.
@@ -2247,11 +2288,15 @@ impl ShipSim {
             shape: sh,
             timestamp_s: w.clock.time(),
         };
+        let distributed = matches!(sh, ImpactShape::Ice) && w.can_dent_skin(p_ship, n_ship);
         let outcome = w.queue_impact(ev);
         match outcome {
             Some(outcome) => {
                 let mut report = serde_json::to_value(&outcome).unwrap_or_default();
                 if let Some(fields)=report.as_object_mut() {
+                    if distributed {
+                        fields.insert("plastic_skin".into(), serde_json::json!(true));
+                    }
                     fields.insert("hit_m".into(), serde_json::json!([p_ship.x,p_ship.y,p_ship.z]));
                     fields.insert("energy_j".into(), serde_json::json!(0.5*mass_kg*speed_ms*speed_ms));
                 }
@@ -2657,8 +2702,8 @@ impl ShipSim {
     #[func]
     fn flood_impacts_at(&self, points: PackedVector4Array) -> PackedVector4Array {
         let mut hits = [Vector4::ZERO; 8];
-        if let Some(n) = self.world.as_ref().and_then(|w| w.flooding.as_ref()) {
-            n.visit_streams(|o, jet| {
+        if let Some(w) = &self.world {
+            w.visible_streams(|o, jet| {
                 let Some(mut j) = jet.filter(|j| !j.outside) else {return};
                 if let Some(y) = projected_side(o, points.as_slice()) {
                     j.lip.y = y;
@@ -3805,6 +3850,7 @@ impl ShipSim {
                 .map_err(|e| format!("прочность: {e}"))?;
         }
         // Старые ленты записаны со срывом группы целиком.
+        world.plastic_skin = r.plastic_skin;
         if !r.progressive_rivets {
             if let Some(st) = &mut world.structure {
                 for j in &mut st.joints { j.grips = None; }

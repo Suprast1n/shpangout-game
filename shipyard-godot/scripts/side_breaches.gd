@@ -41,6 +41,10 @@ func update_edges(edges: PackedVector4Array) -> void:
 		skin.set_shader_parameter("opened_edges", _edge_image)
 		skin.set_shader_parameter("opened_edge_count", count)
 
+func invalidate() -> void:
+	# Изменились грани листа, заново находим посадочное место пластыря.
+	_last = PackedVector4Array([Vector4.ZERO])
+
 func sync(marks: PackedVector4Array) -> bool:
 	if marks == _last:
 		return false

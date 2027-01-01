@@ -687,6 +687,9 @@ func _sync_sea_mask(bind: bool = false) -> void:
 			fasteners.plate.set_shader_parameter("ship_from_world", ship_from_world)
 		if frame_steel:
 			frame_steel.set_shader_parameter("ship_world_to_local", ship_from_world)
+			var lens:=get_viewport().get_camera_3d()
+			if lens:
+				trial_lighting.close_shadow(ship_from_world*lens.global_position,inside.bounds)
 
 var fittings := preload("res://scripts/bench/fixtures.gd").new()
 var trial_lighting := preload("res://scripts/trial_lighting.gd").new()
@@ -694,21 +697,29 @@ var fasteners := preload("res://scripts/bench/rivet_view.gd").new()
 var skin_steel: ShaderMaterial
 var initial_wear := 0.0
 var last_hit_json := ""
+var skin_form := preload("res://scripts/skin_form.gd").new()
+var ice_probe
 
 func _steel_state() -> void:
 	if skin_steel==null:
 		return
+	var changed := false
 	if fasteners.count > 0:
-		fasteners.update_damage(ship.rivet_report(), ship.rivet_cuts())
+		changed=fasteners.update_damage(ship.rivet_report(), ship.rivet_cuts())
+	skin_form.sync(self,changed)
 	skin_steel.set_shader_parameter("steel_wear",minf(1,initial_wear+ship.simulation_time()/31536000.0))
+	# Для точечного попадания сохраняем прежний след. После смятия листа
+	# его форму уже изменил сам меш, второй сдвиг вершин недопустим.
 	var report: String = ship.last_impact_report()
+	if not skin_form.field.is_empty():
+		report="{}"
 	if report==last_hit_json:
 		return
 	last_hit_json=report
 	var data: Dictionary = JSON.parse_string(report)
 	var p: Array = data.get("hit_m",[])
 	var dent := Vector4.ZERO
-	if p.size()==3:
+	if p.size()==3 and not data.get("plastic_skin",false):
 		dent=Vector4(p[0],p[1],p[2],minf(2.5,sqrt(float(data.energy_j)/900000.0)))
 	skin_steel.set_shader_parameter("dent",dent)
 
@@ -804,14 +815,15 @@ func _process(delta: float) -> void:
 	sea_material.set_shader_parameter("sim_time", visual_time)
 	slam_spray.sync(ship.slam_visual_events(),visual_time,inside.button.button_pressed or ship.is_broken()
 		or (water_foam!=null and not water_foam.button_pressed))
+	_hud_accum += delta
+	if _hud_accum >= 0.1:
+		_steel_state()  # Обновляем обводы до проекции пробоин и кромок.
 	inside.refresh()
 	wall_skin.visible = not ship.is_broken()
 	if wall_skin.visible:
 		wall_skin.refresh(2 if onboard.active or inside.button.button_pressed else 12)
-	_hud_accum += delta
 	if _hud_accum >= 0.1:  # debounce 100 мс (конвенция Фазы 3)
 		_hud_accum = 0.0
-		_steel_state()
 		_update_hud()
 
 func _physics_process(_delta: float) -> void:
@@ -900,6 +912,15 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		if event.physical_keycode==KEY_N or event.keycode==KEY_N:
 			_set_dusk(not trial_lighting.dusk)
+			get_viewport().set_input_as_handled()
+			return
+	if ice_probe and ice_probe.aim.button_pressed and not onboard.active:
+		if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+			ice_probe.aim.button_pressed = false
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT and strength_panel.is_visible_in_tree():
+			ice_probe.strike(self,event.position)
 			get_viewport().set_input_as_handled()
 			return
 	if event is InputEventMouseMotion and onboard.active:
@@ -1927,6 +1948,13 @@ func _build_strength_panel() -> void:
 	strength_label.fit_content = true
 	strength_label.custom_minimum_size = Vector2(310, 72)
 	box.add_child(strength_label)
+	if skin_steel and not ship.skin_damage().is_empty():
+		ice_probe = preload("res://scripts/ice_probe.gd").new()
+		box.add_child(ice_probe)
+		ice_probe.refresh(ship,not slipway or slipway.phase == Slipway.Phase.AFLOAT)
+		strength_panel.visibility_changed.connect(func():
+			if not strength_panel.visible:
+				ice_probe.aim.button_pressed=false)
 	if fasteners.count > 0 and not ship.rivet_report().is_empty():
 		rivet_probe = preload("res://scripts/rivet_probe.gd").new()
 		box.add_child(rivet_probe)
@@ -1959,6 +1987,8 @@ func _build_strength_panel() -> void:
 func _update_strength() -> void:
 	if strength_label == null:
 		return
+	if ice_probe:
+		ice_probe.refresh(ship,not slipway or slipway.phase == Slipway.Phase.AFLOAT)
 	var st = JSON.parse_string(ship.structural_report())
 	if typeof(st) != TYPE_DICTIONARY:
 		strength_label.text = "[i]Прочность не подключена (attach_structure)[/i]"
@@ -1983,7 +2013,9 @@ func _update_strength() -> void:
 	txt += "Трещины: %d · Разрывы: %d\n" % [n_crack, n_rup]
 	if ship.is_broken():
 		txt += "[color=#FF8986]КОРПУС РАЗЛОМЛЕН: %d обломков[/color]\n" % ship.debris_count()
-	if fasteners.missing.is_empty():
+	if fasteners.missing.is_empty() and not skin_form.field.is_empty():
+		txt += "Остаточная деформация обшивки"
+	elif fasteners.missing.is_empty():
 		txt += "[i]%s[/i]" % st.get("explain", "")
 	else:
 		txt += "[color=#ffc47d]Срезано заклёпок %d из %d[/color]" % [fasteners.missing.size(), fasteners.count]

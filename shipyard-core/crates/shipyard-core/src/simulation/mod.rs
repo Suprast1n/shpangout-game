@@ -6,6 +6,8 @@ mod added_inertia;
 mod bar_trial;
 mod blackbox;
 mod body;
+mod crush;
+pub use crush::{Dent, ShellDamage};
 mod joints;
 mod slits;
 mod clock;

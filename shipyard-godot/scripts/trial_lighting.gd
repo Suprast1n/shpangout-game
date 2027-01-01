@@ -7,12 +7,28 @@ var key: DirectionalLight3D
 var dome: ProceduralSkyMaterial
 var amount := 0.0
 var clear := {}
+var _normal_shadow: Vector3
+var _near_weight := 0.0
 
 func setup(world_node: WorldEnvironment, source: DirectionalLight3D) -> void:
 	scene_env=world_node
 	key=source
+	_normal_shadow=Vector3(key.directional_shadow_split_1,key.shadow_bias,key.shadow_normal_bias)
 	clear_environment=scene_env.environment
 	environment=clear_environment
+
+# Вплотную к двустороннему листу хорошо заметны полосы от самозатенения.
+# Сжимаем первый каскад только вблизи корпуса, дальний вид остаётся прежним.
+func close_shadow(eye: Vector3, bounds: AABB) -> void:
+	var gap:=eye.distance_to(eye.clamp(bounds.position,bounds.end))
+	var weight:=1.-smoothstep(.1,.8,gap)
+	if is_equal_approx(weight,_near_weight):
+		return
+	_near_weight=weight
+	var settings:=_normal_shadow.lerp(Vector3(.035,.55,.55),weight)
+	key.directional_shadow_split_1=settings.x
+	key.shadow_bias=settings.y
+	key.shadow_normal_bias=settings.z
 
 func _begin_clouds() -> void:
 	clear_environment=scene_env.environment

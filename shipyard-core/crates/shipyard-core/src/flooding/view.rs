@@ -32,7 +32,7 @@ impl FloodingNetwork {
 
     /// Знаковое расстояние до внешней поверхности по мировой вертикали.
     pub fn water_triangles_at(&self, sea: Option<impl Fn(Vec3) -> f64>) -> Vec<WaterVertex> {
-        self.projected_triangles(sea, |_| None, None, None)
+        self.projected_triangles(sea, |_| None, None, None, None)
     }
 
     /// Совмещаем только меш свободной струи с листом на границе расчётной ячейки.
@@ -42,6 +42,7 @@ impl FloodingNetwork {
         side_y: impl Fn(&Opening) -> Option<f64>,
         hold: Option<(f64, Vec3)>,
         hull: Option<&crate::geometry::Hull>,
+        shift: Option<&dyn Fn(Vec3) -> Vec3>,
     ) -> Vec<WaterVertex> {
         let mut out = Vec::new();
         // Над открытым вырезом нет сплошного настила. Остаток напора
@@ -102,7 +103,7 @@ impl FloodingNetwork {
             }
         }
         let mut crests = Vec::new();
-        self.indexed_streams(|index, o, jet| {
+        self.indexed_streams(shift, |index, o, jet| {
             if self.deck_flow.handles(index) || pool.as_ref().is_some_and(|p| p.joined(index)) {
                 return;
             }
@@ -335,6 +336,7 @@ mod tests {
                 None::<fn(Vec3) -> f64>,
                 |_| None,
                 Some((4.86, up)),
+                None,
                 None,
             );
             let mut volume = 0.;

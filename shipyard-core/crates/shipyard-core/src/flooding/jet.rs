@@ -206,10 +206,39 @@ impl FloodingNetwork {
     /// У щелей одной двери разные отметки. Не направляем суммарный дебит
     /// через сухие косяки. Широкое сообщение уже отрисовано единым зеркалом.
     pub fn visit_streams(&self, mut visit: impl FnMut(&Opening, Option<WaterJet>)) {
-        self.indexed_streams(|_, o, j| visit(o, j));
+        self.indexed_streams(None, |_, o, j| visit(o, j));
     }
 
-    pub(super) fn indexed_streams(&self, mut visit: impl FnMut(usize, &Opening, Option<WaterJet>)) {
+    // Кромка и нормаль относятся только к видимой струе. Граф, площадь
+    // отверстия и уже перенесённый расход не меняются. Перенос выполняем
+    // до расчёта времени полёта, иначе точка падения повисает над водой.
+    fn bent_slit(&self, o: &Opening, shift: &dyn Fn(Vec3) -> Vec3) -> Option<Opening> {
+        let [normal, along] = **o.slit_frame.as_ref()?;
+        let p = self.opening_center(o);
+        let move_by = shift(p);
+        if move_by.norm_squared() < 1e-18 {
+            return None;
+        }
+        let tangent = |v: Vec3| {
+            let h = v * 0.001;
+            (2. * h + shift(p + h) - shift(p - h)).try_normalize(1e-10)
+        };
+        let axis = tangent(along)?;
+        let across = tangent(normal.cross(&along))?;
+        let out = axis.cross(&across).try_normalize(1e-10)?;
+        let q = p + move_by;
+        let mut slit = o.clone();
+        slit.xy = Some([q.x, q.y]);
+        slit.z = q.z;
+        slit.slit_frame = Some(Box::new([out, axis]));
+        Some(slit)
+    }
+
+    pub(crate) fn indexed_streams(
+        &self,
+        shift: Option<&dyn Fn(Vec3) -> Vec3>,
+        mut visit: impl FnMut(usize, &Opening, Option<WaterJet>),
+    ) {
         for (index, o) in self.openings.iter().enumerate() {
             if self.deck_flow.handles(index)
                 || (!self.profile_steps.is_empty()
@@ -243,7 +272,9 @@ impl FloodingNetwork {
                         continue;
                     }
                 }
-                visit(index, o, self.jet(o));
+                let slit = shift.and_then(|f| self.bent_slit(o, f));
+                let source = slit.as_ref().unwrap_or(o);
+                visit(index, source, self.jet(source));
             }
         }
     }

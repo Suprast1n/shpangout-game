@@ -6,7 +6,38 @@ uniform int loft_points = 0;
 uniform vec3 loft_min;
 uniform vec3 loft_max;
 
-bool loft_contains(vec3 local_point) {
+// Маска задана на исходных обводах. Обратное отображение той же
+// вмятины, что у листа и профилей, только внутри границ повреждения.
+uniform sampler2D dent_field : filter_nearest, repeat_disable;
+uniform int dent_count = 0;
+uniform vec3 dent_low;
+uniform vec3 dent_high;
+
+vec3 loft_reference(vec3 point) {
+	if (dent_count == 0 || any(lessThan(point,dent_low)) || any(greaterThan(point,dent_high))) {
+		return point;
+	}
+	vec3 p = point;
+	for (int step_idx = 0; step_idx < 4; step_idx++) {
+		vec3 next_p = point;
+		for (int i = 0; i < dent_count; i++) {
+			vec4 c = texelFetch(dent_field,ivec2(0,i),0);
+			vec3 delta = p-c.xyz;
+			float w = 1.0-dot(delta,delta)/(c.w*c.w);
+			if (w > 0.0) {
+				vec4 n = texelFetch(dent_field,ivec2(1,i),0);
+				next_p += n.xyz*(n.w*w*w);
+			}
+		}
+		vec3 diff = next_p-p;
+		p = next_p;
+		if (dot(diff,diff) < 1e-10) { break; }
+	}
+	return p;
+}
+
+bool loft_contains(vec3 point) {
+	vec3 local_point = loft_reference(point);
 	if (any(lessThan(local_point,loft_min)) || any(greaterThan(local_point,loft_max))) {
 		return false;
 	}

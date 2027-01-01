@@ -63,6 +63,10 @@ impl FreeQuay {
     }
 
     pub fn contact(&self, body: &RigidBody6, origin: Vec3) -> QuayContact {
+        self.contact_detail(body, origin).0
+    }
+
+    pub(super) fn contact_detail(&self, body: &RigidBody6, origin: Vec3) -> (QuayContact, Option<(Vec3, f64, f64)>) {
         let none = QuayContact {
             gap: f64::INFINITY,
             force: Vec3::zeros(),
@@ -71,11 +75,11 @@ impl FreeQuay {
         let lo = self.edge[0][1];
         let hi = self.edge[self.edge.len() - 1][1];
         if origin.y + self.radius < lo || origin.y - self.radius > hi {
-            return none;
+            return (none, None);
         }
         let min_x = self.edge.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
         if min_x - (origin.x + self.radius) > 24. {
-            return none;
+            return (none, None);
         }
         let on_wall = |local: &Vec3| {
             let p = origin + body.orientation.transform_vector(local);
@@ -88,10 +92,11 @@ impl FreeQuay {
         let gap = self.outline.iter().filter_map(on_wall).map(|p| p.1)
             .fold(f64::INFINITY, f64::min);
         if gap >= FENDER_DEPTH {
-            return QuayContact { gap, ..none };
+            return (QuayContact { gap, ..none }, None);
         }
         let mut result = QuayContact { gap, ..none };
         let mut count = 0.0;
+        let mut fastest = (Vec3::zeros(), 0.);
         // Один итоговый контакт, даже если борт параллелен и кранцев много.
         for (p, distance, inward) in self.outline.iter().filter_map(on_wall) {
             if distance > gap + 0.025 || distance >= FENDER_DEPTH {
@@ -99,6 +104,10 @@ impl FreeQuay {
             }
             let arm = p - body.position;
             let velocity = body.velocity + body.angular_velocity.cross(&arm);
+            let speed = -velocity.dot(&inward);
+            if speed > fastest.1 {
+                fastest = (body.orientation.inverse_transform_vector(&(p-origin)), speed);
+            }
             let compression = FENDER_DEPTH - distance;
             let deceleration = (7.5 * compression + 3.8 * (-velocity.dot(&inward)).max(0.0)).min(200.);
             let force = inward * deceleration * body.mass;
@@ -110,7 +119,7 @@ impl FreeQuay {
             result.force /= count;
             result.yaw /= count;
         }
-        result
+        (result, (count > 0.).then_some((fastest.0, fastest.1, count)))
     }
 
     pub(crate) fn hash_into(&self, mut add: impl FnMut(u64)) {
