@@ -30,6 +30,7 @@ fn wall(blocks: Vec<Block>) -> FloodingNetwork {
         material: Stock::Steel,
         a: [0., -2., 0.],
         b: [0., 2., 3.],
+        seam_rows: 0,
         gauge_mm: Some(4.),
     });
     hull.workbench = Some(Workbench {

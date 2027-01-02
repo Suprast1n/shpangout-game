@@ -10,6 +10,9 @@ impl SteelPanel {
     pub const PATCH_LIMIT: f64 = 30_000.; // Па на нижней кромке
 
     pub fn torn(&self) -> bool {
+        if let Some(r) = &self.rivets {
+            return r.lost() > 0;
+        }
         self.seam_gap() > 0. || self.weld.as_ref().is_some_and(|w| w.half_m > 0.)
     }
 

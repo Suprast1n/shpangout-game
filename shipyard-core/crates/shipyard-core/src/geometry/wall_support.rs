@@ -258,6 +258,7 @@ mod tests {
             material: Stock::Steel,
             a: [0., -2., 0.],
             b: [0., 2., 3.],
+            seam_rows: 0,
             gauge_mm: Some(6.),
         }
     }
@@ -322,6 +323,7 @@ mod tests {
             kind: Tool::Door,
             a: [0., -0.8, 0.2],
             b: [0., 0.3, 2.],
+            seam_rows: 0,
             gauge_mm: None,
             ..wall()
         });

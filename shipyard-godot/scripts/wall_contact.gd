@@ -67,7 +67,7 @@ func setup(parent: StaticBody3D, piece: MeshInstance3D, layout: Dictionary, fram
 		y -= j
 		weights.append(Vector4((1.-x)*(1.-y),x*(1.-y),(1.-x)*y,x*y))
 		if plating:
-			rise.append(1.-smoothstep(0.,0.15,p.y-z.x))
+			rise.append(1. if layout.has("heads") else 1.-smoothstep(0.,0.15,p.y-z.x))
 		elif leaf:
 			rise.append(1.-clampf(inverse_lerp(frame[2],frame[3],p.y),0.,1.))
 	collider.transform = piece.get_parent().transform

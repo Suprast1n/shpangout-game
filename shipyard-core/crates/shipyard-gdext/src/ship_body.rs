@@ -2723,6 +2723,31 @@ impl ShipSim {
         n.panels.iter().map(|p| p.strike_pa).collect()
     }
 
+    /// Ряды, колонки, срыв, пик и предел в Н, местный просвет, площадь,
+    /// знаковый расход и маска освобождённых участков от начала шва.
+    #[func]
+    fn panel_rivets(&self, index: i64) -> PackedFloat64Array {
+        use shipyard_core::flooding::SeamRivets;
+        let Some(n) = self.world.as_ref().and_then(|w| w.flooding.as_ref()) else {
+            return PackedFloat64Array::new();
+        };
+        let Some(p) = n.panels.get(index as usize) else {
+            return PackedFloat64Array::new();
+        };
+        let Some(r) = &p.rivets else {
+            return PackedFloat64Array::new();
+        };
+        let o = &n.openings[p.seam];
+        let columns = SeamRivets::columns(o.area / o.span);
+        let gap = if o.open { SeamRivets::local_gap(p.bow_m).min(o.span) } else { 0. };
+        let mut data = vec![
+            f64::from(r.rows), columns as f64, r.lost() as f64, r.peak_n,
+            SeamRivets::limit_n(p.gauge_m), gap, o.effective_area(), o.moved,
+        ];
+        data.extend((0..columns).map(|i| f64::from(u8::from(r.released(i)))));
+        PackedFloat64Array::from(data.as_slice())
+    }
+
     /// Перепад давления, набег, напряжение, полный и остаточный прогиб,
     /// щель рамы, раскрытие шва, действительные расходы и запасы воды. СИ.
     #[func]
@@ -3323,7 +3348,7 @@ impl ShipSim {
         };
         let kind = edit.get("kind").and_then(|v| v.as_str()).unwrap_or("");
         let global = matches!(kind, "shaft" | "hatch_frame" | "long_run" | "beam_run" | "bindings" | "lines" | "yard_layout" | "workbench" | "shell_seed" | "trace_shell" | "shell_plate" | "shell_stringers" | "shell_even" | "shell_paint" | "shell_refine" | "shell_fair" | "deck_set" | "deck_remove" | "deck_scuppers");
-        let fi = if global || matches!(kind, "place" | "erase" | "wall_gauge") {
+        let fi = if global || matches!(kind, "place" | "erase" | "wall_gauge" | "wall_seam") {
             0
         } else {
             edit.get("frame").and_then(|v| v.as_i64()).unwrap_or(-1)
@@ -3574,6 +3599,15 @@ impl ShipSim {
                 Ok(data)=>hull.workbench=Some(data),
                 Err(e)=>{self.last_error=format!("Верфь: {e}");return GString::new();}
             },
+            "wall_seam" => {
+                let part = edit["index"].as_u64().and_then(|i| hull.parts.get_mut(i as usize));
+                let rows = edit["rows"].as_u64().filter(|&v| v <= 2);
+                let (Some(wall), Some(count)) = (part.filter(|p| p.steel_wall()), rows) else {
+                    self.last_error = "Выберите стальную переборку и тип нижнего шва".into();
+                    return GString::new();
+                };
+                wall.seam_rows = count as u8;
+            }
             "wall_gauge" => {
                 let part = edit["index"]
                     .as_u64()

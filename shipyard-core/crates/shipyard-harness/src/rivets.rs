@@ -12,6 +12,25 @@ use shipyard_core::{GRAVITY, RHO_SEAWATER};
 use std::f64::consts::PI;
 
 pub(super) fn check(add: &mut impl FnMut(&'static str, &str, &'static str, f64, f64, f64)) {
+    // У трёх равных участков нижнего шва интегралы параболы равны
+    // 7/27, 13/27, 7/27. После потери среднего две крайние опоры
+    // получают по половине реакции. Сталь 400 МПа, стержень 12 мм.
+    use shipyard_core::flooding::SeamRivets;
+    let mut row = SeamRivets::new(1);
+    let mut pair = SeamRivets::new(2);
+    add("Клёпка", "Срез стержня", "Н", SeamRivets::limit_n(0.04), 8640. * PI, 1e-8);
+    add("Клёпка", "Смятие листа 2 мм", "Н", SeamRivets::limit_n(0.002), 9600., 1e-8);
+    for _ in 0..2 {
+        row.advance(225000., 0.6, 0.04, 0.006);
+        pair.advance(225000., 0.6, 0.04, 0.006);
+    }
+    let peak = 112500. * 13. / 27.;
+    add("Клёпка", "Середина шва", "Н", row.peak_n, peak, 1e-8);
+    add("Клёпка", "В два ряда", "Н", pair.peak_n, peak / 2., 1e-8);
+    add("Клёпка", "Срыв за 12 мс", "шт", row.lost() as f64, 1., 0.);
+    add("Клёпка", "Площадь щели", "м²", 0.6 * row.gap(0.01, 0.008), 0.2 * 0.0045, 1e-12);
+    row.advance(225000., 0.6, 0.04, 0.006);
+    add("Клёпка", "После срыва в центре", "Н", row.peak_n, 56250., 1e-8);
     let mut h = Hull::barge("Клёпка", 4., 2., 2., 5);
     h.lofted_shell = Some(true);
     for f in &mut h.frames {

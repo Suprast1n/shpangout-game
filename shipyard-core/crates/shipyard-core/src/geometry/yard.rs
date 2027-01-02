@@ -293,6 +293,7 @@ mod tests {
     fn transverse_and_longitudinal_walls_lose_outside_area_and_door_once() {
         let mut h = test_hull();
         let wall = Part {
+            seam_rows: 0,
             gauge_mm: None,
             kind: Tool::Wall,
             a: [0., -5., 0.],

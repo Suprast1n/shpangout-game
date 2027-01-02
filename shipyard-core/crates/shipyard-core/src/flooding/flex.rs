@@ -29,6 +29,8 @@ pub struct SteelPanel {
     /// У старых рецептов и изолированных испытаний нет истории шва.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weld: Option<super::Weld>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rivets: Option<super::SeamRivets>,
     /// Знак нагрузки, при котором брус упирается в распорку.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shore: Option<bool>,
@@ -78,6 +80,7 @@ impl SteelPanel {
             pitch_m,
             gauge_m,
             weld: None,
+            rivets: None,
             shore: None,
             patched: false,
             reaction_pa: 0.,
@@ -192,6 +195,9 @@ impl FloodingNetwork {
                 || !(0.1..=50.).contains(&p.height_m)
                 || !(0.1..=3.).contains(&p.pitch_m)
                 || !(0.002..=0.1).contains(&p.gauge_m)
+                || p.rivets.as_ref().is_some_and(|r| {
+                    p.weld.is_some() || !(1..=2).contains(&r.rows) || o.area <= 0.
+                })
                 || p.weld
                     .as_ref()
                     .is_some_and(|w| !w.valid(p.gauge_m, o.area / o.span))
@@ -223,6 +229,9 @@ impl FloodingNetwork {
                 mix(0x737472696b6531);
                 mix(p.strike.pressure_pa.to_bits());
                 mix(p.strike.rate.to_bits());
+            }
+            if let Some(r) = &p.rivets {
+                r.hash(&mut mix);
             }
             if let Some(weld) = &p.weld {
                 weld.hash(&mut mix);
@@ -368,6 +377,18 @@ impl FloodingNetwork {
             let (door, jam) = (p.door, p.jam());
             let o = &mut self.openings[p.seam];
             let mut gap = p.seam_gap();
+            let load = p.residual_pa();
+            if let Some(r) = &mut p.rivets {
+                let width = o.area / o.span;
+                let lost = r.advance(load * width * p.height_m, width, p.gauge_m, dt);
+                if lost > 0 {
+                    self.history.push((
+                        self.time,
+                        format!("{} · сорвано заклёпок за шаг {lost}, всего {}", o.name, r.lost()),
+                    ));
+                }
+                gap = r.gap(p.bow_m, o.span);
+            }
             if let Some(weld) = &mut p.weld {
                 let width = o.area / o.span;
                 if width > 0. {

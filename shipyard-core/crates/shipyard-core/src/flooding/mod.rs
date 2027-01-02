@@ -23,6 +23,8 @@ mod doors;
 mod fatigue;
 pub use fatigue::Weld;
 mod flex;
+mod seam_rivets;
+pub use seam_rivets::SeamRivets;
 mod repair;
 pub use flex::SteelPanel;
 mod deck_flow;

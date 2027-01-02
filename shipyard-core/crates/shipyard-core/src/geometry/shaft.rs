@@ -98,6 +98,7 @@ impl Hull {
             next.fit_walls = true;
             for (p, q, s, t) in [(x, y, x, v), (u, y, u, v), (x, y, u, y), (x, v, u, v)] {
                 next.parts.push(Part {
+                    seam_rows: 0,
                     gauge_mm: None,
                     kind: Tool::Wall,
                     material: Stock::Steel,

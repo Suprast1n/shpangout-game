@@ -43,6 +43,7 @@ fn flight(b: &Block) -> Vec<Tread> {
             let metres = |x: i32| f64::from(x) * GRID;
             Tread {
                 top: Part {
+                    seam_rows: 0,
                     gauge_mm: None,
                     kind: Tool::Floor,
                     a: a.map(metres),
@@ -224,6 +225,7 @@ mod tests {
         let block = stairs();
         let mut h = Hull::barge("Три уровня", 10., 4., 3., 5);
         let floor = |z| Part {
+            seam_rows: 0,
             gauge_mm: None,
             kind: Tool::Floor,
             a: [-5., -2., z],
@@ -241,6 +243,7 @@ mod tests {
         let closed = FloodingNetwork::from_design(&h, 0.).unwrap();
         assert!(closed.flow_levels.is_empty());
         h.parts.push(Part {
+            seam_rows: 0,
             gauge_mm: None,
             kind: Tool::Stairs,
             a: [0., -0.8, 1.72],

@@ -6,6 +6,7 @@ uniform sampler2D skin : filter_linear, repeat_disable;
 uniform vec4 limits;
 uniform float sign_axis = 1.;
 uniform bool plating = false;
+uniform bool contour_gap = false;
 uniform vec3 leaf = vec3(0.);
 varying vec3 rest;
 
@@ -21,7 +22,7 @@ void vertex(){
 	vec2 s=(VERTEX.xy-limits.xy)/size;
 	vec2 m=sample_skin(s);
 	if(plating){
-		VERTEX.y+=m.g*(1.-smoothstep(0.,0.15,VERTEX.y-limits.y));
+		VERTEX.y+=m.g*(contour_gap ? 1. : 1.-smoothstep(0.,0.15,VERTEX.y-limits.y));
 	}
 	if(leaf.z>0.){
 		VERTEX.y+=leaf.z*(1.-clamp((VERTEX.y-leaf.x)/(leaf.y-leaf.x),0.,1.));

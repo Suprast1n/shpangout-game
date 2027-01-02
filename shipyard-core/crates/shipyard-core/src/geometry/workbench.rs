@@ -576,6 +576,7 @@ impl Workbench {
                     // Между ними ячейки нет, поэтому нет и боковых проходов.
                     for z in [a[2], b[2]] {
                         parts.push(Part {
+                            seam_rows: 0,
                             gauge_mm: None,
                             kind: Tool::Floor,
                             a: [a[0], a[1], z],
@@ -607,6 +608,7 @@ impl Workbench {
                     }
                     let center = block.center();
                     parts.push(Part {
+                        seam_rows: 0,
                         gauge_mm: None,
                         kind: Tool::Pump,
                         a: center,
@@ -618,6 +620,7 @@ impl Workbench {
                 _ => continue,
             };
             parts.push(Part {
+                seam_rows: 0,
                 gauge_mm: None,
                 kind,
                 a,
@@ -738,6 +741,7 @@ mod tests {
             ..w.blocks[0].clone()
         });
         h.parts.push(Part {
+            seam_rows: 0,
             gauge_mm: None,
             kind: Tool::Floor,
             a: [-10., -3., 3.],

@@ -81,7 +81,12 @@ func show_panel() -> void:
 	var text := "Изгиб %.1f МПа" % (sheet[2] * 1e-6)
 	if v[0] > 0.:
 		text += "   ·   упор %.2f / %.0f кН" % [v[1] / 1000., v[8] / 1000.]
-	if v[3] > 0.:
+	var pins: PackedFloat64Array = ship.panel_rivets(picker.selected)
+	if not pins.is_empty():
+		text += "\nЗаклёпки · сорвано %d из %d" % [pins[2], pins[0]*pins[1]]
+		if pins[6] > 0.:
+			text += "\nЩель %.1f см² · %.2f л/с" % [pins[6]*10000., absf(pins[7])*1000.]
+	elif v[3] > 0.:
 		text += "   ·   %.2f мл/с" % (absf(v[7]) * 1e6)
 	var delta: float = ship.panel_transfers_n()[picker.selected]
 	if absf(delta) >= 1.:

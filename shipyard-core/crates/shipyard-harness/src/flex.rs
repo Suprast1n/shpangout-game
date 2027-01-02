@@ -282,12 +282,14 @@ pub(super) fn check_build(add: &mut impl FnMut(&'static str, &str, &'static str,
         a: [0., -1., 0.],
         b: [0., 1., 3.],
         material: Stock::Steel,
+        seam_rows: 0,
         gauge_mm: Some(8.),
     };
     let door = Part {
         kind: Tool::Door,
         a: [0., -0.4, 0.2],
         b: [0., 0.4, 2.2],
+        seam_rows: 0,
         gauge_mm: None,
         ..wall
     };
@@ -352,6 +354,7 @@ pub(super) fn check_braces(add: &mut impl FnMut(&'static str, &str, &'static str
         material: Stock::Steel,
         a: [0., -2., 0.],
         b: [0., 2., 3.],
+        seam_rows: 0,
         gauge_mm: Some(8.),
     });
     let blocks = (0..3)
@@ -558,6 +561,7 @@ pub(super) fn check_braces(add: &mut impl FnMut(&'static str, &str, &'static str
             a,
             b: end,
             material: Stock::Steel,
+            seam_rows: 0,
             gauge_mm: None,
         });
     }

@@ -4,6 +4,7 @@ const Builder = preload("res://scripts/skin_mesh.gd")
 const Grid = preload("res://scripts/bench/chunks.gd")
 const STEEL := preload("res://shaders/bent_steel.gdshader")
 const PlainPanel = preload("res://scripts/plain_panel.gd")
+const SeamHeads = preload("res://scripts/seam_heads.gd")
 const Contact = preload("res://scripts/wall_contact.gd")
 var sheets := []
 var replaced_profiles := {}
@@ -72,6 +73,15 @@ func setup(sim,design: Dictionary,chunks,original: MeshInstance3D=null) -> void:
 		base.set_shader_parameter("skin",texture)
 		var painted := base.duplicate() as ShaderMaterial
 		painted.set_shader_parameter("plating",true)
+		if w.slot<0:
+			var pins: PackedFloat64Array=ship.panel_rivets(0)
+			if not pins.is_empty():
+				painted.set_shader_parameter("contour_gap",true)
+				var heads:=SeamHeads.new()
+				add_child(heads)
+				heads.transform=root.transform
+				heads.setup(w,pins)
+				w.heads=heads
 		_attach(root,plate,painted)
 		var braces := Builder.new()
 		var doors := []
@@ -143,6 +153,8 @@ func refresh(interval:=1) -> void:
 		var data: PackedFloat32Array = PlainPanel.pixels(sheet.layout,ship.panel_sample(0)) if sheet.slot<0 else ship.wall_skin_pixels(sheet.slot)
 		if data.size()!=image.get_width()*image.get_height()*2:
 			continue
+		if sheet.layout.has("heads"):
+			sheet.layout.heads.update(sheet.layout,ship.panel_rivets(0),data)
 		sheet.data = data
 		image.set_data(image.get_width(),image.get_height(),false,Image.FORMAT_RGF,data.to_byte_array())
 		sheet.texture.update(image)

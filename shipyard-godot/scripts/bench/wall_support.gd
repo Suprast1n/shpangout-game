@@ -45,6 +45,11 @@ func setup(y, i: int) -> void:
 		y.e._edit_plan({"kind":"wall_gauge","index":index,"mm":thickness.value}),true)
 	thickness.value_changed.connect(func(_value): _update(thickness.value))
 	_update(thickness.value)
+	y._note("НИЖНИЙ ШОВ",GOLD)
+	y.fields.wall_seam=y._menu(["Сварной","Клёпка · 1 ряд","Клёпка · 2 ряда"],func(rows: int):
+		y.e._edit_plan({"kind":"wall_seam","index":index,"rows":rows}),
+		int(part.get("seam_rows",0)))
+	y.fields.wall_seam.tooltip_text="Клёпка Ø12 мм с шагом до 200 мм. Второй ряд делит нагрузку с первым."
 	if part.b[along]-part.a[along]<0.16 or part.b[2]-part.a[2]<0.2:
 		return
 	y._note("СТОЙКА НА ЛИСТЕ",GOLD)

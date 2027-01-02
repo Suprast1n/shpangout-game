@@ -298,6 +298,7 @@ fn corridor_built_from_parts_only_drains_after_water_reaches_the_stairs() {
     use crate::geometry::{Hull, Part, Stock, Tool};
     let mut hull = Hull::barge("Коридор", 10., 4., 3., 5);
     let part = |kind, a, b| Part {
+        seam_rows: 0,
         gauge_mm: None,
         kind,
         a,

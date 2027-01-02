@@ -726,8 +726,12 @@ impl FloodingNetwork {
                 self.bracing.bind(slot, self.panels.len());
             }
             let mut panel = super::SteelPanel::new(k, door, axis, height, pitch, wall.gauge_m());
-            // Малый исходный дефект у корня сварного шва, 0,1 мм.
-            panel.weld = Some(super::Weld::new(0.0001));
+            if wall.seam_rows > 0 {
+                panel.rivets = Some(super::SeamRivets::new(wall.seam_rows));
+            } else {
+                // Малый исходный дефект у корня сварного шва, 0,1 мм.
+                panel.weld = Some(super::Weld::new(0.0001));
+            }
             self.panels.push(panel);
         }
     }
@@ -739,6 +743,7 @@ mod tests {
     use crate::geometry::{preset, preset_names, Stock};
     fn part(kind: Tool, a: [f64; 3], b: [f64; 3]) -> Part {
         Part {
+            seam_rows: 0,
             gauge_mm: None,
             kind,
             a,

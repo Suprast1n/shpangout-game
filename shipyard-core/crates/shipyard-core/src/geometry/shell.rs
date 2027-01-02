@@ -796,6 +796,7 @@ mod tests {
             "вода должна идти через открытую кромку"
         );
         h.parts.push(Part {
+            seam_rows: 0,
             gauge_mm: None,
             kind: Tool::Floor,
             a: [-5., -2., 2.],

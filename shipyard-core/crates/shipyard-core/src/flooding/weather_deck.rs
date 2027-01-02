@@ -579,6 +579,7 @@ mod tests {
         let mut hull = Hull::barge("Рубка", 10., 6., 2., 11);
         let mut add = |kind, a, b| {
             hull.parts.push(Part {
+                seam_rows: 0,
                 gauge_mm: None,
                 kind,
                 a,

@@ -165,6 +165,7 @@ fn design_compiler_links_steel_wall_and_door_without_cutting_a_dry_path() {
     let mut hull = Hull::barge("Корпус", 10., 4., 3., 5);
     hull.parts = vec![
         Part {
+            seam_rows: 0,
             gauge_mm: None,
             kind: Tool::Wall,
             a: [0., -2., 0.],
@@ -172,6 +173,7 @@ fn design_compiler_links_steel_wall_and_door_without_cutting_a_dry_path() {
             material: Stock::Steel,
         },
         Part {
+            seam_rows: 0,
             gauge_mm: None,
             kind: Tool::Door,
             a: [0., -0.5, 0.1],
@@ -334,5 +336,43 @@ fn local_head_can_strip_patch_in_either_direction_and_restore_flow_immediately()
         assert!(n.openings[1].moved.abs() > 0.);
         assert!(n.history.iter().any(|e| e.1.contains("сорвало пластырь")));
         assert!((n.total_water() - 23.99).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn riveted_opening_moves_water_both_ways_and_patch_does_not_replace_pins() {
+    let mut n = setup(0.6);
+    let mut row = crate::flooding::SeamRivets::new(1);
+    assert_eq!(row.advance(1e8, 4., 0.004, 0.1), 20);
+    n.panels[0].rivets = Some(row);
+    let dt = 1. / 120.;
+    n.step(dt);
+    assert!(n.openings[1].open && n.openings[1].moved > 0.);
+    assert!((n.compartments[1].water - n.openings[1].moved * dt).abs() < 1e-10);
+    n.panel_work(0, true, true);
+    let held = n.compartments[1].water;
+    n.step(dt);
+    assert_eq!(n.compartments[1].water, held);
+    assert!(n.panels[0].torn() && !n.openings[1].open);
+    n.panel_work(0, true, false);
+    // Меняем запасы местами, сохраняя уже перетёкшую часть.
+    let (a, b) = n.compartments.split_at_mut(1);
+    std::mem::swap(&mut a[0].water, &mut b[0].water);
+    n.step(dt);
+    assert!(n.openings[1].moved < 0.);
+    assert!((n.total_water() - 19.2).abs() < 1e-10);
+}
+
+#[test]
+fn weld_and_rivets_cannot_open_the_same_seam_twice() {
+    let mut n = setup(0.6);
+    n.panels[0].rivets = Some(crate::flooding::SeamRivets::new(1));
+    n.validate().unwrap();
+    n.panels[0].weld = Some(crate::flooding::Weld::new(0.0001));
+    assert!(n.validate().is_err());
+    n.panels[0].weld = None;
+    for rows in [0, 3] {
+        n.panels[0].rivets = Some(crate::flooding::SeamRivets::new(rows));
+        assert!(n.validate().is_err());
     }
 }

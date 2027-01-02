@@ -67,6 +67,11 @@ func refresh(ship, afloat: bool) -> void:
 		panel_load.text="Переборка · %.2f Па · %.3f мм" % [absf(panel[0]),absf(panel[3])*1000.]
 		panel_load.text+="\nВода по сторонам · %.3f / %.3f м³" % [panel[9],panel[10]]
 		panel_load.tooltip_text="Средний перепад давления по высоте листа, его прогиб и объёмы воды с обеих сторон."
+		var pins: PackedFloat64Array=ship.panel_rivets(0)
+		if not pins.is_empty():
+			panel_load.text+="\nСорвано заклёпок · %d из %d"%[pins[2],pins[0]*pins[1]]
+			panel_load.text+="\nЩель %.1f см² · %.2f л/с"%[pins[6]*10000.,absf(pins[7])*1000.]
+			panel_load.tooltip_text+="\nПик на стержне %.2f кН при пределе %.2f кН. Расход через нижний шов."%[pins[3]*.001,pins[4]*.001]
 	report.visible=stats[0]>0.
 	if report.visible:
 		report.text="Вмятин %d · лист %.0f мм · рама %.0f мм" % [stats[0],stats[1]*1000.,stats[2]*1000.]

@@ -26,6 +26,9 @@ pub enum Stock {
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Part {
+    /// Ноль сохраняет сварной шов старых чертежей.
+    #[serde(default, skip_serializing_if = "Part::welded")]
+    pub seam_rows: u8,
     /// Толщина собственно стального листа. Старые проекты её не задавали.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gauge_mm: Option<f64>,
@@ -35,6 +38,9 @@ pub struct Part {
     pub material: Stock,
 }
 impl Part {
+    fn welded(rows: &u8) -> bool {
+        *rows == 0
+    }
     pub fn steel_wall(&self) -> bool {
         self.kind == Tool::Wall && self.material == Stock::Steel
     }
@@ -55,6 +61,9 @@ impl Part {
         self.a[axis] <= value && value <= self.b[axis]
     }
     pub fn validate(&self) -> Result<()> {
+        if self.seam_rows > 2 || (self.seam_rows > 0 && !self.steel_wall()) {
+            return Err(CoreError::Invalid("Для стальной переборки доступно один или два ряда клёпки"));
+        }
         if self
             .gauge_mm
             .is_some_and(|t| !self.steel_wall() || !(2. ..=40.).contains(&t))

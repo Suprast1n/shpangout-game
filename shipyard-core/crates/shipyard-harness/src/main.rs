@@ -204,6 +204,7 @@ fn main() {
         let ribs = 16. * 14. * 0.04 * 0.04 * 7850.;
         add("Верфь", "16 рам по 14 м", "кг", h.equipment_load().0, ribs, 1e-8);
         h.parts.push(Part {
+            seam_rows: 0,
             gauge_mm: None,
             kind: Tool::Wall,
             a: [0., -5., 0.],
@@ -1008,6 +1009,7 @@ fn main() {
         n.falling_streams = true;
         n.ballistic_hatch = true;
         n.profile_steps.push(Part {
+            seam_rows: 0,
             gauge_mm: None,
             kind: Tool::Floor,
             material: Stock::Steel,
@@ -1375,6 +1377,7 @@ fn main() {
     {
         use shipyard_core::geometry::{panel_load, Part, Stock, Tool};
         let floor = Part {
+            seam_rows: 0,
             gauge_mm: None,
             kind: Tool::Floor,
             a: [0., 0., 1.],

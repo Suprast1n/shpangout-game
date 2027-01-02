@@ -49,6 +49,7 @@ const LINER_LESSON := "Учебный лайнер с чертежом"
 const LEGACY_LINER_LESSON := "Лайнер · по чертежу"
 const LINER_SECTION := 48
 var liner_guide := preload("res://scripts/liner_lesson.gd").new()
+const SEAM_SAMPLE := "Клёпка · два трюма"
 const LOCK_SAMPLE := "Подпор воды · закрытый трюм"
 const STORAGE_SAMPLE := "Смятие днища · два трюма"
 const RIB_SAMPLE := "Излом шпангоута · днище"
@@ -58,7 +59,7 @@ const BILGE_SAMPLE := "Ладога · осушение"
 const STEAM_SAMPLE := "Ладога · паровая проба"
 const SAMPLE := "Ладога · 48 м"
 var yard := preload("res://scripts/bench/yard.gd").new()
-const BUILDS := {LOCK_SAMPLE:"rivet_seam",STORAGE_SAMPLE:"rivet_seam",RIB_SAMPLE:"rivet_seam",RIVET_SAMPLE:"rivet_seam",STEAM_SAMPLE:"steam_trial",BILGE_SAMPLE:"bilge_trial",MAIN_SAMPLE:"bilge_main",SAMPLE:"ladoga","Грузовой пароход · 136 м":"cargo_steamer","Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Палубы · проба":"deck_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors", LINER_LESSON:"liner_lesson"}
+const BUILDS := {SEAM_SAMPLE:"rivet_seam",LOCK_SAMPLE:"rivet_seam",STORAGE_SAMPLE:"rivet_seam",RIB_SAMPLE:"rivet_seam",RIVET_SAMPLE:"rivet_seam",STEAM_SAMPLE:"steam_trial",BILGE_SAMPLE:"bilge_trial",MAIN_SAMPLE:"bilge_main",SAMPLE:"ladoga","Грузовой пароход · 136 м":"cargo_steamer","Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Палубы · проба":"deck_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors", LINER_LESSON:"liner_lesson"}
 var plan := preload("res://scripts/interior_plan.gd").new()
 var hull_controls: Array[Control] = []
 const UNDO_CAP := 100
@@ -179,7 +180,7 @@ func _build_ui() -> void:
 	_preset_menu.hide()
 	var fresh:=MenuButton.new()
 	fresh.text="Создать  ▾"
-	var samples := ["Пустой стапель", SAMPLE, STEAM_SAMPLE, BILGE_SAMPLE, MAIN_SAMPLE, RIVET_SAMPLE, RIB_SAMPLE, STORAGE_SAMPLE, LOCK_SAMPLE]
+	var samples := ["Пустой стапель", SAMPLE, STEAM_SAMPLE, BILGE_SAMPLE, MAIN_SAMPLE, RIVET_SAMPLE, RIB_SAMPLE, STORAGE_SAMPLE, LOCK_SAMPLE, SEAM_SAMPLE]
 	for title in samples:
 		fresh.get_popup().add_item(title)
 	fresh.get_popup().id_pressed.connect(func(i): _replace_project(samples[i]))
@@ -491,6 +492,10 @@ func _replace_project(title: String) -> void:
 	confirm.confirmed.connect(func():
 		if load_preset(title):
 			_set_mode(4)
+			if title==SEAM_SAMPLE:
+				yard.wall_index=0
+				yard.open_page(3)
+				return
 			yard.open_page(5 if title in [BILGE_SAMPLE, MAIN_SAMPLE] else 0))
 	confirm.visibility_changed.connect(func():
 		if not confirm.visible:
@@ -755,10 +760,11 @@ func load_preset(name: String) -> bool:
 	if ship == null:
 		return false
 	var pj: String = FileAccess.get_file_as_string("res://blueprints/%s.json" % BUILDS[name]) if name in BUILDS else ship.preset_json(name)
-	if name in [STORAGE_SAMPLE,LOCK_SAMPLE]:
-		var closed:=name==LOCK_SAMPLE
+	if name in [STORAGE_SAMPLE,LOCK_SAMPLE,SEAM_SAMPLE]:
+		var closed:=name!=STORAGE_SAMPLE
 		pj=ship.edit_blueprint(pj.replace(RIVET_SAMPLE,name),JSON.stringify({
 			"kind":"place","fit":closed,"part":{"kind":"wall","a":[0.,-2.5,.55],
+			"seam_rows":1 if name==SEAM_SAMPLE else 0,
 			"b":[0.,2.5,3.04 if closed else 3.05],"material":"steel","gauge_mm":40 if closed else 12}}))
 		if closed:
 			pj=ship.edit_blueprint(pj,JSON.stringify({"kind":"deck_set","index":0,"deck":{
@@ -794,7 +800,7 @@ func load_preset(name: String) -> bool:
 	if name=="Грузовой пароход · 136 м":
 		_set_mode(4)
 		_status.text="Грузовой пароход: корпус и палубные детали можно править."
-	if name==LOCK_SAMPLE:
+	if name in [LOCK_SAMPLE,SEAM_SAMPLE]:
 		_set_mode(4)
 		_status.text="Проект → Рейс с водой в трюме → №1 → До потолка. После спуска F7 → Удар льдом · 25 кДж → −1,50 −0,75."
 	if name==STORAGE_SAMPLE:

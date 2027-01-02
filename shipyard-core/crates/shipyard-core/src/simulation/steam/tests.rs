@@ -156,6 +156,7 @@ fn breach_floods_one_furnace_under_way() {
         ([-1.35, 0., 0.75], [3.1, 0., 4.6]),
     ] {
         h.parts.push(Part {
+            seam_rows: 0,
             gauge_mm: None,
             kind: Tool::Wall,
             a,
