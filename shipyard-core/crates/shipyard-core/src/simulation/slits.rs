@@ -194,6 +194,32 @@ pub(super) fn pressure(joints: &mut [Joint], net: &mut FloodingNetwork) {
     }
 }
 
+// Проекция полосы стыка на живые колонки. Нагрузка от свободной
+// кромки уже передана опорам в pressure(), второй раз её не добавляем.
+pub(super) fn lock_load(joints: &mut [Joint], net: &FloodingNetwork) {
+    for j in joints {
+        let Some(g) = j.grips.as_mut() else { continue };
+        if g.lips.is_empty() || g.remaining == g.pins.len() {
+            for pin in &mut g.pins {
+                pin.peel_n = 0.;
+            }
+        }
+        if g.columns == 0 || j.width <= 0. {
+            continue;
+        }
+        let [a, b] = j.ends.map(Vec3::from);
+        let step = (b - a) / g.columns as f64;
+        for i in 0..g.columns {
+            if g.released(i) {
+                continue;
+            }
+            let p = a + step * (i as f64 + 0.5);
+            let load = net.lock_at(p) * step.norm() * j.width;
+            support(g, i, load);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

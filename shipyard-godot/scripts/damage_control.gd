@@ -649,6 +649,9 @@ func _start_new() -> bool:
 	var attached: bool
 	if custom:
 		attached = ship.attach_build()
+		var initial:=TrialSession.initial_water
+		if attached and not initial.is_empty():
+			attached=ship.start_hold_water(initial.room,initial.water,initial.full)
 	elif TrialSession.mode == "sandbox":
 		attached = ship.attach_template(net_json, true)
 	else:

@@ -97,7 +97,7 @@ impl FloodingNetwork {
                 let c = &self.compartments[next];
                 let sill = self.sill(o);
                 let downstream = self.level_at(next, self.opening_center(o)).max(sill)
-                    + c.air_head(self.is_vented(next), self.rho);
+                    + self.inner_head(next);
                 if downstream >= head {
                     continue;
                 }

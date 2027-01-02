@@ -301,6 +301,7 @@ impl ShipSim {
             plastic_skin: true,
             coupled_skin: true,
             skin_storage: true,
+            water_lock: true,
             hull_resistance,
             dynamic_resistance: hull_resistance,
             distributed_resistance: hull_resistance,
@@ -683,6 +684,11 @@ impl ShipSim {
                 let (volume, rise) = net.shell_storage();
                 report["capacity_loss_m3"] = volume.into();
                 report["level_rise_m"] = rise.into();
+                if w.water_lock {
+                    let (now, peak) = net.lock_report();
+                    report["lock_pa"] = now.into();
+                    report["peak_lock_pa"] = peak.into();
+                }
             }
         }
         GString::from(report.to_string().as_str())
@@ -2156,6 +2162,45 @@ impl ShipSim {
     #[func]
     fn attach_build(&mut self) -> bool {
         self.compile_deck(FloodingNetwork::DECK_DIVISIONS)
+    }
+
+    /// Задать запас воды для отдельной пробы на верфи. Тот же JSON
+    /// станет начальным состоянием записи. Чертёж судна не меняется.
+    #[func]
+    fn start_hold_water(&mut self, index: i64, cubic_m: f64, full: bool) -> bool {
+        let Some(w) = self.world.as_ref().filter(|w| w.clock.tick == 0) else {
+            self.last_error = "Начальный запас воды можно задать только до спуска".into();
+            return false;
+        };
+        let Some(mut net) = w.flooding.clone() else {
+            self.last_error = "Сначала соберите помещения корпуса".into();
+            return false;
+        };
+        let Some(c) = net.compartments.get_mut(index as usize).filter(|c| !c.weather_deck) else {
+            self.last_error = "Выберите помещение под палубой".into();
+            return false;
+        };
+        let v = if full { c.volume() } else { cubic_m };
+        if !v.is_finite() || !(0.0..=c.volume()).contains(&v) {
+            self.last_error = format!("Допустимый запас воды от 0 до {:.3} м³", c.volume());
+            return false;
+        }
+        *c = c.clone().with_water(v);
+        match serde_json::to_string(&net) {
+            Ok(json) => self.attach_flooding(GString::from(json.as_str())),
+            Err(e) => { self.last_error=e.to_string(); false }
+        }
+    }
+
+    #[func]
+    fn hold_capacities(&self) -> PackedFloat64Array {
+        let mut result = PackedFloat64Array::new();
+        if let Some(net) = self.world.as_ref().and_then(|w| w.flooding.as_ref()) {
+            for c in &net.compartments {
+                result.push(if c.weather_deck { 0. } else { c.volume() });
+            }
+        }
+        result
     }
 
     /// Только до запуска времени. Нужна для проверки одного чертежа в Godot.
@@ -3900,6 +3945,7 @@ impl ShipSim {
         world.plastic_skin = r.plastic_skin;
         world.coupled_skin = r.coupled_skin;
         world.skin_storage = r.skin_storage;
+        world.water_lock = r.water_lock;
         if !r.progressive_rivets {
             if let Some(st) = &mut world.structure {
                 for j in &mut st.joints { j.grips = None; }

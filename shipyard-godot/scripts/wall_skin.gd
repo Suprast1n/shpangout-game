@@ -3,6 +3,7 @@ extends Node3D
 const Builder = preload("res://scripts/skin_mesh.gd")
 const Grid = preload("res://scripts/bench/chunks.gd")
 const STEEL := preload("res://shaders/bent_steel.gdshader")
+const PlainPanel = preload("res://scripts/plain_panel.gd")
 const Contact = preload("res://scripts/wall_contact.gd")
 var sheets := []
 var replaced_profiles := {}
@@ -13,6 +14,8 @@ var ship
 func setup(sim,design: Dictionary,chunks,original: MeshInstance3D=null) -> void:
 	ship = sim
 	var layouts: Array = JSON.parse_string(ship.wall_skin_layout())
+	if layouts.is_empty() and original and original.mesh:
+		layouts=PlainPanel.layout(ship,design)
 	if layouts.is_empty():
 		return
 	var profiles := {}
@@ -102,7 +105,10 @@ func setup(sim,design: Dictionary,chunks,original: MeshInstance3D=null) -> void:
 			var mat := base.duplicate() as ShaderMaterial
 			var node := _attach(root,leaf,mat)
 			doors.append({"panel":int(door.panel),"node":node,"frame":door.frame,"mat":mat})
-		_attach(root,braces,base)
+		if braces.count>0:
+			_attach(root,braces,base)
+		if w.slot<0:
+			w.weights=PlainPanel.shape(w)
 		sheets.append({"slot":int(w.slot),"image":buffer,"texture":texture,"doors":doors,"root":root,"layout":w,"contacts":[],"contact_tick":-1,"data":PackedFloat32Array()})
 	if original and original.mesh and not sheets.is_empty():
 		# Все прочие стены остаются в неподвижной сетке и в её коллизии.
@@ -126,12 +132,15 @@ func refresh(interval:=1) -> void:
 	if sheets.is_empty():
 		return
 	var tick: int = ship.tick()
+	# После одиночного шага на паузе следующего кадра расчёта может не быть.
+	if not ship.is_inside_tree() or not ship.can_process():
+		interval = 1
 	if tick>=last and last>=0 and tick-last<interval:
 		return
 	last = tick
 	for sheet in sheets:
 		var image: Image = sheet.image
-		var data: PackedFloat32Array = ship.wall_skin_pixels(sheet.slot)
+		var data: PackedFloat32Array = PlainPanel.pixels(sheet.layout,ship.panel_sample(0)) if sheet.slot<0 else ship.wall_skin_pixels(sheet.slot)
 		if data.size()!=image.get_width()*image.get_height()*2:
 			continue
 		sheet.data = data

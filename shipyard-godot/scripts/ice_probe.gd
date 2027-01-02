@@ -81,6 +81,10 @@ func refresh(ship, afloat: bool) -> void:
 func _reserve(ship,state: Dictionary) -> void:
 	report.text+="\nПотеря объёма под водой · %.1f л" % (state.lost_m3*1000.)
 	report.tooltip_text+="\nПоказан объём подводной вмятины при текущей посадке. Вода в трюме учитывается отдельно."
+	if state.get("peak_lock_pa",0.)>0.:
+		report.text+="\nПодпор воды · %.2f кПа" % (state.lock_pa*.001)
+		report.text+="\nПик подпора · %.2f кПа" % (state.peak_lock_pa*.001)
+		report.tooltip_text+="\nДобавочное давление запертой воды. Показаны максимум по помещениям на шаге и пик за рейс."
 	if state.get("capacity_loss_m3",0.)>0.:
 		report.text+="\nПотеря вместимости · %.1f л" % (state.capacity_loss_m3*1000.)
 		report.text+="\nПодъём воды при ровной посадке · %.2f мм" % (state.level_rise_m*1000.)

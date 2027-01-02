@@ -73,7 +73,7 @@ impl FloodingNetwork {
             Port::Sea => self.sea_level,
             Port::Compartment(i) => {
                 let c = &self.compartments[i];
-                c.level() + c.air_head(self.is_vented(i), self.rho)
+                c.level() + self.inner_head(i)
             }
         }
     }

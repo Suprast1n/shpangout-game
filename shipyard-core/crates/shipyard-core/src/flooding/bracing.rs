@@ -363,5 +363,11 @@ impl Bracing {
     }
 }
 
+impl Bracing {
+    pub(super) fn moves_volume(&self, panel: usize) -> bool {
+        self.coupled && self.walls.iter().any(|w| w.panels.contains(&panel))
+    }
+}
+
 #[cfg(test)]
 mod tests;

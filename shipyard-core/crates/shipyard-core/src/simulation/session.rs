@@ -19,6 +19,8 @@ pub struct WorldRecipe {
     pub coupled_skin: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skin_storage: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub water_lock: bool,
     // Старые файлы испытаний, где этого поля нет, сохраняют прежнюю динамику.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hull_resistance: bool,

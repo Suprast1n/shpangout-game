@@ -287,7 +287,7 @@ impl FloodingNetwork {
             let head = |i: usize| {
                 let c = &self.compartments[i];
                 let depth = |at| self.level_at(i, at) - self.up.dot(&at);
-                c.air_head(self.is_vented(i), self.rho)
+                self.inner_head(i)
                     + if c.water > 0. {
                         wet_mean(depth(lo), depth(hi))
                     } else {

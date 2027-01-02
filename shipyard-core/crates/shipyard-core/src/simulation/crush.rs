@@ -131,6 +131,7 @@ impl ShellDamage {
         e: &mut ImpactEvent,
         m: &mut ImpactMaterials,
         base: f64,
+        liquid: Option<(&FloodingNetwork, f64)>,
     ) -> bool {
         let energy = e.normal_energy();
         if energy <= 0. || !energy.is_finite() {
@@ -197,12 +198,58 @@ impl ShellDamage {
         let linear = force + 2. * membrane * prior;
         let capacity = (limit - prior) * (linear + membrane * (limit - prior));
         let used = work.min(capacity);
-        e.mass_kg *= (work - capacity).max(0.) / energy;
+        let mut resistance = capacity;
         if used > 0. {
             d.depth = 2. * used / (linear + (linear * linear + 4. * membrane * used).sqrt());
+            if let Some((net, dt)) = liquid {
+                // На верхней границе полагаем, что вся энергия ушла в сталь.
+                // Та же квадратура, что у плавучести, даёт ход каждой полосы.
+                if net
+                    .compartments
+                    .iter()
+                    .any(|c| c.water > 0. && c.free_volume() < 4. * radius * radius * d.depth)
+                {
+                    let swept = |dents| {
+                        super::dent_volume::Swept::build(
+                            h,
+                            &Self {
+                                dents,
+                                ..Self::default()
+                            },
+                        )
+                    };
+                    let trial = swept(vec![d]);
+                    let queued = swept(
+                        self.pending
+                            .iter()
+                            .filter(|(at, _)| *at <= e.timestamp_s)
+                            .map(|(_, d)| *d)
+                            .collect(),
+                    );
+                    let fluid = net.lock_work(trial.strips(), queued.strips(), dt);
+                    let cost = fluid(1.);
+                    if cost > 0. {
+                        resistance += cost;
+                        if work < resistance {
+                            let (mut lo, mut hi) = (0., 1.);
+                            for _ in 0..42 {
+                                let f = 0.5 * (lo + hi);
+                                let z = f * d.depth;
+                                if z * (linear + membrane * z) + fluid(f) <= work {
+                                    lo = f;
+                                } else {
+                                    hi = f;
+                                }
+                            }
+                            d.depth *= lo;
+                        }
+                    }
+                }
+            }
             d.rib_depth = peak * d.depth;
             self.pending.push((e.timestamp_s, d));
         }
+        e.mass_kg *= (work - resistance).max(0.) / energy;
         true
     }
 
@@ -719,5 +766,118 @@ mod tests {
         assert_eq!(net.openings.len(), 2);
         assert!(net.compartments.iter().all(|c| c.water > 0.));
         assert_eq!(net.openings[0].area, 0.0002);
+    }
+
+    fn locked_hit(v: f64, outlet: f64, old: bool) -> ShipWorld {
+        let mut w = world();
+        w.water_lock = !old;
+        let n = w.flooding.as_mut().unwrap();
+        n.compartments[0].water = v;
+        if outlet > 0. {
+            n.add_opening(Opening::new(
+                "Сброс",
+                Port::Compartment(0),
+                Port::Sea,
+                outlet,
+                0.5,
+                OpeningKind::Valve,
+            ));
+        }
+        let mut e = hit();
+        e.position.x = -1.;
+        assert!(w.queue_impact(e).unwrap().breaches.is_empty());
+        w.tick_damage(1. / 120.);
+        w
+    }
+
+    #[test]
+    fn flooded_hold_resists_the_plate_without_changing_the_weight_of_water() {
+        let dry = locked_hit(0., 0., false);
+        let wet = locked_hit(8., 0., false);
+        let old = locked_hit(8., 0., true);
+        assert_eq!(dry.shell_damage.dents, old.shell_damage.dents);
+        assert_eq!(
+            dry.shell_damage.dents,
+            locked_hit(7., 0., false).shell_damage.dents
+        );
+        assert!(wet.shell_damage.dents[0].depth < dry.shell_damage.dents[0].depth);
+        let n = wet.flooding.unwrap();
+        assert_eq!(n.total_water(), 8.);
+        assert_eq!(n.lock_pa(1), 0.);
+        let swept = std::f64::consts::PI * 0.25 * wet.shell_damage.dents[0].depth / 3.;
+        assert!((n.lock_pa(0) - 2.2e9 * swept / 8.).abs() < 40.);
+        assert_eq!(old.flooding.unwrap().lock_report(), (0., 0.));
+    }
+
+    #[test]
+    fn limited_relief_transfers_real_water_and_releases_the_pressure() {
+        let closed = locked_hit(8., 0., false);
+        let mut vent = locked_hit(8., 0.002, false);
+        let wide = locked_hit(8., 0.1, false);
+        let peak = |w: &ShipWorld| w.flooding.as_ref().unwrap().lock_report().1;
+        assert!(peak(&closed) > peak(&vent) && peak(&vent) > peak(&wide));
+        assert!(closed.shell_damage.dents[0].depth < vent.shell_damage.dents[0].depth);
+        assert!(vent.shell_damage.dents[0].depth < wide.shell_damage.dents[0].depth);
+        let n = vent.flooding.as_ref().unwrap();
+        assert!(n.openings[0].moved > 0.);
+        assert!((8. - n.total_water() - n.openings[0].moved / 120.).abs() < 1e-12);
+        for _ in 0..160 {
+            vent.tick_damage(1. / 120.);
+            assert!(vent.flooding.as_ref().unwrap().balance.residual().abs() < 1e-10);
+        }
+        let n = vent.flooding.unwrap();
+        assert_eq!(n.lock_report().0, 0.);
+        assert!(n.shell_storage().0 > 0.);
+    }
+
+    #[test]
+    fn only_live_pins_on_the_loaded_room_share_the_strip_reaction() {
+        let mut w = world();
+        for key in [15, 37] {
+            w.hull.rivets.insert(
+                key,
+                crate::geometry::Rivets {
+                    diameter_mm: 20,
+                    pitch_mm: 240,
+                    rows: 2,
+                    strap_mm: 10,
+                    v: 0.5,
+                    spots: vec![],
+                },
+            );
+        }
+        let mut joints = w.hull.rivet_layout().unwrap();
+        for j in &mut joints {
+            j.prepare_grips(&w.hull);
+        }
+        let wet = locked_hit(8., 0., false);
+        let n = wet.flooding.as_ref().unwrap();
+        let g = joints[0].grips.as_mut().unwrap();
+        g.pins[0].cut = true;
+        g.remaining -= 1;
+        super::super::slits::lock_load(&mut joints, n);
+        let j = &joints[0];
+        let g = j.grips.as_ref().unwrap();
+        let load = n.lock_pa(0) * j.width;
+        assert!(load > 0.);
+        assert_eq!(g.pins[0].peel_n, 0.);
+        assert!((g.pins[g.columns].peel_n - load / g.columns as f64).abs() < 1e-8);
+        assert!((g.pins.iter().map(|p| p.peel_n).sum::<f64>() - load).abs() < 1e-8);
+        assert!(joints[1]
+            .grips
+            .as_ref()
+            .unwrap()
+            .pins
+            .iter()
+            .all(|p| p.peel_n == 0.));
+        let dry = locked_hit(0., 0., false);
+        super::super::slits::lock_load(&mut joints, dry.flooding.as_ref().unwrap());
+        assert!(joints[0]
+            .grips
+            .as_ref()
+            .unwrap()
+            .pins
+            .iter()
+            .all(|p| p.peel_n == 0.));
     }
 }

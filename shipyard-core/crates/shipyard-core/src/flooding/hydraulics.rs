@@ -85,7 +85,7 @@ impl FloodingNetwork {
                 } else {
                     (self.level_at(i, at) - sill).max(0.)
                 };
-                (depth, c.air_head(self.is_vented(i), self.rho))
+                (depth, self.inner_head(i))
             }
         }
     }

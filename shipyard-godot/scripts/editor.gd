@@ -49,6 +49,7 @@ const LINER_LESSON := "Учебный лайнер с чертежом"
 const LEGACY_LINER_LESSON := "Лайнер · по чертежу"
 const LINER_SECTION := 48
 var liner_guide := preload("res://scripts/liner_lesson.gd").new()
+const LOCK_SAMPLE := "Подпор воды · закрытый трюм"
 const STORAGE_SAMPLE := "Смятие днища · два трюма"
 const RIB_SAMPLE := "Излом шпангоута · днище"
 const RIVET_SAMPLE := "Клёпка · проба шва"
@@ -57,7 +58,7 @@ const BILGE_SAMPLE := "Ладога · осушение"
 const STEAM_SAMPLE := "Ладога · паровая проба"
 const SAMPLE := "Ладога · 48 м"
 var yard := preload("res://scripts/bench/yard.gd").new()
-const BUILDS := {STORAGE_SAMPLE:"rivet_seam",RIB_SAMPLE:"rivet_seam",RIVET_SAMPLE:"rivet_seam",STEAM_SAMPLE:"steam_trial",BILGE_SAMPLE:"bilge_trial",MAIN_SAMPLE:"bilge_main",SAMPLE:"ladoga","Грузовой пароход · 136 м":"cargo_steamer","Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Палубы · проба":"deck_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors", LINER_LESSON:"liner_lesson"}
+const BUILDS := {LOCK_SAMPLE:"rivet_seam",STORAGE_SAMPLE:"rivet_seam",RIB_SAMPLE:"rivet_seam",RIVET_SAMPLE:"rivet_seam",STEAM_SAMPLE:"steam_trial",BILGE_SAMPLE:"bilge_trial",MAIN_SAMPLE:"bilge_main",SAMPLE:"ladoga","Грузовой пароход · 136 м":"cargo_steamer","Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Палубы · проба":"deck_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors", LINER_LESSON:"liner_lesson"}
 var plan := preload("res://scripts/interior_plan.gd").new()
 var hull_controls: Array[Control] = []
 const UNDO_CAP := 100
@@ -178,7 +179,7 @@ func _build_ui() -> void:
 	_preset_menu.hide()
 	var fresh:=MenuButton.new()
 	fresh.text="Создать  ▾"
-	var samples := ["Пустой стапель", SAMPLE, STEAM_SAMPLE, BILGE_SAMPLE, MAIN_SAMPLE, RIVET_SAMPLE, RIB_SAMPLE, STORAGE_SAMPLE]
+	var samples := ["Пустой стапель", SAMPLE, STEAM_SAMPLE, BILGE_SAMPLE, MAIN_SAMPLE, RIVET_SAMPLE, RIB_SAMPLE, STORAGE_SAMPLE, LOCK_SAMPLE]
 	for title in samples:
 		fresh.get_popup().add_item(title)
 	fresh.get_popup().id_pressed.connect(func(i): _replace_project(samples[i]))
@@ -226,6 +227,7 @@ func _build_ui() -> void:
 	file_menu.get_popup().add_item("Проба 60 с",2)
 	file_menu.get_popup().add_item("Спуск со стапеля…",4)
 	file_menu.get_popup().add_item("Свободный выход с верфи…",10)
+	file_menu.get_popup().add_item("Рейс с водой в трюме…",11)
 	file_menu.get_popup().add_item("Портовая проба…",5)
 	file_menu.get_popup().add_item("Штормовая проба…",6)
 	file_menu.get_popup().add_item("Проход через мелководье…",7)
@@ -528,6 +530,25 @@ func _project_action(id: int) -> void:
 			_open_storm_comparison()
 		10:
 			handoff_to_simulation(false,true,false,false,false,true)
+		11:
+			_open_hold_trial()
+
+func _open_hold_trial() -> void:
+	_refresh_timer.stop()
+	refresh_panel()
+	if canonical.is_empty() or not ship.load_design(canonical) or not ship.attach_build() or not ship.has_flooding():
+		_status.text="Для пробы нужен корпус с помещениями."
+		return
+	var dialog:=preload("res://scripts/bench/hold_trial.gd").new()
+	dialog.name="HoldTrial"
+	add_child(dialog)
+	if not dialog.populate(ship):
+		_status.text="В корпусе нет доступных трюмов."
+		dialog.queue_free()
+		return
+	dialog.chosen.connect(func(i: int,v: float,full: bool):
+		handoff_to_simulation(false,true,false,false,false,true,{"room":i,"water":v,"full":full}))
+	dialog.popup_centered()
 
 func _open_storm_comparison() -> void:
 	if canonical.is_empty() or refresh_panel().is_empty():
@@ -734,10 +755,15 @@ func load_preset(name: String) -> bool:
 	if ship == null:
 		return false
 	var pj: String = FileAccess.get_file_as_string("res://blueprints/%s.json" % BUILDS[name]) if name in BUILDS else ship.preset_json(name)
-	if name==STORAGE_SAMPLE:
-		pj=ship.edit_blueprint(pj.replace(RIVET_SAMPLE,STORAGE_SAMPLE),JSON.stringify({
-			"kind":"place","part":{"kind":"wall","a":[0.,-2.5,.55],"b":[0.,2.5,3.05],
-			"material":"steel","gauge_mm":12}}))
+	if name in [STORAGE_SAMPLE,LOCK_SAMPLE]:
+		var closed:=name==LOCK_SAMPLE
+		pj=ship.edit_blueprint(pj.replace(RIVET_SAMPLE,name),JSON.stringify({
+			"kind":"place","fit":closed,"part":{"kind":"wall","a":[0.,-2.5,.55],
+			"b":[0.,2.5,3.04 if closed else 3.05],"material":"steel","gauge_mm":40 if closed else 12}}))
+		if closed:
+			pj=ship.edit_blueprint(pj,JSON.stringify({"kind":"deck_set","index":0,"deck":{
+				"name":"Верхняя палуба","x":[-6.,6.],"width":5.,"edge_z":[3.05,3.05,3.05],
+				"camber":0.,"thickness":.01,"straight":true,"follow_hull":true}}))
 	if name==RIB_SAMPLE:
 		# Два обычных листа по разные стороны рамы. Все параметры
 		# видны на верфи и могут меняться до спуска.
@@ -768,6 +794,9 @@ func load_preset(name: String) -> bool:
 	if name=="Грузовой пароход · 136 м":
 		_set_mode(4)
 		_status.text="Грузовой пароход: корпус и палубные детали можно править."
+	if name==LOCK_SAMPLE:
+		_set_mode(4)
+		_status.text="Проект → Рейс с водой в трюме → №1 → До потолка. После спуска F7 → Удар льдом · 25 кДж → −1,50 −0,75."
 	if name==STORAGE_SAMPLE:
 		_set_mode(4)
 		_status.text="В рейсе F4 → №1 → 600 см² → Пробить → Заделать. После ремонта F7 → Удар льдом · 25 кДж → −1,50 −0,75."
@@ -1311,7 +1340,7 @@ func run_probe(seconds: float) -> Dictionary:
 
 
 ## Передача чертежа в greybox-сцену: проектная масса/KG + канонический JSON.
-func handoff_to_simulation(walk := false, slipway := false, port := false, storm := false, shoal := false, free_sail := false) -> void:
+func handoff_to_simulation(walk := false, slipway := false, port := false, storm := false, shoal := false, free_sail := false, initial_water := {}) -> void:
 	_refresh_timer.stop()
 	refresh_panel()
 	if canonical == "" or design.is_empty():
@@ -1324,6 +1353,7 @@ func handoff_to_simulation(walk := false, slipway := false, port := false, storm
 	var side_image := profile_underlay.snapshot()
 	var result := TrialSession.launch(canonical, walk,deck_panel.index if not deck_panel.applying_new else -1,slipway,port,storm,shoal,free_sail)
 	if result == OK:
+		TrialSession.initial_water=initial_water
 		TrialSession.section_image=image
 		TrialSession.profile_image=side_image
 		TrialSession.storm_reference=storm_reference.duplicate(true)

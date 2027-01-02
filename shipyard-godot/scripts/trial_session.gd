@@ -13,6 +13,7 @@ var blueprint := ""
 var pending := ""
 var mode := "sandbox"
 var notice := ""
+var initial_water := {}
 var start_onboard := false
 var start_slipway := false
 var free_sail := false
@@ -33,6 +34,7 @@ func reset() -> void:
 	blueprint = ""
 	pending = ""
 	mode = "sandbox"
+	initial_water={}
 	start_onboard = false
 	start_slipway = false
 	free_sail = false
@@ -65,6 +67,7 @@ func launch(json: String, walk := false, deck := -1, slipway := false, port := f
 		storm_reference.clear()
 		blueprint = json
 		mode = "editor"
+		initial_water={}
 		start_onboard = walk
 		free_sail = roam
 		free_launch_pose = Transform3D.IDENTITY

@@ -309,6 +309,70 @@ pub(super) fn check(add: &mut impl FnMut(&'static str, &str, &'static str, f64, 
     let mut wet = crush.clone();
     let mut rib = crush.clone();
     let pressure_point = Vec3::new(0., 1., 0.5);
+    // В обратной задаче задаём давление. Борт плоский, объём вмятины
+    // известен аналитически, при наличии клапана интегрируем p dV.
+    for (area, p) in [(0., 750_000.0_f64), (0.005, 300_000.)] {
+        let compliance = 16. / 2.2e9;
+        let release = 0.62 * area * (2. * p / RHO_SEAWATER).sqrt() / 120.;
+        let change = compliance * p + release;
+        let depth = change * 3. / (PI * 0.25);
+        let fluid = p * (0.5 * compliance * p + release / 3.);
+        let mut locked = crush.clone();
+        let n = locked.flooding.as_mut().unwrap();
+        n.spatial = true;
+        n.compartments[0].water = 16.;
+        if area > 0. {
+            n.add_opening(
+                Opening::new(
+                    "Сброс",
+                    Port::Compartment(0),
+                    Port::Sea,
+                    area,
+                    0.5,
+                    OpeningKind::Valve,
+                )
+                .with_cd(0.62),
+            );
+        }
+        let event = ImpactEvent {
+            position: pressure_point,
+            mass_kg: (work(depth) + fluid) / 50.,
+            ..press
+        };
+        locked.queue_impact(event).unwrap();
+        locked.tick_damage(1. / 120.);
+        let n = locked.flooding.as_ref().unwrap();
+        let group = if area > 0. {
+            "Выпуск"
+        } else {
+            "Подпор"
+        };
+        add(
+            group,
+            "Остаточный ход",
+            "м",
+            locked.shell_damage.dents[0].depth,
+            depth,
+            3e-6,
+        );
+        add(group, "Противодавление", "Па", n.lock_report().1, p, 40.);
+        add(
+            group,
+            "Работа против воды",
+            "Дж",
+            event.normal_energy() - work(locked.shell_damage.dents[0].depth),
+            fluid,
+            0.15,
+        );
+        add(
+            group,
+            "Водный баланс",
+            "м³",
+            n.balance.residual(),
+            0.,
+            1e-12,
+        );
+    }
     wet.queue_impact(ImpactEvent {
         position: pressure_point,
         ..press

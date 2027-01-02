@@ -164,3 +164,63 @@ fn replacing_the_sweep_clears_the_previous_footprint() {
     assert_eq!(n.shell_storage(), (0., 0.));
     assert_eq!(n.total_water(), 8.);
 }
+
+#[test]
+fn compression_uses_only_the_excess_and_transmits_it_to_the_partition() {
+    let mut n = tanks();
+    n.compartments[0].water = 7.999;
+    let mut seam = Opening::new(
+        "Шов",
+        Port::Compartment(0),
+        Port::Compartment(1),
+        0.016,
+        0.004,
+        OpeningKind::BulkheadRupture,
+    )
+    .closed();
+    seam.span = 0.008;
+    seam.xy = Some([0., 0.]);
+    seam.patch_factor = 0.;
+    let k = n.add_opening(seam);
+    n.panels.push(SteelPanel::new(k, None, 0, 2., 0.5, 0.04));
+    let strip = (Vec3::new(-1., 0., 0.), Vec3::z() * 0.02, 0.0011);
+    let volume = 0.0001;
+    let expected =
+        volume / (7.999 / 2.2e9 + 4. * 0.5_f64.powi(4) / (60. * 210e9 * 0.04_f64.powi(3)));
+    let work = n.lock_work([strip].into_iter(), std::iter::empty(), DT);
+    assert_eq!(work(0.9), 0.);
+    assert!((work(1.) - 0.5 * volume * expected).abs() < 1e-8);
+    n.displace_shell([strip].into_iter());
+    n.prepare_lock(DT);
+    n.step(DT);
+    assert!((n.panels[0].pressure_pa - n.rho * GRAVITY - expected).abs() < 1e-4);
+    assert_eq!(n.total_water(), 7.999);
+    assert_eq!(n.compartments[1].water, 0.);
+}
+
+#[test]
+fn open_top_and_wet_deck_cannot_hold_an_excess_pressure() {
+    let mut n = tanks();
+    n.compartments[0].water = 8.;
+    n.compartments[1].water = 8.;
+    n.compartments[1].weather_deck = true;
+    n.add_opening(Opening::new(
+        "Борт",
+        Port::Compartment(0),
+        Port::Sea,
+        1.,
+        2.,
+        OpeningKind::Gunwale,
+    ));
+    let strips = [
+        (Vec3::new(-1., 0., 0.), Vec3::z() * 0.1, 0.01),
+        (Vec3::new(1., 0., 0.), Vec3::z() * 0.1, 0.01),
+    ];
+    assert_eq!(
+        n.lock_work(strips.into_iter(), std::iter::empty(), DT)(1.),
+        0.
+    );
+    n.displace_shell(strips.into_iter());
+    n.prepare_lock(DT);
+    assert_eq!(n.lock_report(), (0., 0.));
+}

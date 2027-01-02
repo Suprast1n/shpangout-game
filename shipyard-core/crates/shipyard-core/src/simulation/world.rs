@@ -184,6 +184,8 @@ pub struct ShipWorld {
     pub coupled_skin: bool,
     /// Влияние деформации обшивки на вместимость трюма в новых рейсах.
     pub skin_storage: bool,
+    /// Работа против запертой воды и передача давления на конструкцию.
+    pub water_lock: bool,
     pub shell_damage: super::ShellDamage,
     /// Параметры поля осколков для попаданий.
     pub impact_field: ImpactField,
@@ -333,6 +335,7 @@ impl ShipWorld {
             plastic_skin: true,
             coupled_skin: true,
             skin_storage: true,
+            water_lock: true,
             shell_damage: super::ShellDamage::default(),
             impact_field: ImpactField::default(),
             impact_materials: ImpactMaterials::default(),
@@ -470,6 +473,7 @@ impl ShipWorld {
             plastic_skin: true,
             coupled_skin: true,
             skin_storage: true,
+            water_lock: true,
             shell_damage: super::ShellDamage::default(),
             impact_field: ImpactField::default(),
             impact_materials: ImpactMaterials::default(),
@@ -699,6 +703,7 @@ impl ShipWorld {
             .and_then(|st| super::joints::shield(&mut st.joints, &mut event, &mut materials));
         let plate = self.plastic_skin && self.shell_damage.absorb(
             &self.hull, &mut event, &mut materials, self.impact_materials.hull_thickness_m,
+            (self.water_lock && self.skin_storage && self.coupled_skin).then_some((net,self.clock.dt)),
         );
         let outcome = if on_joint.is_some() || plate {
             crate::flooding::compute_local_impact(
@@ -1065,12 +1070,18 @@ impl ShipWorld {
             if net.spatial {
                 net.sample_sea(self.body.up_in_body(), wave);
             }
+            if self.water_lock {
+                net.prepare_lock(dt);
+            }
             let torn = self.shell_damage.load_plates(net, dt, wave);
             if let Some(st) = &mut self.structure {
                 if torn {
                     super::slits::retrim(&mut st.joints, net);
                 }
                 super::slits::pressure(&mut st.joints, net);
+                if self.water_lock && net.lock_report().1 > 0. {
+                    super::slits::lock_load(&mut st.joints, net);
+                }
             }
             // 3. Резерв пара по текущему давлению. Списываем только фактическую откачку.
             if let Some(plant) = &mut self.steam {

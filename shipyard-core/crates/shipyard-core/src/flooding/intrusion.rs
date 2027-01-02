@@ -5,6 +5,7 @@ use super::{
     Compartment, FloodingNetwork, Vec3,
 };
 use std::collections::BTreeMap;
+mod lock;
 
 pub(super) type Changes = BTreeMap<usize, Box<[Change; N]>>;
 
@@ -24,6 +25,9 @@ pub(super) struct Intrusion {
     pub target: Footprint,
     pub applied: Footprint,
     pub waiting: bool,
+    springs: BTreeMap<usize, lock::Spring>,
+    load_pa: f64,
+    peak_pa: f64,
 }
 
 fn loss(data: &[Change; N]) -> f64 {
@@ -216,6 +220,10 @@ impl FloodingNetwork {
     }
 
     pub(crate) fn hash_intrusion(&self, mut mix: impl FnMut(u64)) {
+        if self.intrusion.peak_pa > 0. {
+            mix(self.intrusion.peak_pa.to_bits());
+            mix(self.intrusion.load_pa.to_bits());
+        }
         let applied = &self.intrusion.applied;
         for (&i, bands) in applied
             .rooms
