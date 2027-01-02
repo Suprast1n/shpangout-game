@@ -299,6 +299,7 @@ impl ShipSim {
             breakup: false,
             progressive_rivets: true,
             plastic_skin: true,
+            coupled_skin: true,
             hull_resistance,
             dynamic_resistance: hull_resistance,
             distributed_resistance: hull_resistance,
@@ -663,6 +664,33 @@ impl ShipSim {
         ][..])
     }
 
+    /// Текущая потеря погружённого объёма, участки рам, пролёты и их перегрузка.
+    #[func]
+    fn crush_report(&self) -> GString {
+        let Some(w) = &self.world else {return "{}".into()};
+        if !w.coupled_skin {return "{}".into();}
+        let d = &w.shell_damage;
+        let plates: Vec<_> = d.plates.iter().map(|p| serde_json::json!({
+            "x": p.point.x, "span": p.span, "t": p.gauge, "load": p.pressure,
+            "limit": p.limit_pa(), "damage": p.damage, "opening":p.opening
+        })).collect();
+        GString::from(serde_json::json!({
+            "lost_m3": w.dent_volume(), "broken":d.breaks.len(), "plates":plates
+        }).to_string().as_str())
+    }
+
+    #[func]
+    fn rib_breaks(&self) -> PackedVector4Array {
+        let mut data = PackedVector4Array::new();
+        if let Some(w) = &self.world {
+            for b in &w.shell_damage.breaks {
+                let p=b.point;
+                data.push(Vector4::new(p.x as f32,p.z as f32,-p.y as f32,b.radius as f32));
+            }
+        }
+        data
+    }
+
     /// Индексы фактически срезанных стержней по листам, без пересылки всего чертежа.
     #[func]
     fn rivet_cuts(&self) -> PackedInt32Array {
@@ -736,9 +764,19 @@ impl ShipSim {
     fn rivet_slits(&self) -> PackedVector4Array {
         let mut data = PackedVector4Array::new();
         let Some(w) = &self.world else { return data };
-        let (Some(st), Some(net)) = (&w.structure, &w.flooding) else {
-            return data;
-        };
+        let Some(net) = &w.flooding else {return data};
+        // Щель в пролёте использует ту же маску, струю и пластырь, что кромка.
+        for plate in &w.shell_damage.plates {
+            if !plate.torn {continue;}
+            let Some(k) = plate.opening else {continue};
+            let Some(o) = net.openings.get(k) else {continue};
+            let arm = plate.tangent * (0.5 * o.slit_length);
+            let half = (0.5 * o.effective_area() / o.slit_length) as f32;
+            for (p,value) in [(plate.point-arm,half),(plate.point+arm,k as f32)] {
+                data.push(Vector4::new(p.x as f32,p.z as f32,-p.y as f32,value));
+            }
+        }
+        let Some(st) = &w.structure else {return data};
         for g in st.joints.iter().filter_map(|j| j.grips.as_ref()) {
             if g.remaining == g.pins.len() {
                 continue;
@@ -3851,6 +3889,7 @@ impl ShipSim {
         }
         // Старые ленты записаны со срывом группы целиком.
         world.plastic_skin = r.plastic_skin;
+        world.coupled_skin = r.coupled_skin;
         if !r.progressive_rivets {
             if let Some(st) = &mut world.structure {
                 for j in &mut st.joints { j.grips = None; }

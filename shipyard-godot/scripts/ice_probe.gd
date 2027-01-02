@@ -5,6 +5,10 @@ var energy := OptionButton.new()
 var report := Label.new()
 var notice := Label.new()
 var last_tick := -1
+var repeat_hit := Button.new()
+var bottom := LineEdit.new()
+var _last_point: Array=[]
+var _hit_tick := -1
 
 func _init() -> void:
 	var line := HBoxContainer.new()
@@ -18,6 +22,15 @@ func _init() -> void:
 		energy.add_item("%d кДж" % kj,kj)
 	energy.select(1)
 	line.add_child(energy)
+	repeat_hit.text="Повторить"
+	repeat_hit.tooltip_text="Ударить с выбранной энергией по той же точке листа, даже если борт сместился."
+	repeat_hit.hide()
+	line.add_child(repeat_hit)
+	bottom.placeholder_text="Снизу · X Y в метрах + Enter"
+	bottom.tooltip_text="Координаты в системе судна через пробел. X растёт к носу, Y — к правому борту. Enter наносит удар по днищу снизу."
+	bottom.expand_to_text_length=false
+	bottom.hide()
+	add_child(bottom)
 	for label in [report,notice]:
 		label.add_theme_font_size_override("font_size",14)
 		label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
@@ -27,6 +40,7 @@ func _init() -> void:
 	notice.hide()
 	aim.toggled.connect(func(active):
 		notice.text="ЛКМ по стальному листу · Esc отмена"
+		bottom.visible=active
 		notice.visible=active)
 
 func refresh(ship, afloat: bool) -> void:
@@ -39,6 +53,10 @@ func refresh(ship, afloat: bool) -> void:
 	if last_tick!=ship.tick():
 		last_tick=-1
 	aim.disabled=not afloat or ship.is_broken() or last_tick>=0
+	if _hit_tick>ship.tick():
+		_last_point.clear()
+	repeat_hit.visible=not _last_point.is_empty()
+	repeat_hit.disabled=aim.disabled
 	if aim.disabled and aim.button_pressed:
 		aim.button_pressed=false
 	report.visible=stats[0]>0.
@@ -47,6 +65,29 @@ func refresh(ship, afloat: bool) -> void:
 		report.tooltip_text="Наибольший остаточный прогиб листа и шпангоута за рейс."
 		if stats[3]>0.:
 			report.text+="\nПерекос рамы двери · секций %d" % stats[3]
+
+		var state: Dictionary=JSON.parse_string(ship.crush_report())
+		if not state.is_empty():
+			_reserve(ship,state)
+
+func _reserve(ship,state: Dictionary) -> void:
+	report.text+="\nПотеря объёма под водой · %.1f л" % (state.lost_m3*1000.)
+	report.tooltip_text+="\nПоказан объём подводной вмятины при текущей посадке. Вода в трюме учитывается отдельно."
+	if state.broken==0:
+		return
+	report.text+="\nИзломов рам · %d" % int(state.broken)
+	var details:=PackedStringArray()
+	for plate in state.plates:
+		var result: String="%.1f / %.1f кПа" % [plate.load*.001,plate.limit*.001]
+		if plate.opening!=null:
+			var sample: PackedFloat64Array=ship.opening_sample(int(plate.opening))
+			result="пластырь" if sample.size()>1 and sample[1]==0. else "разрыв"
+		details.append("x %.2f м · %.1f мм · %s" % [plate.x,plate.t*1000.,result])
+	if not details.is_empty():
+		report.text+="\n"+"\n".join(details.slice(0,3))
+		if details.size()>3:
+			report.text+="\nЕщё %d · наведите курсор" % (details.size()-3)
+		report.tooltip_text+="\nСтанция, толщина, перепад давления и предел листа после потери опоры.\n"+"\n".join(details)
 
 func strike(game, screen: Vector2) -> void:
 	if aim.disabled or not aim.button_pressed:
@@ -59,16 +100,44 @@ func strike(game, screen: Vector2) -> void:
 	if picked.is_empty() or not game.ship.can_dent_skin(picked[0],picked[1]):
 		notice.text="Выберите целый стальной лист · Esc отмена"
 		return
+	_impact(game.ship,picked)
+
+func strike_bottom(text: String,game) -> void:
+	if aim.disabled or not aim.button_pressed or game.onboard.active:
+		return
+	var coords:=text.replace("−","-").replace(",",".").split(" ",false)
+	if coords.size()!=2 or not coords[0].is_valid_float() or not coords[1].is_valid_float():
+		notice.text="Два числа через пробел · X вдоль, Y поперёк"
+		return
+	var hull: MeshInstance3D=game.hull
+	var origin:=Vector3(float(coords[0]),hull.mesh.get_aabb().position.y-1.,-float(coords[1]))
+	if not origin.is_finite():
+		notice.text="Проверьте координаты днища"
+		return
+	var picked: Array=game.skin_form.pick(hull.mesh,origin,Vector3.UP)
+	if picked.is_empty() or not game.ship.can_dent_skin(picked[0],picked[1]):
+		notice.text="Под этой точкой нет стального днища"
+		return
+	_impact(game.ship,picked)
+
+func repeat_at_point(ship) -> void:
+	if not repeat_hit.disabled and not _last_point.is_empty():
+		_impact(ship,_last_point)
+
+func _impact(ship,picked: Array) -> void:
 	aim.button_pressed=false
 	notice.show()
 	var kj:=energy.get_selected_id()
-	if not game.ship.queue_impact(kj*20.,10.,picked[0],picked[1],"ice"):
-		notice.text=game.ship.last_error()
+	if not ship.queue_impact(kj*20.,10.,picked[0],picked[1],"ice"):
+		notice.text=ship.last_error()
 		return
-	last_tick=game.ship.tick()
+	_last_point=picked
+	last_tick=ship.tick()
+	_hit_tick=last_tick
 	aim.disabled=true
-	var data: Dictionary=JSON.parse_string(game.ship.last_impact_report())
-	notice.text="Удар %d кДж · без пробития" % kj
+	repeat_hit.disabled=true
+	var data: Dictionary=JSON.parse_string(ship.last_impact_report())
+	notice.text="Удар %d кДж · прямого пробоя нет" % kj
 	for hole in data.get("breaches",[]):
 		if hole.primary:
 			notice.text="Удар %d кДж · пробоина %.1f см²" % [kj,hole.area_m2*10000.]

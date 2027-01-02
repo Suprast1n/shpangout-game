@@ -304,6 +304,122 @@ pub(super) fn check(add: &mut impl FnMut(&'static str, &str, &'static str, f64, 
         mass_kg: work(0.04) / 50.,
         ..hit
     };
+    // Интеграл квадратичной по r² вмятины на плоском борту.
+    // ∫dA·d(r) = πR²d/3. Центр объёма отстоит от листа на 3d/10.
+    let mut wet = crush.clone();
+    let mut rib = crush.clone();
+    let pressure_point = Vec3::new(0., 1., 0.5);
+    wet.queue_impact(ImpactEvent {
+        position: pressure_point,
+        ..press
+    })
+    .unwrap();
+    wet.tick_damage(1. / 120.);
+    let lost = PI * 0.25 * 0.04 / 3.;
+    let (force, torque, hydro) = wet.buoyancy_force_torque();
+    add(
+        "Прогиб",
+        "Потеря погружённого объёма",
+        "м³",
+        wet.dent_volume(),
+        lost,
+        2e-5,
+    );
+    add(
+        "Прогиб",
+        "Плавучесть с вмятиной",
+        "Н",
+        force.z,
+        (8. - lost) * RHO_SEAWATER * GRAVITY,
+        0.2,
+    );
+    add(
+        "Прогиб",
+        "Кренящий момент",
+        "Н·м",
+        torque.x,
+        -lost * (1. - 0.3 * 0.04) * RHO_SEAWATER * GRAVITY,
+        0.2,
+    );
+    add(
+        "Прогиб",
+        "Смещение центра величины",
+        "м",
+        hydro.cb.y,
+        -lost * (1. - 0.3 * 0.04) / (8. - lost),
+        3e-6,
+    );
+    wet.water_level -= 0.5;
+    add(
+        "Прогиб",
+        "Ватерлиния через центр",
+        "м³",
+        wet.dent_volume(),
+        lost / 2.,
+        1e-5,
+    );
+    wet.water_level -= 0.5;
+    add(
+        "Прогиб",
+        "Вмятина над водой",
+        "м³",
+        wet.dent_volume(),
+        0.,
+        1e-12,
+    );
+    rib.queue_impact(ImpactEvent {
+        position: pressure_point,
+        mass_kg: work(0.08) / 50.,
+        ..press
+    })
+    .unwrap();
+    rib.tick_damage(1. / 120.);
+    add(
+        "Излом",
+        "Утрата одной опоры",
+        "шт",
+        rib.shell_damage.breaks.len() as f64,
+        1.,
+        0.,
+    );
+    add(
+        "Излом",
+        "Новый пролёт",
+        "м",
+        rib.shell_damage.plates[0].span,
+        2.,
+        1e-10,
+    );
+    add(
+        "Излом",
+        "Предел листа 10 мм",
+        "Па",
+        rib.shell_damage.plates[0].limit_pa(),
+        12500.,
+        1e-8,
+    );
+    // На высоте 0,5 м при осадке 3 м за 0,1 с действует напор 2,5 м.
+    rib.water_level += 2.;
+    rib.tick_damage(0.1);
+    add(
+        "Излом",
+        "Перегрузка за 0,1 с",
+        "доля",
+        rib.shell_damage.plates[0].damage,
+        0.2 * (2.5 * RHO_SEAWATER * GRAVITY / 12500. - 1.),
+        1e-8,
+    );
+    rib.tick_damage(0.5);
+    let net = rib.flooding.as_ref().unwrap();
+    let k = rib.shell_damage.plates[0].opening.unwrap();
+    add(
+        "Излом",
+        "Площадь щели в листе",
+        "м²",
+        net.openings[k].area,
+        0.2 * 0.0025,
+        1e-12,
+    );
     let mut strong = crush.clone();
     let mut quay = crush.clone();
     // Короб подходит торцом со скоростью 5 м/с, в контакте две точки.

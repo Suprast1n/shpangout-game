@@ -180,6 +180,8 @@ pub struct ShipWorld {
     pub flooding: Option<FloodingNetwork>,
     /// В старых повторах широкие удары сразу передавались в расчёт пробоя.
     pub plastic_skin: bool,
+    /// В старых повторах вмятины не меняли плавучесть и пролёты листов.
+    pub coupled_skin: bool,
     pub shell_damage: super::ShellDamage,
     /// Параметры поля осколков для попаданий.
     pub impact_field: ImpactField,
@@ -327,6 +329,7 @@ impl ShipWorld {
             last_hydro: st.hydro,
             flooding: None,
             plastic_skin: true,
+            coupled_skin: true,
             shell_damage: super::ShellDamage::default(),
             impact_field: ImpactField::default(),
             impact_materials: ImpactMaterials::default(),
@@ -462,6 +465,7 @@ impl ShipWorld {
             last_hydro: Hydrostatics::default(),
             flooding: None,
             plastic_skin: true,
+            coupled_skin: true,
             shell_damage: super::ShellDamage::default(),
             impact_field: ImpactField::default(),
             impact_materials: ImpactMaterials::default(),
@@ -527,6 +531,7 @@ impl ShipWorld {
             }
         };
         let t = self.clock.time();
+        self.reduce_beam(&mut beam.stations);
         self.shell_damage.weaken(&self.hull, &mut beam.stations);
         let mut new_ruptures: Vec<f64> = Vec::new();
         let mut holes = Vec::new();
@@ -974,7 +979,10 @@ impl ShipWorld {
             return;
         }
         if let Some(net) = &mut self.flooding {
-            self.shell_damage.apply(t, net);
+            if self.shell_damage.apply(t, net) && self.coupled_skin {
+                self.shell_damage.swept = super::dent_volume::Swept::build(&self.hull, &self.shell_damage);
+                self.shell_damage.rebuild_supports(&self.hull, net);
+            }
         }
         // 1. Отложенные пробоины, чьё время пришло.
         let mut opened: Vec<ScheduledBreach> = Vec::new();
@@ -1035,21 +1043,26 @@ impl ShipWorld {
             }
             // 2. Синхронизация уровня моря с осадкой.
             net.sea_level = draft;
+            let wave = |p: Vec3| {
+                let pos = origin + self.body.orientation.transform_vector(&p);
+                // В старых повторах статический профиль задан в координатах корпуса.
+                let x = if self.local_water.is_none() && self.wave_field.is_none() { p.x } else { pos.x };
+                let base = super::water::surface(&self.sea, self.wave_field.as_ref(),
+                    self.local_water.as_ref(), x, pos.y, t);
+                if let Some(route) = traffic {
+                    base + route.height(pos.x, pos.y, t)
+                } else {
+                    base
+                }
+            };
             if net.spatial {
-                net.sample_sea(self.body.up_in_body(), |p| {
-                    let pos = origin + self.body.orientation.transform_vector(&p);
-                    // В старых повторах статический профиль задан в координатах корпуса.
-                    let x = if self.local_water.is_none() && self.wave_field.is_none() { p.x } else { pos.x };
-                    let base = super::water::surface(&self.sea, self.wave_field.as_ref(),
-                        self.local_water.as_ref(), x, pos.y, t);
-                    if let Some(route) = traffic {
-                        base + route.height(pos.x, pos.y, t)
-                    } else {
-                        base
-                    }
-                });
+                net.sample_sea(self.body.up_in_body(), wave);
             }
+            let torn = self.shell_damage.load_plates(net, dt, wave);
             if let Some(st) = &mut self.structure {
+                if torn {
+                    super::slits::retrim(&mut st.joints, net);
+                }
                 super::slits::pressure(&mut st.joints, net);
             }
             // 3. Резерв пара по текущему давлению. Списываем только фактическую откачку.
@@ -1130,7 +1143,7 @@ impl ShipWorld {
         )
     }
 
-    fn station_surface(&self) -> (Vec<f64>, Option<Vec<f64>>) {
+    pub(super) fn station_surface(&self) -> (Vec<f64>, Option<Vec<f64>>) {
         let wake = self.near_traffic_wake();
         let field = self.wave_field.as_ref().filter(|_| {
             self.local_water.is_some() || wake.is_some() || self.flooding.as_ref().is_some_and(|n| n.spatial)
@@ -1180,11 +1193,12 @@ impl ShipWorld {
 
     fn hydrostatics_on(&self, levels: &[f64], slopes: Option<&[f64]>) -> Hydrostatics {
         let plane = self.plane_now();
-        crate::hydrostatics::sections_with_slopes(&self.hull, &plane, levels, slopes)
+        let hydro = crate::hydrostatics::sections_with_slopes(&self.hull, &plane, levels, slopes)
             .and_then(|sections| crate::hydrostatics::compute_from_sections(
                 &self.hull, &plane, sections, self.rule,
             ))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        self.reduce_hydro(hydro, levels, slopes)
     }
 
     /// Курс (yaw вокруг мировой Z), рад: направление корабельной оси +X в горизонтальной

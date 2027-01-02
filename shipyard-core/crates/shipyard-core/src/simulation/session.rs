@@ -15,6 +15,8 @@ pub struct WorldRecipe {
     pub progressive_rivets: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plastic_skin: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub coupled_skin: bool,
     // Старые файлы испытаний, где этого поля нет, сохраняют прежнюю динамику.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hull_resistance: bool,

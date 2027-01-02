@@ -18,6 +18,9 @@ var _edge_image: ImageTexture
 func bind_strap(material: ShaderMaterial) -> void:
 	_skins.append(material)
 
+func has_edges() -> bool:
+	return not _edges.is_empty()
+
 func update_edges(edges: PackedVector4Array) -> void:
 	if edges == _edges:
 		return

@@ -168,7 +168,7 @@ func refresh(force := false) -> void:
 		interval=1
 	if not force and tick-last_tick<interval and tick>=last_tick:
 		return
-	if breaches and trial.fasteners.count > 0:
+	if breaches and (trial.fasteners.count > 0 or not trial.skin_form.fractures.is_empty() or breaches.has_edges()):
 		breaches.update_edges(trial.skin_form.follow_edges(trial.ship.rivet_slits()))
 	if breaches and breaches.sync(trial.ship.side_breach_marks()):
 		last_tick=-1

@@ -1951,6 +1951,8 @@ func _build_strength_panel() -> void:
 	if skin_steel and not ship.skin_damage().is_empty():
 		ice_probe = preload("res://scripts/ice_probe.gd").new()
 		box.add_child(ice_probe)
+		ice_probe.bottom.text_submitted.connect(ice_probe.strike_bottom.bind(self))
+		ice_probe.repeat_hit.pressed.connect(ice_probe.repeat_at_point.bind(ship))
 		ice_probe.refresh(ship,not slipway or slipway.phase == Slipway.Phase.AFLOAT)
 		strength_panel.visibility_changed.connect(func():
 			if not strength_panel.visible:
@@ -2008,9 +2010,9 @@ func _update_strength() -> void:
 			n_crack += 1
 		elif d == "ruptured":
 			n_rup += 1
-	var txt := "Использование прочности: [color=%s]%.0f%%[/color]\n" % [color, u * 100.0]
+	var txt := "Общий изгиб · нагрузка [color=%s]%.0f%%[/color]\n" % [color, u * 100.0]
 	txt += "Критическая станция: x = %.2f м\n" % st.get("critical_x_m", 0.0)
-	txt += "Трещины: %d · Разрывы: %d\n" % [n_crack, n_rup]
+	txt += "В балке корпуса · трещин %d · разрывов %d\n" % [n_crack, n_rup]
 	if ship.is_broken():
 		txt += "[color=#FF8986]КОРПУС РАЗЛОМЛЕН: %d обломков[/color]\n" % ship.debris_count()
 	if fasteners.missing.is_empty() and not skin_form.field.is_empty():

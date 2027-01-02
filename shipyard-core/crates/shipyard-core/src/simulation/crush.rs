@@ -32,6 +32,9 @@ impl Dent {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShellDamage {
     pub dents: Vec<Dent>,
+    pub breaks: Vec<super::RibBreak>,
+    pub plates: Vec<super::UnsupportedPlate>,
+    pub(super) swept: super::dent_volume::Swept,
     pending: Vec<(f64, Dent)>,
     touching: bool,
     pub jammed: usize,
@@ -39,7 +42,7 @@ pub struct ShellDamage {
 
 // Поперечный разрез тех же треугольников, что у loft_skin.
 // Выделяем конкретную пару листов и шпангоутов, не выбираем по одному X.
-fn steel(h: &Hull, p: Vec3, normal: Vec3) -> Option<(Vec3, f64)> {
+pub(super) fn steel(h: &Hull, p: Vec3, normal: Vec3) -> Option<(Vec3, f64)> {
     if h.lofted_shell != Some(true) || h.frames.len() < 2 {
         return None;
     }
@@ -106,7 +109,7 @@ fn steel(h: &Hull, p: Vec3, normal: Vec3) -> Option<(Vec3, f64)> {
     found
 }
 
-fn stations(h: &Hull) -> Vec<f64> {
+pub(super) fn stations(h: &Hull) -> Vec<f64> {
     h.rib_stations()
         .ok()
         .filter(|v| !v.is_empty())
@@ -175,7 +178,11 @@ impl ShellDamage {
         let mut ribs = 0.;
         let mut peak = 0.0_f64;
         for x in stations(h) {
-            let w = d.weight(Vec3::new(x, p.y, p.z));
+            let foot = Vec3::new(x, p.y, p.z);
+            if self.missing(foot) {
+                continue;
+            }
+            let w = d.weight(foot);
             ribs += w;
             peak = peak.max(w);
         }
@@ -199,7 +206,7 @@ impl ShellDamage {
         true
     }
 
-    pub(super) fn apply(&mut self, t: f64, net: &mut FloodingNetwork) {
+    pub(super) fn apply(&mut self, t: f64, net: &mut FloodingNetwork) -> bool {
         let mut changed = false;
         self.pending.retain(|(at, d)| {
             if *at > t + 1e-12 {
@@ -219,7 +226,7 @@ impl ShellDamage {
             false
         });
         if !changed {
-            return;
+            return false;
         }
         for o in &mut net.openings {
             let (Some(xy), Some(seal)) = (o.xy, &mut o.door_seal) else {
@@ -260,6 +267,7 @@ impl ShellDamage {
             }
             seal.jam_m = seal.jam_m.max(jam);
         }
+        true
     }
 
     /// Приведённые пределы станции, каждый шаг от исходного материала.
@@ -281,6 +289,7 @@ impl ShellDamage {
         }
     }
     pub(super) fn hash_into(&self, mut mix: impl FnMut(u64)) {
+        self.hash_supports(&mut mix);
         if self.touching {
             mix(0x46454e444552);
         }
@@ -550,9 +559,7 @@ mod tests {
         assert!((j.landing() - Vec3::new(-1., 0.96 - 2. * fall, 0.)).norm() < 2e-6);
         assert_eq!(j.flow, 0.0008);
         let mesh = w.flood_mesh_vertices().unwrap();
-        let lip = mesh
-            .iter()
-            .filter(|v| v.uv[0] == 0. && v.uv[1] == 11.25);
+        let lip = mesh.iter().filter(|v| v.uv[0] == 0. && v.uv[1] == 11.25);
         let mut n = 0;
         for v in lip {
             n += 1;
@@ -584,14 +591,133 @@ mod tests {
         let mut old = w.clone();
         old.plastic_skin = false;
         let mut same = w.clone();
+        let mut uncoupled = w.clone();
+        uncoupled.coupled_skin = false;
+        let mut wet = false;
         for _ in 0..8 {
             w.step();
             same.step();
             old.step();
+            uncoupled.step();
             assert_eq!(w.state_hash(), same.state_hash());
-            assert_eq!(w.body.velocity, old.body.velocity);
+            // Само смятие не прикладывает второго импульса. Выделяем
+            // отдельно первый шаг с уменьшенной силой Архимеда.
+            assert_eq!(uncoupled.body.velocity, old.body.velocity);
+            if !wet {
+                assert_eq!(w.body.velocity.xy(), old.body.velocity.xy());
+                wet = w.dent_volume() > 0.;
+                if wet {
+                    assert!(w.body.velocity.z < old.body.velocity.z);
+                } else {
+                    assert_eq!(w.body.velocity.z, old.body.velocity.z);
+                }
+            }
         }
+        assert!(wet);
         assert_eq!(w.shell_damage.dents.len(), 1);
         assert!(old.shell_damage.dents.is_empty());
+    }
+    #[test]
+    fn dent_removes_only_wet_volume_and_its_moment_once() {
+        for rule in [IntegrationRule::Trapezoid, IntegrationRule::Simpson] {
+            let mut w = world();
+            w.rule = rule;
+            let mut legacy = w.clone();
+            legacy.coupled_skin = false;
+            let impact = ImpactEvent {
+                position: Vec3::new(0., 1., 0.5),
+                ..hit()
+            };
+            for x in [&mut w, &mut legacy] {
+                assert!(x.queue_impact(impact).unwrap().breaches.is_empty());
+                x.tick_damage(1. / 120.);
+                x.tick_structure();
+            }
+            let d = w.shell_damage.dents[0].depth;
+            let expected = PI * 0.25 * d / 3.;
+            let wet = w.dent_volume();
+            assert!(
+                (wet - expected).abs() < expected * 0.002,
+                "{wet} / {expected}"
+            );
+            assert_eq!(legacy.dent_volume(), 0.);
+            let (f, torque, h) = w.buoyancy_force_torque();
+            let (base, _, original) = legacy.buoyancy_force_torque();
+            assert!((original.volume - h.volume - wet).abs() < 1e-10);
+            assert!((base.z - f.z - w.rho * crate::GRAVITY * wet).abs() < 1e-8);
+            assert!(torque.x < 0. && h.cb.y < 0.);
+            let mut twin = w.clone();
+            let opposite = ImpactEvent {
+                position: Vec3::new(0., -1., 0.5),
+                normal: -Vec3::y(),
+                velocity_ms: 10. * Vec3::y(),
+                ..hit()
+            };
+            twin.queue_impact(opposite).unwrap();
+            twin.tick_damage(1. / 120.);
+            assert!((twin.dent_volume() - 2. * wet).abs() < 1e-9);
+            assert!(twin.buoyancy_force_torque().1.x.abs() < 1e-7);
+            let per: Vec<_> = w
+                .structure
+                .as_ref()
+                .unwrap()
+                .beam
+                .stations
+                .iter()
+                .map(|s| s.buoyancy_per_m)
+                .collect();
+            let buoy = crate::hydrostatics::integrate(&w.hull.stations(), &per, rule).unwrap();
+            assert!((buoy - f.z).abs() < 1e-7);
+            assert!(w.flooding.as_ref().unwrap().openings.is_empty());
+            w.water_level -= 0.5;
+            assert!((w.dent_volume() - 0.5 * wet).abs() < 1e-8);
+            w.water_level -= 0.5;
+            assert_eq!(w.dent_volume(), 0.);
+        }
+    }
+
+    #[test]
+    fn failed_support_spans_two_bays_and_pressure_tears_thin_plate_first() {
+        let mut w = world();
+        w.hull.edit_sheet(1, 3, 1, 4.).unwrap();
+        w.hull.edit_sheet(2, 3, 1, 5.).unwrap();
+        let d = Dent {
+            center: Vec3::new(0., 1., 0.6),
+            outward: Vec3::y(),
+            radius: 0.5,
+            depth: 0.08,
+            rib_depth: 0.08,
+        };
+        w.shell_damage.dents.push(d);
+        let net = w.flooding.as_mut().unwrap();
+        w.shell_damage.rebuild_supports(&w.hull, net);
+        w.shell_damage.rebuild_supports(&w.hull, net);
+        assert_eq!(w.shell_damage.breaks.len(), 1);
+        assert_eq!(w.shell_damage.plates.len(), 2);
+        let plates = &w.shell_damage.plates;
+        assert_eq!(plates[0].span, 2.);
+        assert!((plates[0].limit_pa() - 2000.).abs() < 1e-8);
+        assert!((plates[1].limit_pa() - 3125.).abs() < 1e-8);
+        for _ in 0..120 {
+            assert!(!w.shell_damage.load_plates(net, 1. / 120., |_| -0.8));
+        }
+        assert_eq!(w.shell_damage.plates[0].damage, 0.);
+        let mut thick = w.clone();
+        thick.shell_damage.plates[0].gauge = 0.010;
+        for _ in 0..100 {
+            w.tick_damage(1. / 120.);
+            thick.tick_damage(1. / 120.);
+        }
+        assert!(w.shell_damage.plates[0].opening.is_some());
+        assert_eq!(w.shell_damage.plates[1].opening, None);
+        assert_eq!(thick.shell_damage.plates[0].damage, 0.);
+        for _ in 0..200 {
+            w.tick_damage(1. / 120.);
+        }
+        assert!(w.shell_damage.plates[1].opening.is_some());
+        let net = w.flooding.as_ref().unwrap();
+        assert_eq!(net.openings.len(), 2);
+        assert!(net.compartments.iter().all(|c| c.water > 0.));
+        assert_eq!(net.openings[0].area, 0.0002);
     }
 }

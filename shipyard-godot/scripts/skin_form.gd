@@ -5,6 +5,7 @@ extends RefCounted
 var original: ArrayMesh
 var field := PackedVector4Array()
 var frames := {}
+var fractures := PackedVector4Array()
 var rest := PackedVector3Array()
 var _points := PackedVector3Array()
 var _normals := PackedVector3Array()
@@ -118,6 +119,25 @@ func _mesh(source: ArrayMesh, shell: bool) -> ArrayMesh:
 	_mids.clear()
 	return bent
 
+# В месте излома два конца профиля отогнуты внутрь. Локальный
+# зазор показываем только на разрушенной раме, без прорези в листе.
+func _broken_tip(p: Vector3) -> Vector3:
+	var displaced := p + shift(p)
+	for fracture in fractures:
+		if absf(p.x-fracture.x)>.001:
+			continue
+		var center:=Vector3(fracture.x,fracture.y,fracture.z)
+		var d:=p.distance_to(center)
+		if d<fracture.w:
+			displaced+=shift(center).normalized()*minf(.055,.3*fracture.w)*pow(1.-d/fracture.w,2.)
+	return displaced
+
+func _gap(p: Vector3) -> bool:
+	for fracture in fractures:
+		if absf(p.x-fracture.x)<.001 and p.distance_to(Vector3(fracture.x,fracture.y,fracture.z))<minf(.03,.16*fracture.w):
+			return true
+	return false
+
 func _bend_members(profiles: Node3D) -> void:
 	for batch in profiles.get_children():
 		if not batch is MultiMeshInstance3D:
@@ -137,12 +157,15 @@ func _bend_members(profiles: Node3D) -> void:
 			if width == 0.:
 				pieces.append(tr)
 				continue
-			var n := clampi(ceili(a.distance_to(b)/(width*.075)),1,512)
-			var start := a+shift(a)
+			var rib:=not fractures.is_empty() and absf(a.x-b.x)<.001 and is_equal_approx(tr.basis.x.length(),.04)
+			var pitch:=width*(.022 if rib else .075)
+			var n := clampi(ceili(a.distance_to(b)/pitch),1,1024)
+			var start := _broken_tip(a) if rib else a+shift(a)
 			for k in n:
 				var p := a.lerp(b,float(k+1)/n)
-				var end := p+shift(p)
-				pieces.append(profiles._segment(start,end,tr.basis.x.length()))
+				var end := _broken_tip(p) if rib else p+shift(p)
+				if not rib or not _gap(a.lerp(b,(k+.5)/n)):
+					pieces.append(profiles._segment(start,end,tr.basis.x.length()))
 				start=end
 		var mesh := MultiMesh.new()
 		mesh.transform_format=MultiMesh.TRANSFORM_3D
@@ -185,6 +208,7 @@ func sync(game, changed_heads: bool) -> void:
 		return
 	field=next
 	if changed:
+		fractures=game.ship.rib_breaks()
 		if not original:
 			original=game.hull.mesh
 		game.hull.mesh=_mesh(original,true)
