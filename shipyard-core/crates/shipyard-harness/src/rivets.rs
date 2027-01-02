@@ -18,8 +18,22 @@ pub(super) fn check(add: &mut impl FnMut(&'static str, &str, &'static str, f64, 
     use shipyard_core::flooding::SeamRivets;
     let mut row = SeamRivets::new(1);
     let mut pair = SeamRivets::new(2);
-    add("Клёпка", "Срез стержня", "Н", SeamRivets::limit_n(0.04), 8640. * PI, 1e-8);
-    add("Клёпка", "Смятие листа 2 мм", "Н", SeamRivets::limit_n(0.002), 9600., 1e-8);
+    add(
+        "Клёпка",
+        "Срез стержня",
+        "Н",
+        SeamRivets::limit_n(0.04),
+        8640. * PI,
+        1e-8,
+    );
+    add(
+        "Клёпка",
+        "Смятие листа 2 мм",
+        "Н",
+        SeamRivets::limit_n(0.002),
+        9600.,
+        1e-8,
+    );
     for _ in 0..2 {
         row.advance(225000., 0.6, 0.04, 0.006);
         pair.advance(225000., 0.6, 0.04, 0.006);
@@ -28,9 +42,24 @@ pub(super) fn check(add: &mut impl FnMut(&'static str, &str, &'static str, f64, 
     add("Клёпка", "Середина шва", "Н", row.peak_n, peak, 1e-8);
     add("Клёпка", "В два ряда", "Н", pair.peak_n, peak / 2., 1e-8);
     add("Клёпка", "Срыв за 12 мс", "шт", row.lost() as f64, 1., 0.);
-    add("Клёпка", "Площадь щели", "м²", 0.6 * row.gap(0.01, 0.008), 0.2 * 0.0045, 1e-12);
+    add(
+        "Клёпка",
+        "Площадь щели",
+        "м²",
+        0.6 * row.gap(0.01, 0.008),
+        0.2 * 0.0045,
+        1e-12,
+    );
+    seam_jet(add, row.clone());
     row.advance(225000., 0.6, 0.04, 0.006);
-    add("Клёпка", "После срыва в центре", "Н", row.peak_n, 56250., 1e-8);
+    add(
+        "Клёпка",
+        "После срыва в центре",
+        "Н",
+        row.peak_n,
+        56250.,
+        1e-8,
+    );
     let mut h = Hull::barge("Клёпка", 4., 2., 2., 5);
     h.lofted_shell = Some(true);
     for f in &mut h.frames {
@@ -682,4 +711,58 @@ pub(super) fn check(add: &mut impl FnMut(&'static str, &str, &'static str, f64, 
         6500. / (1.4 * 400e6 * 0.01),
         1e-12,
     );
+}
+
+fn seam_jet(
+    add: &mut impl FnMut(&'static str, &str, &'static str, f64, f64, f64),
+    row: shipyard_core::flooding::SeamRivets,
+) {
+    // Открыта только средняя треть. Горизонтальная струя выходит
+    // на полувысоте щели. Получатель с плоским дном имеет площадь 8 м².
+    let mut n = FloodingNetwork::new(0.);
+    n.spatial = true;
+    for (x, v) in [(-2., 19.2), (0., 0.)] {
+        n.add_compartment(
+            Compartment::new("Трюм", 2., 4., 0., 3.)
+                .at_x(x)
+                .with_water(v),
+        );
+    }
+    let mut o = Opening::new(
+        "Шов",
+        Port::Compartment(0),
+        Port::Compartment(1),
+        0.0048,
+        0.004,
+        OpeningKind::BulkheadRupture,
+    )
+    .closed();
+    o.xy = Some([0., 0.]);
+    o.span = 0.008;
+    o.patch_factor = 0.;
+    let index = n.add_opening(o);
+    let mut panel = shipyard_core::flooding::SteelPanel::new(index, None, 0, 2.4, 0.6, 0.04);
+    panel.rivets = Some(row);
+    n.panels.push(panel);
+    n.step(1. / 120.);
+    let gap = 0.0015 + 0.3 * n.panels[0].bow_m.abs();
+    let rate = n.openings[index].moved;
+    let speed = rate / (0.2 * gap);
+    let flight = ((gap - 2. * n.compartments[1].water / 8.) / GRAVITY).sqrt();
+    let mut jets = vec![];
+    n.visit_streams(|_, j| jets.extend(j));
+    add("Течь", "Число струй", "шт", jets.len() as f64, 1., 0.);
+    if let Some(j) = jets.first() {
+        add("Течь", "Высота выхода", "м", j.lip.z, gap / 2., 1e-10);
+        add("Течь", "Расход через разрыв", "м³/с", j.flow, rate, 1e-12);
+        add("Течь", "Скорость струи", "м/с", j.velocity.x, speed, 1e-8);
+        add(
+            "Течь",
+            "Дальность до воды",
+            "м",
+            j.landing().x,
+            speed * flight,
+            2e-6,
+        );
+    }
 }

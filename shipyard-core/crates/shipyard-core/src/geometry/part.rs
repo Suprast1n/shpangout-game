@@ -62,7 +62,9 @@ impl Part {
     }
     pub fn validate(&self) -> Result<()> {
         if self.seam_rows > 2 || (self.seam_rows > 0 && !self.steel_wall()) {
-            return Err(CoreError::Invalid("Для стальной переборки доступно один или два ряда клёпки"));
+            return Err(CoreError::Invalid(
+                "Для стальной переборки доступно один или два ряда клёпки",
+            ));
         }
         if self
             .gauge_mm

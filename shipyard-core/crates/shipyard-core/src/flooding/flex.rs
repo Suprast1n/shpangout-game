@@ -195,9 +195,9 @@ impl FloodingNetwork {
                 || !(0.1..=50.).contains(&p.height_m)
                 || !(0.1..=3.).contains(&p.pitch_m)
                 || !(0.002..=0.1).contains(&p.gauge_m)
-                || p.rivets.as_ref().is_some_and(|r| {
-                    p.weld.is_some() || !(1..=2).contains(&r.rows) || o.area <= 0.
-                })
+                || p.rivets
+                    .as_ref()
+                    .is_some_and(|r| p.weld.is_some() || !(1..=2).contains(&r.rows) || o.area <= 0.)
                 || p.weld
                     .as_ref()
                     .is_some_and(|w| !w.valid(p.gauge_m, o.area / o.span))
@@ -384,7 +384,11 @@ impl FloodingNetwork {
                 if lost > 0 {
                     self.history.push((
                         self.time,
-                        format!("{} · сорвано заклёпок за шаг {lost}, всего {}", o.name, r.lost()),
+                        format!(
+                            "{} · сорвано заклёпок за шаг {lost}, всего {}",
+                            o.name,
+                            r.lost()
+                        ),
                     ));
                 }
                 gap = r.gap(p.bow_m, o.span);

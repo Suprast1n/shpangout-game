@@ -2,6 +2,7 @@
 //! Не переносит массу повторно и не прикладывает к судну дополнительных сил.
 use super::{FloodingNetwork, Opening, OpeningKind, Port, Vec3, WaterVertex};
 use crate::GRAVITY;
+mod seam;
 
 #[derive(Clone, Copy, Debug)]
 pub struct WaterJet {
@@ -206,7 +207,7 @@ impl FloodingNetwork {
     /// У щелей одной двери разные отметки. Не направляем суммарный дебит
     /// через сухие косяки. Широкое сообщение уже отрисовано единым зеркалом.
     pub fn visit_streams(&self, mut visit: impl FnMut(&Opening, Option<WaterJet>)) {
-        self.indexed_streams(None, |_, o, j| visit(o, j));
+        self.indexed_streams(None, None, |_, o, j| visit(o, j));
     }
 
     // Кромка и нормаль относятся только к видимой струе. Граф, площадь
@@ -237,6 +238,7 @@ impl FloodingNetwork {
     pub(crate) fn indexed_streams(
         &self,
         shift: Option<&dyn Fn(Vec3) -> Vec3>,
+        hull: Option<&crate::geometry::Hull>,
         mut visit: impl FnMut(usize, &Opening, Option<WaterJet>),
     ) {
         for (index, o) in self.openings.iter().enumerate() {
@@ -260,6 +262,14 @@ impl FloodingNetwork {
                 }
             } else if o.moved.abs() > 1e-8 && self.channel(o).is_none() {
                 if o.kind == OpeningKind::BulkheadRupture && o.span > 0. && o.patch_factor > 0. {
+                    if let Some(panel) = self.panels.iter().find(|p| p.seam == index) {
+                        if let Some(r) = &panel.rivets {
+                            self.seam_streams(o, panel, r, hull, |slot, jet| {
+                                visit(index, slot, jet)
+                            });
+                            continue;
+                        }
+                    }
                     // У шва открыта только нижняя часть. Сохраняем площадь
                     // и расход из решателя, меняем лишь видимую кромку.
                     let mut slot = o.clone();

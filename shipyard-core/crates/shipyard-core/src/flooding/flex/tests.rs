@@ -376,3 +376,79 @@ fn weld_and_rivets_cannot_open_the_same_seam_twice() {
         assert!(n.validate().is_err());
     }
 }
+
+#[test]
+fn broken_columns_draw_only_their_own_flow_and_follow_the_receiver() {
+    let mut n = setup(0.6);
+    let mut r = crate::flooding::SeamRivets::new(1);
+    let step = 1. / 120.;
+    assert_eq!(r.advance(225000., 0.6, 0.04, 0.012), 1);
+    n.openings[1].area = 0.6 * 0.008;
+    n.panels[0].gauge_m = 0.04;
+    n.panels[0].rivets = Some(r);
+    for sign in [1., -1.] {
+        n.step(step);
+        let mut jets = vec![];
+        n.visit_streams(|slot, jet| {
+            if slot.kind == OpeningKind::BulkheadRupture {
+                jets.push(jet.unwrap());
+                assert!((slot.slit_length - 0.2).abs() < 1e-10);
+            }
+        });
+        assert_eq!(jets.len(), 1);
+        let j = jets[0];
+        assert!(j.lip.y.abs() < 1e-10 && j.velocity.x * sign > 0.);
+        assert!((j.flow - n.openings[1].moved).abs() < 1e-12);
+        assert!(j.landing().z >= -1e-6 && j.landing().z < j.lip.z);
+        let (a, b) = n.compartments.split_at_mut(1);
+        std::mem::swap(&mut a[0].water, &mut b[0].water);
+    }
+    n.panel_work(0, true, true);
+    n.step(step);
+    n.visit_streams(|o, _| assert_ne!(o.kind, OpeningKind::BulkheadRupture));
+}
+
+#[test]
+fn fitted_seam_follows_both_slopes_and_does_not_duplicate_discharge() {
+    use crate::geometry::Point2D;
+    let mut h = Hull::barge("Скулы", 4., 4., 3., 3);
+    h.fit_walls = true;
+    for frame in &mut h.frames {
+        frame.section = vec![
+            Point2D::new(-2., 1.),
+            Point2D::new(0., 0.),
+            Point2D::new(2., 1.),
+            Point2D::new(2., 3.),
+            Point2D::new(-2., 3.),
+        ];
+    }
+    let mut n = setup(0.6);
+    let mut r = crate::flooding::SeamRivets::new(1);
+    assert_eq!(r.advance(1e8, 4., 0.04, 0.1), 20);
+    n.panels[0].gauge_m = 0.04;
+    n.panels[0].rivets = Some(r);
+    n.step(1. / 120.);
+    let mut sum = 0.;
+    let mut count = 0;
+    n.indexed_streams(None, Some(&h), |i, slot, jet| {
+        if i != 1 {
+            return;
+        }
+        let j = jet.unwrap();
+        count += 1;
+        sum += j.flow;
+        let floor = 0.5 * j.lip.y.abs();
+        assert!((j.lip.z - 0.5 * slot.span - floor).abs() < 1e-10);
+        assert!((j.landing().z - floor).abs() < 1e-6);
+    });
+    assert_eq!(count, 20);
+    assert!((sum - n.openings[1].moved).abs() < 1e-12);
+    n.compartments[1].water = 16.;
+    n.step(1. / 120.);
+    assert!(n.openings[1].moved > 0.);
+    n.indexed_streams(None, Some(&h), |i, _, jet| {
+        if i == 1 {
+            assert!(jet.is_none());
+        }
+    });
+}

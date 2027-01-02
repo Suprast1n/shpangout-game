@@ -974,7 +974,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				KEY_ESCAPE:
 					_confirm_main_menu()
 			return
-		if not ship.can_process() and event.keycode not in [KEY_P, KEY_F4, KEY_F11, KEY_ESCAPE, KEY_F8, KEY_F9]:
+		if not ship.can_process() and event.keycode not in [KEY_P, KEY_F4, KEY_F7, KEY_F11, KEY_ESCAPE, KEY_F8, KEY_F9]:
 			return
 		match event.keycode:
 			KEY_P:
@@ -1007,6 +1007,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_F7:
 				if strength_panel:
 					strength_panel.visible = not strength_panel.visible
+					_update_strength()
 			KEY_F8:
 				if _storm_bar:
 					_open_storm_bar_review()
@@ -1910,6 +1911,18 @@ func _toggle_pause() -> void:
 	ship.process_mode = Node.PROCESS_MODE_DISABLED if paused else Node.PROCESS_MODE_INHERIT
 	pause_button.text = "Продолжить (P)" if paused else "Пауза (P)"
 	_sync_helm_station()
+	_update_strength()
+
+func _impact_step() -> void:
+	if comparison or skip_ticks>0 or ship.process_mode!=Node.PROCESS_MODE_DISABLED:
+		return
+	if ship.is_broken() or (slipway and slipway.phase!=Slipway.Phase.AFLOAT):
+		return
+	ship.advance_ticks(1)
+	_steel_state()
+	inside.refresh(true)
+	wall_skin.refresh()
+	_update_hud()
 
 func _build_strength_panel() -> void:
 	strength_panel = PanelContainer.new()
@@ -1956,6 +1969,7 @@ func _build_strength_panel() -> void:
 		box.add_child(ice_probe)
 		ice_probe.bottom.text_submitted.connect(ice_probe.strike_bottom.bind(self))
 		ice_probe.repeat_hit.pressed.connect(ice_probe.repeat_at_point.bind(ship))
+		ice_probe.step_button.pressed.connect(_impact_step)
 		ice_probe.refresh(ship,not slipway or slipway.phase == Slipway.Phase.AFLOAT)
 		strength_panel.visibility_changed.connect(func():
 			if not strength_panel.visible:

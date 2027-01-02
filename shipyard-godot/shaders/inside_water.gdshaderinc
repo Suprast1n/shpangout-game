@@ -26,7 +26,7 @@ void vertex() {
 	along_z = MODELVIEW_NORMAL_MATRIX[2];
 	spray_disk = vec4(0.0);
 	spray_scale = 0.0;
-	if (UV.y >= 20.5) {
+	if (UV.y >= 20.5 && UV.y < 31.5) {
 		// В меше лежит центр. Разворачиваем каплю к камере, вытягивая
 		// её только вдоль видимой составляющей скорости.
 		vec2 corner = sign(vec2(UV.x, UV.y - 25.0));
@@ -86,11 +86,50 @@ void fragment() {
 	bool jet = UV.y >= 9.5;
 	bool weather_deck = UV.y >= 4.0 && !jet;
 	float kind = UV.y - (weather_deck ? 4.0 : 0.0);
-	if (!weather_deck && (UV.y < 11.5 || (UV.y >= 13.5 && UV.y < 15.5)) && loft_frames > 0 && !loft_contains(local)) { discard; }
+	bool seam = UV.y >= 31.5;
+	if (!weather_deck && (seam || UV.y < 11.5 || (UV.y >= 13.5 && UV.y < 15.5)) && loft_frames > 0 && !loft_contains(local)) { discard; }
 	ROUGHNESS = 0.21;
 	SPECULAR = 0.357;
 	if (dot(NORMAL,VIEW)<0.0) { NORMAL = -NORMAL; }
-	if (UV.y >= 20.5) {
+	if (seam) {
+		// Вдоль наклонной кромки сохраняем непрерывную координату даже
+		// на стыках. Отсчёт времени идёт по траектории из решателя.
+		bool transverse = UV.y < 33.5;
+		float x = transverse ? -local.z : local.x;
+		float t = UV.y - (transverse ? 32.0 : 34.0);
+		float birth = UV.x - sim_time;
+		vec2 p = vec2(x * 46.0, birth * 66.0);
+		float eddy = noise2(p * vec2(.32, .67) + vec2(3.1, 2.4));
+		p.x += (eddy-.5) * (1.3 + 2.8*t);
+		float thread = noise2(p + 1.7*eddy);
+		float fine = noise2(p*vec2(4.2, 2.7) + thread*3.1);
+		float grain = noise2(p*vec2(9.1, 7.7) + 2.0*fine);
+		float ripple = .48*thread + .32*fine + .20*grain;
+		float impact = smoothstep(.49, 1., t + .33*(eddy-.5));
+		float fringe = smoothstep(.64, 1., t);
+		if (ripple + .2*grain < .71*fringe) { discard; }
+		float air = smoothstep(.39, .87, ripple + .22*impact + .10*(grain-.5));
+		vec3 along = transverse ? along_z : along_x;
+		vec3 across = transverse ? along_x : along_z;
+		NORMAL = normalize(NORMAL + (thread-.50)*.51*along + (fine-.50)*.34*across);
+		float rim = water_fresnel(abs(dot(NORMAL,VIEW)));
+		float glint = smoothstep(.60,.88,grain) * (.22+.78*air);
+		vec3 tint = mix(vec3(.026,.11,.14), vec3(.50,.73,.77), air);
+		tint = mix(tint, vec3(.88,.96,1.), clamp(.42*rim+.58*glint,0.,1.));
+		if (OUTPUT_IS_SRGB) { tint = sqrt(tint); }
+		EMISSION = tint * .74;
+#ifdef HOLD_REFRACTION
+		vec2 uv = clamp(SCREEN_UV + NORMAL.xy*(.004+.008*fine), vec2(0.), vec2(1.));
+		float raw = textureLod(hold_z,uv,0.).r;
+		if (raw > .000001 && surface_only && sea_view_position(uv,raw,INV_PROJECTION_MATRIX).z < VERTEX.z) {
+			vec3 behind = textureLod(hold_scene,uv,0.).rgb * exp(-WATER_SIGMA*.08);
+			EMISSION = mix(behind, tint, clamp(.16+.48*air+.23*rim+.17*glint,0.,.92));
+		}
+#endif
+		ALBEDO = tint * .10;
+		SPECULAR = .21;
+		ROUGHNESS = .18+.19*air;
+	} else if (UV.y >= 20.5) {
 		vec2 disk = spray_disk.xy;
 		float d2 = dot(disk,disk);
 		float edge = clamp(fwidth(d2)*0.45,0.06,0.8);

@@ -93,7 +93,7 @@ impl Hull {
 
     // В координатах стены u (вдоль стены), z. Вертикальные рёбра
     // нулевой ширины не участвуют в интеграле по полосам.
-    fn wall_edges(&self, axis: usize, level: f64) -> Vec<[P; 2]> {
+    pub(crate) fn wall_edges(&self, axis: usize, level: f64) -> Vec<[P; 2]> {
         let mut edges = Vec::new();
         if axis == 0 {
             let ring = self.contour(level);

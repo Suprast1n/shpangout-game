@@ -188,6 +188,7 @@ impl ShipWorld {
         if let Some(net) = &self.flooding {
             net.indexed_streams(
                 Some(&|p| self.shell_damage.displacement(p)),
+                Some(&self.hull),
                 |_, o, j| visit(o, j),
             );
         }

@@ -20,6 +20,8 @@ pub struct WaterVertex {
     /// 20 — общая поверхность летящей воды, UV.x — среднее время полёта.
     /// 21..29 — брызги. |UV.x| — радиус, 4(|UV.y−25|−1) — скорость.
     /// Знаки UV.x и UV.y−25 задают угол, normal задаёт направление полёта.
+    /// 32..33 и 34..35 — течь у поперечной и продольной переборки.
+    /// UV.x в секундах, остаток после вычитания метки — доля пролёта.
     pub uv: [f32; 2],
 }
 
@@ -103,7 +105,7 @@ impl FloodingNetwork {
             }
         }
         let mut crests = Vec::new();
-        self.indexed_streams(shift, |index, o, jet| {
+        self.indexed_streams(shift, hull, |index, o, jet| {
             if self.deck_flow.handles(index) || pool.as_ref().is_some_and(|p| p.joined(index)) {
                 return;
             }
@@ -119,7 +121,11 @@ impl FloodingNetwork {
                     j.meet_sea(distance);
                 }
                 if let Some(frame) = &o.slit_frame {
-                    j.draw_slot(&mut out, Some(o.slit_length), Some(frame[1]));
+                    if o.kind == super::OpeningKind::BulkheadRupture {
+                        j.draw_seam(&mut out, frame[1] * o.slit_length);
+                    } else {
+                        j.draw_slot(&mut out, Some(o.slit_length), Some(frame[1]));
+                    }
                 } else if o.span > 0.
                     && (o.kind == super::OpeningKind::BulkheadRupture
                         || (o.area >= o.span * o.span

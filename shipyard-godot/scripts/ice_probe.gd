@@ -8,6 +8,7 @@ var notice := Label.new()
 var last_tick := -1
 var repeat_hit := Button.new()
 var bottom := LineEdit.new()
+var step_button := Button.new()
 var _last_point: Array=[]
 var _hit_tick := -1
 
@@ -32,6 +33,10 @@ func _init() -> void:
 	bottom.expand_to_text_length=false
 	bottom.hide()
 	add_child(bottom)
+	step_button.text="Следующий шаг · 8,33 мс"
+	step_button.tooltip_text="Оставить судно на паузе и рассчитать ещё один шаг рейса."
+	step_button.hide()
+	add_child(step_button)
 	for label in [panel_load,report,notice]:
 		label.add_theme_font_size_override("font_size",14)
 		label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
@@ -54,6 +59,7 @@ func refresh(ship, afloat: bool) -> void:
 	if last_tick!=ship.tick():
 		last_tick=-1
 	aim.disabled=not afloat or ship.is_broken() or last_tick>=0
+	step_button.visible=afloat and not ship.is_broken() and ship.process_mode==Node.PROCESS_MODE_DISABLED
 	if _hit_tick>ship.tick():
 		_last_point.clear()
 	repeat_hit.visible=not _last_point.is_empty()

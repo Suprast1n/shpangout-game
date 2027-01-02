@@ -2,16 +2,23 @@ extends "res://tests/acceptance_water_lock.gd"
 ## Два спуска с верфи. Отличается только крепление нижнего края листа.
 const CASCADE_SAMPLE := "Клёпка · два трюма"
 var first_hit: Array=[]
+var trace: FileAccess
 
 func exercise() -> void:
 	tree=get_tree()
 	tree.current_scene=null
 	tree.root.content_scale_size=Vector2i(1440,900)
 	tree.root.size=Vector2i(1440,900)
+	if not capture.is_empty():
+		trace=FileAccess.open(capture.path_join("seam.csv"),FileAccess.WRITE)
+		if trace:
+			trace.store_csv_line(["rows","tick","time_s","lost","lock_pa","area_m2","to_bow_m3_s","bow_m3","external_m3"])
 	for rows in [1,2]:
 		await voyage(rows)
 		if not ok:
 			break
+	if trace:
+		trace.close()
 	print("SEAM CASCADE PASS ",ok)
 	tree.quit(0 if ok else 1)
 
@@ -52,6 +59,8 @@ func voyage(rows: int) -> void:
 	game.slipway.start.pressed.emit()
 	game.slipway._process(game.slipway.duration)
 	game.slipway.effects.stop(true)
+	if game.ship.process_mode!=Node.PROCESS_MODE_DISABLED:
+		game._toggle_pause()
 	game.process_mode=Node.PROCESS_MODE_DISABLED
 	var ship=game.ship
 	var total: float=ship.flood_volume_m3()
@@ -61,6 +70,7 @@ func voyage(rows: int) -> void:
 		game.voyage_panels.entries[key].hidden=true
 	game.voyage_panels._refresh_visibility()
 	game._sync_sea_mask()
+	game.inside.show_onboard(true)
 	update_view()
 	lens=tree.root.get_camera_3d()
 	lens.near=.012
@@ -77,7 +87,12 @@ func voyage(rows: int) -> void:
 	var external:=0.
 	var first:=0.
 	for tick in range(1,121):
-		ship.advance_ticks(1)
+		if tick<=7:
+			check(probe.step_button.visible,"Пошаговое испытание на паузе")
+			probe.step_button.pressed.emit()
+			check(ship.tick()==tick and ship.process_mode==Node.PROCESS_MODE_DISABLED,"Кнопка продвинула рейс на один шаг")
+		else:
+			ship.advance_ticks(1)
 		var pins: PackedFloat64Array=ship.panel_rivets(0)
 		if pins.size()!=33 or pins[0]!=rows:
 			check(false,"25 колонок на пяти метрах")
@@ -107,6 +122,8 @@ func voyage(rows: int) -> void:
 		if tick==1 or (changed and changes==1) or (tick==30 and rows==2) or tick==120:
 			update_view()
 			game.wall_skin.refresh(12)
+			if tick==1 or (changed and changes==1) or rows==2:
+				check_jet(lost)
 			var sheet=game.wall_skin.sheets[0]
 			check(sheet.layout.heads.multimesh.visible_instance_count==rows*25-lost,"Видимые стержни совпадают с целыми")
 			if changed and changes==1:
@@ -123,6 +140,8 @@ func voyage(rows: int) -> void:
 				await photo("row-%d-%d"%[rows,tick],Vector3(0.,.63,0.),Vector3(.80,.17,-.28))
 		var balance: PackedFloat64Array=ship.flood_balance()
 		external+=balance[1]-balance[2]-balance[3]
+		if trace:
+			trace.store_csv_line([str(rows),str(tick),str(tick/120.),str(lost),str(pressure),str(pins[6]),str(-pins[7]),str(wall[9]),str(external)])
 		if tick==120:
 			print("Запас ",ship.flood_volume_m3()," · в трюмах ",wall[9]+wall[10]," · внешний обмен ",external," · шаг ",balance)
 		check(absf(ship.flood_volume_m3()-total-external)<1.e-8 and absf(balance[5])<1.e-8,"Баланс рейса")
@@ -140,3 +159,31 @@ func voyage(rows: int) -> void:
 		check(ship.load_trial(saved),"Загрузка в ходе испытания")
 		ship.advance_ticks(120-at)
 		check(ship.state_hash()==expected,"Крепёж и переток после загрузки")
+
+
+# Поперечная течь имеет UV.y от 32 до 33. На первом разрыве в опыте
+# свободны только три центральные колонки, от −0,30 до +0,30 м.
+func check_jet(lost: int) -> void:
+	var mesh: Mesh=game.inside.mesh
+	if not mesh:
+		check(false,"Вид воды из трюма")
+		return
+	var surface:=mesh.surface_get_arrays(0)
+	var pts: PackedVector3Array=surface[Mesh.ARRAY_VERTEX]
+	var uv: PackedVector2Array=surface[Mesh.ARRAY_TEX_UV]
+	var extent:=0.
+	var reach:=0.
+	var height:=0.
+	for i in uv.size():
+		if uv[i].y<32. or uv[i].y>33.:
+			continue
+		reach=maxf(reach,pts[i].x)
+		if uv[i].x<1.e-7:
+			extent=maxf(extent,absf(pts[i].z))
+			height=maxf(height,pts[i].y)
+	if not lost:
+		check(reach==0. and extent==0.,"Целый шов без струи")
+		return
+	print("Струя · полуширина ",extent," м · высота кромки ",height," м · вылет ",reach," м")
+	check(absf(extent-.3)<.001 and height>.57 and height<.583,"Выход в пределах трёх разорванных участков по скуле")
+	check(reach>.02 and reach<.5,"Струя направлена в сухой трюм и заканчивается у настила")
