@@ -4,7 +4,7 @@ use super::{surface::Clip, Compartment, Vec3, WaterSurface};
 
 pub(super) const N: usize = 16;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub(super) struct Change {
     pub volume: [f64; 2],
     pub moment: [f64; 2],
@@ -15,12 +15,13 @@ struct Band {
     size: Vec3,
     center: Vec3,
     volume: f64,
+    before_shell: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Layers {
     pub capacity: f64,
-    bands: [Band; N],
+    bands: Vec<Band>,
 }
 
 impl Band {
@@ -45,31 +46,56 @@ impl Band {
 }
 
 impl Layers {
-    pub fn new(c: &Compartment, data: &[Change; N]) -> Option<Box<Self>> {
+    pub fn new(
+        c: &Compartment,
+        data: &[Change; N],
+        owner: usize,
+        shell: &super::intrusion::Footprint,
+    ) -> Option<Box<Self>> {
         let dz = c.height / N as f64;
         let base = c.plan_area() * dz;
         let mut capacity = 0.;
-        let mut valid = true;
-        let bands = std::array::from_fn(|i| {
-            let change = data[i];
+        let mut bands = Vec::with_capacity(N);
+        for (i, change) in data.iter().enumerate() {
             let volume = base + change.volume[0] + change.volume[1];
             capacity += volume;
-            // При двух направлениях сохраняем объём и горизонтальные
-            // моменты. Ширину определяем по фактической площади полосы.
             let length = c.length + change.volume[0] / (dz * c.breadth);
-            valid &= volume > 0.05 * base && length > 0.05 * c.length;
-            let mut center = c.center();
-            for a in 0..2 {
-                center[a] = (base * center[a] + change.moment[a]) / volume.max(1e-15);
+            if volume <= 0.05 * base || length <= 0.05 * c.length {
+                return None;
             }
-            center.z = c.base_z + (i as f64 + 0.5) * dz;
-            Band {
-                size: Vec3::new(length, volume / (length * dz).max(1e-15), dz),
-                center,
-                volume,
+            let loss = shell.rooms.get(&owner).map_or(Change::default(), |b| b[i]);
+            let before = volume - loss.volume[1];
+            // Сохраняем интеграл прогиба стенки. Перераспределяем по
+            // высоте только объём обшивки, на едином зеркале помещения.
+            let fine = shell.fine.get(&(owner * N + i)).filter(|rows| {
+                rows.iter()
+                    .all(|d| before + d.volume[1] * N as f64 > 0.05 * base)
+            });
+            let count = if fine.is_some() { N } else { 1 };
+            let h = dz / count as f64;
+            for k in 0..count {
+                let mut v = volume;
+                let mut moment = change.moment;
+                if let Some(rows) = fine {
+                    v = before / count as f64 + rows[k].volume[1];
+                    for (a, m) in moment.iter_mut().enumerate() {
+                        *m = (*m - loss.moment[a]) / count as f64 + rows[k].moment[a];
+                    }
+                }
+                let mut center = c.center();
+                for a in 0..2 {
+                    center[a] = (base / count as f64 * center[a] + moment[a]) / v.max(1e-15);
+                }
+                center.z = c.base_z + (i as f64 + (k as f64 + 0.5) / count as f64) * dz;
+                bands.push(Band {
+                    size: Vec3::new(length, v / (length * h).max(1e-15), h),
+                    center,
+                    volume: v,
+                    before_shell: before / count as f64,
+                });
             }
-        });
-        if !valid || capacity < c.water || !capacity.is_finite() {
+        }
+        if capacity < c.water || !capacity.is_finite() {
             return None;
         }
         Some(Box::new(Self { capacity, bands }))
@@ -82,15 +108,25 @@ impl Layers {
             .sum()
     }
 
-    pub fn level(&self, mut water: f64) -> f64 {
+    pub fn level(&self, water: f64) -> f64 {
+        self.level_by(water, |b| b.volume)
+    }
+
+    pub(super) fn without_shell(&self, water: f64) -> f64 {
+        self.level_by(water, |b| b.before_shell)
+    }
+
+    fn level_by(&self, mut water: f64, capacity: impl Fn(&Band) -> f64) -> f64 {
+        let mut top = 0.;
         for b in &self.bands {
-            if water < b.volume {
-                return b.center.z + (water / b.volume - 0.5) * b.size.z;
+            let v = capacity(b);
+            if water < v {
+                return b.center.z + (water / v - 0.5) * b.size.z;
             }
-            water -= b.volume;
+            water -= v;
+            top = b.center.z + 0.5 * b.size.z;
         }
-        let last = &self.bands[N - 1];
-        last.center.z + 0.5 * last.size.z
+        top
     }
 
     pub fn surface(&self, up: Vec3, fill: f64) -> WaterSurface {

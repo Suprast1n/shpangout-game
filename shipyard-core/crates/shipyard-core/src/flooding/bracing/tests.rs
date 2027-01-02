@@ -560,3 +560,24 @@ fn new_rupture_changes_the_next_step_only_and_does_not_change_volume() {
         1
     );
 }
+
+#[test]
+fn shell_and_flexing_wall_share_capacity_without_double_counting() {
+    let mut n = wall(vec![post(1, 0, 8)]);
+    for c in &mut n.compartments {
+        c.water = c.volume() * 0.5;
+    }
+    let initial = n.total_water();
+    let capacity = |n: &FloodingNetwork| n.compartments.iter().map(|c| c.volume()).sum::<f64>();
+    let original = capacity(&n);
+    let c = &n.compartments[0];
+    let mut at = c.center();
+    at.z = c.base_z;
+    n.displace_shell([(at, crate::hydrostatics::Vec3::z() * 0.1, 0.003)].into_iter());
+    n.project_shell();
+    for shift in [0.1, 0.04, -0.04, 0., 0.1] {
+        deflect(&mut n, shift);
+        assert!((capacity(&n) - original + 0.003).abs() < 1e-9);
+        assert_eq!(n.total_water(), initial);
+    }
+}

@@ -300,6 +300,7 @@ impl ShipSim {
             progressive_rivets: true,
             plastic_skin: true,
             coupled_skin: true,
+            skin_storage: true,
             hull_resistance,
             dynamic_resistance: hull_resistance,
             distributed_resistance: hull_resistance,
@@ -674,9 +675,17 @@ impl ShipSim {
             "x": p.point.x, "span": p.span, "t": p.gauge, "load": p.pressure,
             "limit": p.limit_pa(), "damage": p.damage, "opening":p.opening
         })).collect();
-        GString::from(serde_json::json!({
+        let mut report = serde_json::json!({
             "lost_m3": w.dent_volume(), "broken":d.breaks.len(), "plates":plates
-        }).to_string().as_str())
+        });
+        if w.skin_storage {
+            if let Some(net) = &w.flooding {
+                let (volume, rise) = net.shell_storage();
+                report["capacity_loss_m3"] = volume.into();
+                report["level_rise_m"] = rise.into();
+            }
+        }
+        GString::from(report.to_string().as_str())
     }
 
     #[func]
@@ -3890,6 +3899,7 @@ impl ShipSim {
         // Старые ленты записаны со срывом группы целиком.
         world.plastic_skin = r.plastic_skin;
         world.coupled_skin = r.coupled_skin;
+        world.skin_storage = r.skin_storage;
         if !r.progressive_rivets {
             if let Some(st) = &mut world.structure {
                 for j in &mut st.joints { j.grips = None; }

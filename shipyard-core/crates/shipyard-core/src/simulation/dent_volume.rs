@@ -95,6 +95,10 @@ impl Swept {
         }
     }
 
+    pub(super) fn strips(&self) -> impl Iterator<Item = (Vec3, Vec3, f64)> + '_ {
+        self.0.iter().map(|s| (s.p, s.delta, s.volume))
+    }
+
     fn wet(
         &self,
         h: &Hull,

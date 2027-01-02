@@ -49,6 +49,7 @@ const LINER_LESSON := "Учебный лайнер с чертежом"
 const LEGACY_LINER_LESSON := "Лайнер · по чертежу"
 const LINER_SECTION := 48
 var liner_guide := preload("res://scripts/liner_lesson.gd").new()
+const STORAGE_SAMPLE := "Смятие днища · два трюма"
 const RIB_SAMPLE := "Излом шпангоута · днище"
 const RIVET_SAMPLE := "Клёпка · проба шва"
 const MAIN_SAMPLE := "Ладога · осушительная магистраль"
@@ -56,7 +57,7 @@ const BILGE_SAMPLE := "Ладога · осушение"
 const STEAM_SAMPLE := "Ладога · паровая проба"
 const SAMPLE := "Ладога · 48 м"
 var yard := preload("res://scripts/bench/yard.gd").new()
-const BUILDS := {RIB_SAMPLE:"rivet_seam",RIVET_SAMPLE:"rivet_seam",STEAM_SAMPLE:"steam_trial",BILGE_SAMPLE:"bilge_trial",MAIN_SAMPLE:"bilge_main",SAMPLE:"ladoga","Грузовой пароход · 136 м":"cargo_steamer","Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Палубы · проба":"deck_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors", LINER_LESSON:"liner_lesson"}
+const BUILDS := {STORAGE_SAMPLE:"rivet_seam",RIB_SAMPLE:"rivet_seam",RIVET_SAMPLE:"rivet_seam",STEAM_SAMPLE:"steam_trial",BILGE_SAMPLE:"bilge_trial",MAIN_SAMPLE:"bilge_main",SAMPLE:"ladoga","Грузовой пароход · 136 м":"cargo_steamer","Север · 3D":"sever", "Килевой катер · проба":"shaped_demo", "Палубы · проба":"deck_demo", "Пустой стапель":"empty", "Понтон · набор":"framing", "Три отсека":"cascade", "Понтон · 36,24 м":"cascade_long", "Бортовые коридоры":"corridors", LINER_LESSON:"liner_lesson"}
 var plan := preload("res://scripts/interior_plan.gd").new()
 var hull_controls: Array[Control] = []
 const UNDO_CAP := 100
@@ -177,7 +178,7 @@ func _build_ui() -> void:
 	_preset_menu.hide()
 	var fresh:=MenuButton.new()
 	fresh.text="Создать  ▾"
-	var samples := ["Пустой стапель", SAMPLE, STEAM_SAMPLE, BILGE_SAMPLE, MAIN_SAMPLE, RIVET_SAMPLE, RIB_SAMPLE]
+	var samples := ["Пустой стапель", SAMPLE, STEAM_SAMPLE, BILGE_SAMPLE, MAIN_SAMPLE, RIVET_SAMPLE, RIB_SAMPLE, STORAGE_SAMPLE]
 	for title in samples:
 		fresh.get_popup().add_item(title)
 	fresh.get_popup().id_pressed.connect(func(i): _replace_project(samples[i]))
@@ -733,6 +734,10 @@ func load_preset(name: String) -> bool:
 	if ship == null:
 		return false
 	var pj: String = FileAccess.get_file_as_string("res://blueprints/%s.json" % BUILDS[name]) if name in BUILDS else ship.preset_json(name)
+	if name==STORAGE_SAMPLE:
+		pj=ship.edit_blueprint(pj.replace(RIVET_SAMPLE,STORAGE_SAMPLE),JSON.stringify({
+			"kind":"place","part":{"kind":"wall","a":[0.,-2.5,.55],"b":[0.,2.5,3.05],
+			"material":"steel","gauge_mm":12}}))
 	if name==RIB_SAMPLE:
 		# Два обычных листа по разные стороны рамы. Все параметры
 		# видны на верфи и могут меняться до спуска.
@@ -763,6 +768,9 @@ func load_preset(name: String) -> bool:
 	if name=="Грузовой пароход · 136 м":
 		_set_mode(4)
 		_status.text="Грузовой пароход: корпус и палубные детали можно править."
+	if name==STORAGE_SAMPLE:
+		_set_mode(4)
+		_status.text="В рейсе F4 → №1 → 600 см² → Пробить → Заделать. После ремонта F7 → Удар льдом · 25 кДж → −1,50 −0,75."
 	if name==RIB_SAMPLE:
 		_set_mode(4)
 		_status.text="Рейс → F7 → Удар льдом · 25 кДж. В поле «Снизу» введите −1,52 −0,75 и нажмите Enter. Затем 5 кДж → Повторить."

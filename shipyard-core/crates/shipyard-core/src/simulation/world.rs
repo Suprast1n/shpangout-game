@@ -182,6 +182,8 @@ pub struct ShipWorld {
     pub plastic_skin: bool,
     /// В старых повторах вмятины не меняли плавучесть и пролёты листов.
     pub coupled_skin: bool,
+    /// Влияние деформации обшивки на вместимость трюма в новых рейсах.
+    pub skin_storage: bool,
     pub shell_damage: super::ShellDamage,
     /// Параметры поля осколков для попаданий.
     pub impact_field: ImpactField,
@@ -330,6 +332,7 @@ impl ShipWorld {
             flooding: None,
             plastic_skin: true,
             coupled_skin: true,
+            skin_storage: true,
             shell_damage: super::ShellDamage::default(),
             impact_field: ImpactField::default(),
             impact_materials: ImpactMaterials::default(),
@@ -466,6 +469,7 @@ impl ShipWorld {
             flooding: None,
             plastic_skin: true,
             coupled_skin: true,
+            skin_storage: true,
             shell_damage: super::ShellDamage::default(),
             impact_field: ImpactField::default(),
             impact_materials: ImpactMaterials::default(),
@@ -982,6 +986,9 @@ impl ShipWorld {
             if self.shell_damage.apply(t, net) && self.coupled_skin {
                 self.shell_damage.swept = super::dent_volume::Swept::build(&self.hull, &self.shell_damage);
                 self.shell_damage.rebuild_supports(&self.hull, net);
+                if self.skin_storage {
+                    net.displace_shell(self.shell_damage.swept.strips());
+                }
             }
         }
         // 1. Отложенные пробоины, чьё время пришло.
@@ -2335,6 +2342,7 @@ impl ShipWorld {
                 net.turning.hash_into(&mut mix);
             }
             net.hash_panels(&mut mix);
+            net.hash_intrusion(&mut mix);
             net.deck_flow.hash_into(&mut mix);
             for q in &net.momentum {
                 mix(q[0].to_bits());

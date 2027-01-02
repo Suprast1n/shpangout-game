@@ -377,6 +377,10 @@ impl FloodingNetwork {
             o.moved = 0.;
         }
         self.refresh_surfaces();
+        self.project_shell();
+        if self.intrusion.waiting {
+            self.update_wall_volumes();
+        }
         if self.spatial {
             for i in 0..self.compartments.len() {
                 if self.is_vented(i) {

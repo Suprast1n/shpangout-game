@@ -349,6 +349,95 @@ pub(super) fn check(add: &mut impl FnMut(&'static str, &str, &'static str, f64, 
         -lost * (1. - 0.3 * 0.04) / (8. - lost),
         3e-6,
     );
+    // Вода в трюме и осадка независимы. Та же вмятина остаётся
+    // при смене уровня моря. Площадь дна 8 м², воды ровно 8 м³.
+    let mut inside = wet.clone();
+    let n = inside.flooding.as_mut().unwrap();
+    n.spatial = true;
+    n.compartments[0].water = 8.;
+    let mut dry = Compartment::new("Сухой", 2., 2., 0., 2.).at_x(2.);
+    dry.water = 0.;
+    n.add_compartment(dry);
+    let mut seam = Opening::new(
+        "Стык",
+        Port::Compartment(0),
+        Port::Compartment(1),
+        0.008,
+        0.004,
+        OpeningKind::BulkheadRupture,
+    )
+    .closed();
+    seam.xy = Some([2., 0.]);
+    seam.patch_factor = 0.;
+    seam.span = 0.008;
+    let k = n.add_opening(seam);
+    n.panels.push(shipyard_core::flooding::SteelPanel::new(
+        k, None, 0, 2., 0.5, 0.012,
+    ));
+    n.step(1. / 120.);
+    let height = 1. + lost / 8.;
+    let room = &n.compartments[0];
+    add(
+        "Трюм",
+        "Вместимость после смятия",
+        "м³",
+        room.volume(),
+        16. - lost,
+        2e-5,
+    );
+    add(
+        "Трюм",
+        "Подъём зеркала",
+        "м",
+        n.surface(0).elevation - 1.,
+        lost / 8.,
+        3e-6,
+    );
+    add(
+        "Трюм",
+        "Поперечное смещение воды",
+        "м",
+        n.surface(0).centroid.y,
+        -lost * (1. - 0.3 * 0.04) / 8.,
+        3e-6,
+    );
+    add(
+        "Трюм",
+        "Объём воздуха",
+        "м³",
+        room.air_volume(),
+        8. - lost,
+        2e-5,
+    );
+    add(
+        "Трюм",
+        "Средняя нагрузка на стенку",
+        "Па",
+        n.panels[0].pressure_pa,
+        RHO_SEAWATER * GRAVITY * height.powi(2) / 4.,
+        0.02,
+    );
+    add("Трюм", "Сохранение воды", "м³", n.total_water(), 8., 1e-12);
+    n.compartments[0].water = 0.5 * 8. - 0.5 * lost;
+    n.step(1. / 120.);
+    add(
+        "Трюм",
+        "Вода до середины вмятины",
+        "м",
+        n.surface(0).elevation,
+        0.5,
+        3e-6,
+    );
+    n.compartments[0].water = 0.;
+    n.step(1. / 120.);
+    add(
+        "Трюм",
+        "Осушение без остатка",
+        "м³",
+        n.total_water(),
+        0.,
+        1e-12,
+    );
     wet.water_level -= 0.5;
     add(
         "Прогиб",

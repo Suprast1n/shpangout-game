@@ -986,3 +986,26 @@ fn handover_keeps_both_momenta_and_reacts_only_once() {
     }
     assert!((n.total_water() - 1.2).abs() < 1e-10);
 }
+
+#[test]
+fn shell_sweep_raises_the_local_column_then_water_spreads_without_a_source() {
+    let mut n = lane(2);
+    for c in &mut n.compartments {
+        c.water = 0.4;
+    }
+    let dt = 1. / 120.;
+    n.step(dt);
+    let at = Vec3::new(0.35, 0., 0.);
+    let original = n.floor_depth_at(0, at.x, at.y).unwrap();
+    n.displace_shell([(at, Vec3::z() * 0.06, 0.001)].into_iter());
+    n.step(dt);
+    let raised = n.floor_depth_at(0, at.x, at.y).unwrap();
+    assert!(raised > original);
+    assert!((n.shell_storage().0 - 0.001).abs() < 1e-10);
+    for _ in 0..360 {
+        n.step(dt);
+    }
+    assert!(n.compartments[1].water > 0.4);
+    assert!((n.total_water() - 0.8).abs() < 1e-10);
+    assert!(n.deck_flow.active());
+}

@@ -3,6 +3,7 @@ extends VBoxContainer
 var aim := Button.new()
 var energy := OptionButton.new()
 var report := Label.new()
+var panel_load := Label.new()
 var notice := Label.new()
 var last_tick := -1
 var repeat_hit := Button.new()
@@ -31,7 +32,7 @@ func _init() -> void:
 	bottom.expand_to_text_length=false
 	bottom.hide()
 	add_child(bottom)
-	for label in [report,notice]:
+	for label in [panel_load,report,notice]:
 		label.add_theme_font_size_override("font_size",14)
 		label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 		add_child(label)
@@ -59,6 +60,13 @@ func refresh(ship, afloat: bool) -> void:
 	repeat_hit.disabled=aim.disabled
 	if aim.disabled and aim.button_pressed:
 		aim.button_pressed=false
+	# Когда лист один, можно показать замер без выбора индекса.
+	var panel: PackedFloat64Array=ship.panel_sample(0)
+	panel_load.visible=not panel.is_empty() and ship.panel_sample(1).is_empty()
+	if panel_load.visible:
+		panel_load.text="Переборка · %.2f Па · %.3f мм" % [absf(panel[0]),absf(panel[3])*1000.]
+		panel_load.text+="\nВода по сторонам · %.3f / %.3f м³" % [panel[9],panel[10]]
+		panel_load.tooltip_text="Средний перепад давления по высоте листа, его прогиб и объёмы воды с обеих сторон."
 	report.visible=stats[0]>0.
 	if report.visible:
 		report.text="Вмятин %d · лист %.0f мм · рама %.0f мм" % [stats[0],stats[1]*1000.,stats[2]*1000.]
@@ -73,6 +81,10 @@ func refresh(ship, afloat: bool) -> void:
 func _reserve(ship,state: Dictionary) -> void:
 	report.text+="\nПотеря объёма под водой · %.1f л" % (state.lost_m3*1000.)
 	report.tooltip_text+="\nПоказан объём подводной вмятины при текущей посадке. Вода в трюме учитывается отдельно."
+	if state.get("capacity_loss_m3",0.)>0.:
+		report.text+="\nПотеря вместимости · %.1f л" % (state.capacity_loss_m3*1000.)
+		report.text+="\nПодъём воды при ровной посадке · %.2f мм" % (state.level_rise_m*1000.)
+		report.tooltip_text+="\nВместимость уменьшается и над водой. Подъём показан для наиболее затронутого помещения при том же объёме воды, без крена и дифферента."
 	if state.broken==0:
 		return
 	report.text+="\nИзломов рам · %d" % int(state.broken)

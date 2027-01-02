@@ -134,13 +134,13 @@ impl Shape {
 
 impl FloodingNetwork {
     pub(in crate::flooding) fn update_wall_volumes(&mut self) {
-        if !self.bracing.coupled {
+        if !self.bracing.coupled && !self.intrusion.waiting {
             return;
         }
         let walls = &self.bracing.walls;
         let mut shapes = Vec::new();
         for (slot, w) in walls.iter().enumerate() {
-            if w.panels.is_empty() {
+            if !self.bracing.coupled || w.panels.is_empty() {
                 continue;
             }
             // При воспроизведении старого рецепта детальный настил был жёстким.
@@ -156,14 +156,20 @@ impl FloodingNetwork {
             }
             shapes.push((slot, Shape::new(self, w), false));
         }
-        if shapes.is_empty() {
+        if shapes.is_empty() && !self.intrusion.waiting {
             return;
         }
         // Если жидкость заперта, ограничиваем ход только соседних листов.
         // В каждом повторе замораживается хотя бы одна новая стенка.
+        let (mut shell, mut waiting) = self.shell_step();
+        let mut held_rooms = BTreeSet::new();
         let (layers, storage) = loop {
-            let mut columns = Changes::new();
-            let mut changes = Changes::new();
+            let mut columns = if self.deck_flow.active() {
+                shell.columns.clone()
+            } else {
+                Changes::new()
+            };
+            let mut changes = shell.rooms.clone();
             for (slot, s, _) in &shapes {
                 s.sweep(self, &walls[*slot], &mut changes, &mut columns);
             }
@@ -182,7 +188,7 @@ impl FloodingNetwork {
                     } else {
                         locked.insert(i);
                     }
-                } else if let Some(l) = Layers::new(&self.compartments[i], &data) {
+                } else if let Some(l) = Layers::new(&self.compartments[i], &data, i, &shell) {
                     layers.push((i, Some(l)));
                 } else {
                     locked.insert(i);
@@ -218,9 +224,51 @@ impl FloodingNetwork {
                 retry = true;
             }
             if !retry {
-                return;
+                // У заполненного столбца настила сохраняем уже принятый прогиб.
+                // Соседние помещения могут принять свой ход независимо.
+                for i in locked {
+                    if !shell.rooms.contains_key(&i) || !held_rooms.insert(i) {
+                        continue;
+                    }
+                    shell.rooms.insert(
+                        i,
+                        self.intrusion
+                            .applied
+                            .rooms
+                            .get(&i)
+                            .cloned()
+                            .unwrap_or_default(),
+                    );
+                    for j in i * N..(i + 1) * N {
+                        if let Some(old) = self.intrusion.applied.fine.get(&j) {
+                            shell.fine.insert(j, old.clone());
+                        } else {
+                            shell.fine.remove(&j);
+                        }
+                    }
+                    if self.deck_flow.active() {
+                        for (&k, data) in &mut shell.columns {
+                            if self.deck_flow.column_owner(k) == i {
+                                *data = self
+                                    .intrusion
+                                    .applied
+                                    .columns
+                                    .get(&k)
+                                    .cloned()
+                                    .unwrap_or_default();
+                            }
+                        }
+                    }
+                    waiting = true;
+                    retry = true;
+                }
+                if !retry {
+                    return;
+                }
             }
         };
+        self.intrusion.applied = shell;
+        self.intrusion.waiting = waiting;
         for (slot, s, _) in shapes {
             self.bracing.walls[slot].accepted = Some(s);
         }
@@ -235,7 +283,9 @@ impl FloodingNetwork {
             if let Some(key) = self.surface_keys.get_mut(i) {
                 *key = [u64::MAX; 4];
             }
-            self.refresh_surface(i);
+            if self.spatial {
+                self.refresh_surface(i);
+            }
         }
     }
 }

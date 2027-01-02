@@ -38,6 +38,7 @@ mod impact;
 mod jet;
 pub use jet::WaterJet;
 mod layers;
+mod intrusion;
 mod layout;
 mod overflow;
 mod profile;
@@ -108,6 +109,9 @@ pub struct Compartment {
     /// Геометрия после прогиба. При повторе выводится заново из нагрузки.
     #[serde(skip)]
     layers: Option<Box<layers::Layers>>,
+    /// Ширина на плане, до пересчёта по площади сечения у обшивки.
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    plan_breadth: Option<f64>,
 }
 
 impl Compartment {
@@ -135,6 +139,7 @@ impl Compartment {
             full_reported: false,
             weather_deck: false,
             layers: None,
+            plan_breadth: None,
         }
     }
 
@@ -538,6 +543,8 @@ impl Pump {
 pub struct FloodingNetwork {
     #[serde(skip)]
     pub balance: VolumeBalance,
+    #[serde(skip)]
+    intrusion: intrusion::Intrusion,
     pub compartments: Vec<Compartment>,
     /// Старые записи без геометрии проёмов воспроизводятся прежним решателем.
     #[serde(default)]
@@ -736,6 +743,7 @@ impl FloodingNetwork {
     pub fn new(sea_level: f64) -> Self {
         Self {
             balance: VolumeBalance::default(),
+            intrusion: Default::default(),
             compartments: Vec::new(),
             spatial: false,
             inertial: false,

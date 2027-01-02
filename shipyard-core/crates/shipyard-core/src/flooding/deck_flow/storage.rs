@@ -211,3 +211,12 @@ impl super::FloodingNetwork {
         Some(f.depth(k))
     }
 }
+
+impl Floor {
+    pub(in crate::flooding) fn column_area(&self, k: usize) -> f64 {
+        self.tiles[k].area
+    }
+    pub(in crate::flooding) fn column_owner(&self, k: usize) -> usize {
+        self.tiles[k].owner
+    }
+}

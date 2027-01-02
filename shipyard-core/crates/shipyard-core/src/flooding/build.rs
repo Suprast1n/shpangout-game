@@ -285,6 +285,9 @@ impl FloodingNetwork {
                     let mut cell =
                         Compartment::new(format!("№{n}"), l, v / (l * h), z[0], h).at_x(x[0]);
                     cell.y_center = xy[1];
+                    if hull.lofted_shell == Some(true) && cell.breadth != y[1] - y[0] {
+                        cell.plan_breadth = Some(y[1] - y[0]);
+                    }
                     // Над верхней непрерывной палубой вместимость определяется
                     // площадью настила, а не срезом сужающейся обшивки.
                     if let Some(id) = exposed {
